@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#071b20">
+  <title>Oulu City · Live drone view</title>
+  <style>
+    :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:#071b20;color:#edf6ef;font-synthesis:none}*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:radial-gradient(ellipse at 50% -25%,#174345 0,transparent 55%),#071b20}.shell{width:min(100%,1320px);margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:20px}.eyebrow,.kicker{color:#91b2a6;font-size:11px;text-transform:uppercase;letter-spacing:.16em;font-weight:750}.title{font-size:clamp(26px,4vw,38px);letter-spacing:-.045em;margin:6px 0}.subtitle{margin:0;color:#9ab2aa;font-size:14px}.connection{border:1px solid #25484a;border-radius:999px;padding:9px 13px;color:#a9c0b7;font-size:12px;white-space:nowrap}.connection:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#738881;margin-right:8px}.connection.live:before{background:#80e0a5;box-shadow:0 0 12px #80e0a5}.layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(340px,1fr);gap:18px}.card{border:1px solid #244448;border-radius:20px;background:linear-gradient(150deg,#102a2e,#0a1e22 75%);overflow:hidden;box-shadow:0 18px 50px #0003}.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px 14px}.card-title{margin:4px 0 0;font-size:18px;letter-spacing:-.02em}.feed-wrap{position:relative;aspect-ratio:4/3;background:#03090b;overflow:hidden}.feed{width:100%;height:100%;object-fit:contain;display:block}.feed-note{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;color:#88a199;font-size:13px;line-height:1.5;pointer-events:none;background:linear-gradient(135deg,#071316aa,#07131633)}.feed-note strong{display:block;color:#d6e7dd;font-size:15px;margin-bottom:6px}.feed-note.active{display:none}.feed-status{font-size:11px;color:#829b91}.map-stage{position:relative;width:100%;aspect-ratio:518/387;background:#122022;overflow:hidden}.map-image{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;user-select:none;-webkit-user-drag:none}.map-marker{position:absolute;width:24px;height:34px;transform:translate(-50%,-50%);z-index:2;pointer-events:none}.marker-arrow{position:absolute;top:50%;left:50%;width:22px;height:28px;transform:translate(-50%,-50%);clip-path:polygon(50% 0,100% 100%,50% 76%,0 100%);filter:drop-shadow(0 2px 3px #000c)}.user-marker .marker-arrow{background:#159c61}.user-marker.spotted .marker-arrow{background:#e6473b}.drone-marker .marker-arrow{background:#2478dc}.marker-label{position:absolute;left:50%;top:29px;transform:translateX(-50%);padding:3px 5px;border-radius:5px;background:#071b20dd;color:#fff;font-size:9px;font-weight:800;letter-spacing:.06em;white-space:nowrap;box-shadow:0 1px 4px #0008}.legend{display:flex;gap:18px;padding:13px 20px 15px;color:#9bb2a8;font-size:12px}.key{display:flex;align-items:center;gap:7px}.swatch{width:10px;height:10px;border-radius:50%}.user-swatch{background:#159c61}.drone-swatch{background:#2478dc}.state-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0;padding:15px 17px;border:1px solid #244448;border-radius:15px;background:#091d21}.state-name{font-size:13px;color:#a5bdb3}.state-value{font-weight:750;font-size:13px}.state-value.spotted{color:#ff9b8f}.state-value.hidden{color:#a7efba}.state-value.unknown{color:#92a9a0}.info-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 18px}.info{padding:13px;border-radius:13px;background:#091c20;border:1px solid #1b393d;min-width:0}.value{font-size:14px;margin-top:7px;overflow-wrap:anywhere}.share{width:100%;border:0;border-radius:13px;padding:15px;background:#a7efba;color:#062018;font:700 15px inherit;cursor:pointer;min-height:50px}.share:disabled{opacity:.65;cursor:default}.hint{font-size:11px;line-height:1.5;color:#78938b;margin:12px 0 0}.hidden{display:none!important}.end-screen{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:24px;background:#031013ed;backdrop-filter:blur(12px)}.end-card{width:min(100%,470px);padding:36px;border:1px solid #37624f;border-radius:24px;background:linear-gradient(145deg,#123329,#0a1c20);text-align:center;box-shadow:0 24px 90px #0009}.end-icon{width:68px;height:68px;display:grid;place-items:center;margin:0 auto 20px;border-radius:50%;background:#a7efba;color:#062018;font-size:32px}.end-card h2{font-size:30px;margin:0 0 10px;letter-spacing:-.04em}.end-card p{color:#a9c1b6;line-height:1.6;margin:0}.end-small{margin-top:22px!important;font-size:12px;color:#81a092!important}@media(max-width:850px){body{padding:16px}.layout{grid-template-columns:1fr}.top{align-items:flex-start}}@media(max-width:480px){body{padding:12px}.top{display:block}.connection{display:inline-block;margin:8px 0 0}.card-head{padding:15px 16px 12px}.info-grid{gap:8px}.info{padding:11px}.end-card{padding:28px 22px}}
+    .drone-controls{padding:14px;border:1px solid #244448;border-radius:14px;background:#091d21;margin-bottom:14px}.drone-controls-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.drone-controls-title{font-size:14px;font-weight:700;margin-top:5px}.drone-control-buttons{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:13px}.drone-action{min-height:44px;border-radius:11px;padding:11px 13px;font:700 13px inherit;cursor:pointer;border:1px solid transparent}.drone-action:disabled{opacity:.45;cursor:default}.create-drone{background:#2478dc;color:#fff}.delete-drone{background:#512825;color:#ffe1dc;border-color:#9c4b46}.drone-select{width:100%;min-height:42px;margin-top:13px;padding:10px 12px;border:1px solid #345052;border-radius:10px;background:#142b2e;color:#edf6ef;font:inherit}.drone-controls .hint{margin-bottom:0}.failure-controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.failure-control{padding:12px;border:1px solid #1b393d;border-radius:12px;background:#07191c}.failure-control-title{font-size:13px;font-weight:700}.failure-control-status{display:block;min-height:28px;margin-top:9px;color:#91aaa0;font-size:11px;line-height:1.4}.failure-control-actions{display:flex;gap:7px;margin-top:10px}.failure-action{width:100%;min-height:38px;border:1px solid #345052;border-radius:9px;background:#142b2e;color:#edf6ef;font:700 11px inherit;cursor:pointer}.failure-action.fail{border-color:#9c4b46;background:#512825;color:#ffe1dc}.failure-action.restore{border-color:#427756;background:#173c2a;color:#c9f5d2}.failure-action:disabled{opacity:.4;cursor:default}.failure-controls-note{grid-column:1/-1;margin:0!important}@media(max-width:480px){.failure-controls{grid-template-columns:1fr}}
+    .drone-marker.selected .marker-arrow{background:#2478dc;filter:drop-shadow(0 0 5px #80e0a5)}
+    .layout{grid-template-columns:minmax(0,1fr)}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div><div class="eyebrow">Gazebo · Oulu City</div><h1 class="title">Live drone view</h1><p class="subtitle">Live positions in the simulation.</p></div>
+      <div id="connection" class="connection">Connecting</div>
+    </header>
+    <div class="layout">
+      <section class="card">
+        <div class="card-head"><div><div class="kicker">Oulu</div><h2 class="card-title">Live map</h2></div><div id="mapStatus" class="feed-status">Waiting for positions</div></div>
+        <div id="mapStage" class="map-stage">
+          <img class="map-image" src="/terrain_map.png" alt="Aerial map of the Oulu simulation area">
+        </div>
+        <div class="legend"><div class="key"><span class="swatch user-swatch"></span>Phones</div><div class="key"><span class="swatch drone-swatch"></span>Drones</div></div>
+      </section>
+    </div>
+    <section class="card" style="margin-top:18px;padding:0 20px 18px">
+      <div class="info-grid">
+        <div class="info"><div class="kicker">Phones sharing</div><div id="userPosition" class="value">No phones connected</div></div>
+        <div class="info"><div class="kicker">PX4 drone</div><div id="dronePosition" class="value">Waiting for Gazebo pose</div></div>
+      </div>
+      <div class="drone-controls">
+        <div class="drone-controls-head"><div><div class="kicker">Simulation controls</div><div class="drone-controls-title">PX4 drones</div></div><div id="droneControlState" class="feed-status">Checking status</div></div>
+        <label class="kicker" for="droneSelect" style="display:block;margin-top:14px">Selected drone</label>
+        <select id="droneSelect" class="drone-select" aria-label="Select drone"></select>
+        <div class="drone-control-buttons"><button id="createDrone" class="drone-action create-drone">Create drone</button><button id="deleteDrone" class="drone-action delete-drone">Delete drone</button></div>
+        <p id="droneControlMessage" class="hint" aria-live="polite">Select a drone to target its PX4 controls.</p>
+        <div class="failure-controls">
+          <div class="failure-control">
+            <div class="failure-control-title">Gyroscope</div>
+            <div class="failure-control-actions"><button class="failure-action fail" data-sensor="gyro" data-state="off" aria-pressed="false" disabled>Fail gyro</button></div>
+            <span id="gyroFailureStatus" class="failure-control-status">No command sent</span>
+          </div>
+          <div class="failure-control">
+            <div class="failure-control-title">GPS</div>
+            <div class="failure-control-actions"><button class="failure-action fail" data-sensor="gps" data-state="off" aria-pressed="false" disabled>Fail GPS</button></div>
+            <span id="gpsFailureStatus" class="failure-control-status">No command sent</span>
+          </div>
+          <p class="hint failure-controls-note">Failure commands are sent only to the selected drone’s PX4 SITL shell. Use only in simulation; the app does not verify the sensor’s resulting state.</p>
+          <p id="failureControlMessage" class="hint" aria-live="polite">Select a drone to control its sensors.</p>
+        </div>
+      </div>
+      <button id="share" class="share">Share my location</button>
+      <p class="hint">Phone locations are shown on the map independently of drone position.</p>
+    </section>
+  </main>
+  <script>
+    const connectionEl=document.querySelector('#connection');
+    const mapStatus=document.querySelector('#mapStatus');
+    const userPosition=document.querySelector('#userPosition');
+    const dronePosition=document.querySelector('#dronePosition');
+    const mapStage=document.querySelector('#mapStage');
+    const shareButton=document.querySelector('#share');
+    const droneSelect=document.querySelector('#droneSelect');
+    const createDroneButton=document.querySelector('#createDrone');
+    const deleteDroneButton=document.querySelector('#deleteDrone');
+    const droneControlState=document.querySelector('#droneControlState');
+    const droneControlMessage=document.querySelector('#droneControlMessage');
+    const failureControlMessage=document.querySelector('#failureControlMessage');
+    const failureButtons=[...document.querySelectorAll('.failure-action')];
+    const failureStatus={gyro:document.querySelector('#gyroFailureStatus'),gps:document.querySelector('#gpsFailureStatus')};
+    const state={users:{},drones:[],mapBounds:null};
+    const userMarkers=new Map();
+    const droneMarkers=new Map();
+    const renderedText=new WeakMap();
+    function setText(element,value){
+      if(renderedText.get(element)===value)return;
+      renderedText.set(element,value);
+      element.textContent=value;
+    }
+    function createLocalUserId(){
+      try{
+        let id=localStorage.getItem('locationEmitterUserId');
+        if(!id){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);id=Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');localStorage.setItem('locationEmitterUserId',id)}
+        return id;
+      }catch{return `browser_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`}
+    }
+    const localUserId=createLocalUserId();
+    let droneControlBusy=false;
+    let failureControlBusy=false;
+    let selectedDroneModel=null;
+    let lastRenderedDroneModel=null;
+    let renderedDroneModels=[];
+    let failureInfo={available:false,commands:{gyro:'unknown',gps:'unknown'}};
+    let socket,watchId;
+
+    function connect(){
+      const scheme=location.protocol==='https:'?'wss':'ws';
+      socket=new WebSocket(`${scheme}://${location.host}`);
+      socket.onopen=()=>{setText(connectionEl,'Connected');connectionEl.classList.add('live')};
+      socket.onclose=()=>{setText(connectionEl,'Reconnecting');connectionEl.classList.remove('live');setTimeout(connect,1800)};
+      socket.onerror=()=>socket.close();
+      socket.onmessage=(event)=>{const message=JSON.parse(event.data);if(message.type==='dashboard'){Object.assign(state,message);render()}};
+    }
+    function placeMarker(element,point){
+      if(!point||!state.mapBounds){element.classList.add('hidden');return}
+      const bounds=state.mapBounds;
+      const x=(point.x-bounds.minX)/bounds.width*100;
+      const y=100-(point.y-bounds.minY)/bounds.height*100;
+      element.style.left=`${x}%`;element.style.top=`${y}%`;
+      const arrow=element.querySelector('.marker-arrow');
+      arrow.style.transform=`translate(-50%,-50%) rotate(${Number(point.heading)||0}deg)`;
+      element.classList.remove('hidden');
+    }
+    function render(){
+      const users=Object.values(state.users||{});
+      const localUser=(state.users||{})[localUserId];
+      const seenIds=new Set();
+      for(const user of users){
+        if(!user.position&&user.x===undefined)continue;
+        seenIds.add(user.id);
+        let element=userMarkers.get(user.id);
+        if(!element){
+          element=document.createElement('div');element.className='map-marker user-marker';
+          element.innerHTML='<span class="marker-arrow"></span><span class="marker-label"></span>';
+          mapStage.appendChild(element);userMarkers.set(user.id,element);
+        }
+        setText(element.querySelector('.marker-label'),user.name||'Phone');
+        placeMarker(element,user);
+      }
+      for(const [id,element] of userMarkers){if(!seenIds.has(id)){element.remove();userMarkers.delete(id)}}
+      const drones=state.drones||[];
+      if(!drones.some(drone=>drone.model===selectedDroneModel))selectedDroneModel=drones[0]?.model||null;
+      const droneModels=drones.map(drone=>drone.model);
+      if(droneModels.length!==renderedDroneModels.length||droneModels.some((model,index)=>model!==renderedDroneModels[index])){
+        renderedDroneModels=droneModels;
+        droneSelect.replaceChildren(...drones.map(drone=>{
+          const option=document.createElement('option');option.value=drone.model;option.textContent=drone.model;option.selected=drone.model===selectedDroneModel;return option;
+        }));
+      }else if(droneSelect.value!==selectedDroneModel){
+        droneSelect.value=selectedDroneModel||'';
+      }
+      const selectedDrone=drones.find(drone=>drone.model===selectedDroneModel);
+      if(selectedDroneModel!==lastRenderedDroneModel){
+        lastRenderedDroneModel=selectedDroneModel;
+        failureInfo=selectedDrone?{available:Boolean(selectedDrone.px4Available),commands:selectedDrone.commands||{},error:selectedDrone.failureError}:{available:false,commands:{}};
+        if(selectedDroneModel)refreshSelectedFailureStatus();
+      }
+      const seenDroneModels=new Set();
+      for(const drone of drones){
+        seenDroneModels.add(drone.model);
+        let element=droneMarkers.get(drone.model);
+        if(!element){
+          element=document.createElement('div');element.className='map-marker drone-marker';
+          element.innerHTML='<span class="marker-arrow"></span><span class="marker-label"></span>';
+          mapStage.appendChild(element);droneMarkers.set(drone.model,element);
+        }
+        element.classList.toggle('selected',drone.model===selectedDroneModel);
+        setText(element.querySelector('.marker-label'),drone.model);
+        placeMarker(element,drone.pose);
+      }
+      for(const [model,element] of droneMarkers){if(!seenDroneModels.has(model)){element.remove();droneMarkers.delete(model)}}
+      setText(droneControlState,!selectedDrone?'No drones':selectedDrone.status==='starting'?'Starting PX4 and MAVLink':selectedDrone.status==='error'?'PX4 startup failed':selectedDrone.mavlinkStatus==='connected'?'PX4 and MAVLink ready':selectedDrone.pose?'Drone ready':'Waiting for Gazebo pose');
+      droneSelect.disabled=droneControlBusy||drones.length===0;
+      createDroneButton.disabled=droneControlBusy;
+      deleteDroneButton.disabled=droneControlBusy||!selectedDrone||selectedDrone.status==='starting'||selectedDrone.status==='stopping';
+      failureInfo=selectedDrone?{available:Boolean(selectedDrone.px4Available),commands:selectedDrone.commands||{}}:{available:false,commands:{}};
+      for(const sensor of ['gyro','gps']){
+        const command=failureInfo.commands?.[sensor]||'unknown';
+        const failed=command==='off';
+        const button=failureButtons.find(item=>item.dataset.sensor===sensor);
+        if(button){
+          button.dataset.state=failed?'ok':'off';
+          button.setAttribute('aria-pressed',String(failed));
+          button.classList.toggle('fail',!failed);
+          button.classList.toggle('restore',failed);
+          setText(button,failed?`Clear ${sensor==='gyro'?'gyro':'GPS'} failure`:`Fail ${sensor==='gyro'?'gyro':'GPS'}`);
+          button.disabled=failureControlBusy||droneControlBusy||!selectedDrone||!failureInfo.available;
+        }
+        setText(failureStatus[sensor],command==='unknown'?'No command sent':`Last command sent: failure ${sensor} ${command}`);
+      }
+      if(!failureControlBusy&&!failureInfo.available)setText(failureControlMessage,failureInfo.error|| (selectedDrone?'PX4 shell is not available for the selected drone.':'Select a drone to control its sensors.'));
+      if(selectedDrone?.status==='starting')setText(droneControlMessage,selectedDrone.mavlinkStatus==='starting'?'PX4 shell started; establishing QGroundControl MAVLink…':'PX4 shell is starting; the drone is being added to the map…');
+      else if(selectedDrone?.status==='error')setText(droneControlMessage,selectedDrone.statusError||'PX4 startup failed. See the server log for details.');
+      else if(selectedDrone?.mavlinkStatus==='connected')setText(droneControlMessage,`QGroundControl MAVLink connected from local UDP ${selectedDrone.mavlinkLocalPort}.`);
+      setText(userPosition,`${users.filter(user=>user.online).length} sharing · ${users.length} total`);
+      const availableDrones=drones.filter(drone=>drone.pose).length;
+      setText(dronePosition,`${availableDrones} of ${drones.length} drone${drones.length===1?'':'s'} live`);
+      setText(mapStatus,users.length?`${users.length} phone${users.length===1?'':'s'} sharing`:'Waiting for phones');
+      if(localUser?.online){shareButton.disabled=true;setText(shareButton,'Sharing location…')}
+    }
+    connect();render();
+    droneSelect.addEventListener('change',()=>{
+      selectedDroneModel=droneSelect.value||null;
+      failureInfo={available:false,commands:{gyro:'unknown',gps:'unknown'}};
+      render();
+    });
+    async function createDrone(){
+      droneControlBusy=true;render();
+      setText(droneControlMessage,'Starting a new PX4 SITL shell and Gazebo drone…');
+      try{
+        const response=await fetch('/api/drones',{method:'POST'});
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.error||`Request failed (${response.status})`);
+        state.drones=result.drones||state.drones;
+        selectedDroneModel=state.drones.at(-1)?.model||selectedDroneModel;
+        setText(droneControlMessage,result.message||'Drone created.');
+        render();
+      }catch(error){setText(droneControlMessage,error.message||'Could not create the drone.')}
+      finally{droneControlBusy=false;render()}
+    }
+    async function deleteDrone(){
+      const model=selectedDroneModel;
+      if(!model)return;
+      if(!window.confirm(`Delete ${model} from Gazebo and stop its PX4 SITL shell?`))return;
+      droneControlBusy=true;render();
+      setText(droneControlMessage,`Stopping ${model} and removing it from Gazebo…`);
+      try{
+        const response=await fetch(`/api/drones/${encodeURIComponent(model)}`,{method:'DELETE'});
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.error||`Request failed (${response.status})`);
+        state.drones=result.drones||state.drones.filter(drone=>drone.model!==model);
+        selectedDroneModel=state.drones[0]?.model||null;
+        setText(droneControlMessage,result.message||`${model} deleted.`);
+        render();
+      }catch(error){setText(droneControlMessage,error.message||'Could not delete the drone.')}
+      finally{droneControlBusy=false;render()}
+    }
+    async function controlFailure(sensor,command){
+      const model=selectedDroneModel;
+      if(!model)return;
+      if(command==='off'&&!window.confirm(`Disable the ${sensor==='gyro'?'gyroscope':'GPS'} in PX4 SITL? This injects a simulator failure.`))return;
+      failureControlBusy=true;render();
+      setText(failureControlMessage,`Sending "failure ${sensor} ${command}" to PX4…`);
+      try{
+        const response=await fetch(`/api/drones/${encodeURIComponent(model)}/failure/${sensor}/${command}`,{method:'POST'});
+        const result=await response.json();
+        if(!response.ok)throw new Error(result.error||`Request failed (${response.status})`);
+        failureInfo=result;
+        const entry=state.drones.find(drone=>drone.model===model);
+        if(entry)entry.commands=result.commands;
+        setText(failureControlMessage,result.message||'PX4 failure command sent.');
+      }catch(error){setText(failureControlMessage,error.message||'Could not send the PX4 failure command.')}
+      finally{failureControlBusy=false;render()}
+    }
+    createDroneButton.addEventListener('click',createDrone);
+    deleteDroneButton.addEventListener('click',deleteDrone);
+    failureButtons.forEach(button=>button.addEventListener('click',()=>controlFailure(button.dataset.sensor,button.dataset.state)));
+    async function refreshSelectedFailureStatus(){
+      const model=selectedDroneModel;
+      if(!model)return;
+      try{
+        const response=await fetch(`/api/drones/${encodeURIComponent(model)}/failure/status`,{cache:'no-store'});
+        if(response.ok){
+          const result=await response.json();
+          if(model!==selectedDroneModel)return;
+          failureInfo=result;
+          const entry=state.drones.find(drone=>drone.model===model);
+          if(entry){entry.px4Available=result.available;entry.commands=result.commands;entry.failureError=result.error}
+          render();
+        }
+      }catch{}
+    }
+    refreshSelectedFailureStatus();
+    setInterval(refreshSelectedFailureStatus,2500);
+    setInterval(async()=>{
+      try{const response=await fetch('/api/drones/status',{cache:'no-store'});if(response.ok){const result=await response.json();state.drones=result.drones||[];render()}}catch{}
+    },2500);
+    shareButton.addEventListener('click',()=>{
+      if(window.LocationEmitter){shareButton.disabled=true;setText(shareButton,'Sharing location…');window.LocationEmitter.startTracking(localUserId);return}
+      if(!navigator.geolocation){setText(userPosition,'Geolocation is unavailable');return}
+      shareButton.disabled=true;setText(shareButton,'Sharing location…');
+      watchId=navigator.geolocation.watchPosition((position)=>{
+        if(socket?.readyState!==WebSocket.OPEN)return;
+        socket.send(JSON.stringify({type:'location',userId:localUserId,latitude:position.coords.latitude,longitude:position.coords.longitude,altitude:position.coords.altitude,accuracy:position.coords.accuracy,heading:position.coords.heading}));
+      },(error)=>{setText(userPosition,error.message);shareButton.disabled=false;setText(shareButton,'Try again')},{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+    });
+    window.locationTrackingFailed=()=>{shareButton.disabled=false;setText(shareButton,'Try again')};
+    window.addEventListener('pagehide',()=>{if(watchId!==undefined)navigator.geolocation.clearWatch(watchId)});
+  </script>
+</body>
+</html>

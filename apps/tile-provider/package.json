@@ -1,0 +1,11 @@
+{
+  "name": "tile-provider",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Middleware HTTP proxy that serves map tiles to QGroundControl by fetching them from the Google Maps tile service. QGroundControl calls this app instead of Google directly.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {}
+}

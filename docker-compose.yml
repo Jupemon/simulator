@@ -1,0 +1,158 @@
+services:
+  gazebo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/entrypoint-gazebo.sh"]
+    environment:
+      - GZ_PARTITION=oulu-simulation
+      - DISPLAY=${DISPLAY}
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - QT_X11_NO_MITSHM=1
+      - GAZEBO_GUI=${GAZEBO_GUI:-false}
+    stdin_open: true
+    tty: true
+    network_mode: host
+    volumes:
+      - ./logs:/var/log/oulu-simulation
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # px4:
+  #   stdin_open: true
+  #   tty: true
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   entrypoint: ["/opt/simulator/entrypoint-px4.sh"]
+  #   environment:
+  #     - QGC_HOST=${QGC_HOST}
+  #     - PX4_GZ_MODEL_POSE=5,20,30,0,0,0
+  #   network_mode: host
+  #   depends_on:
+  #     - gazebo
+  #   restart: unless-stopped
+
+  drone:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/apps/drone/entrypoint.sh"]
+    environment:
+      - DRONE_POSE=5,20,30,0,0,0
+      - CRASH_MONITOR_ENABLED=false
+      - DRONE_IMAGE=simulator-drone
+      - DRONE_MODEL=x500_mono_cam
+      - DRONE_GAZEBO_MODEL_NAME=x500_mono_cam_0
+      - DRONE_INSTANCE=0
+      - MAV_SYS_ID=1
+      - VIDEO_INPUT_PORT=5600
+      - VIDEO_OUTPUT_PORT=5600
+      - TCP_COMMAND_PORT=9999
+      - QGC_HOST=${QGC_HOST}
+    stdin_open: true
+    tty: true
+    network_mode: host
+    depends_on:
+      - gazebo
+    restart: unless-stopped
+
+  # location-emitter:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   entrypoint: ["/opt/simulator/entrypoint-location-emitter.sh"]
+  #   environment:
+  #     - QGC_HOST=${QGC_HOST}
+  #     - VIDEO_ENABLED=false
+  #     - PORT=8080
+  #     - SSL_KEY_PATH=${SSL_KEY_PATH:-}
+  #     - SSL_CERT_PATH=${SSL_CERT_PATH:-}
+  #   network_mode: host
+  #   depends_on:
+  #     - gazebo
+  #     - px4
+  #   restart: unless-stopped
+
+  drone-master:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/apps/drone-master/entrypoint.sh"]
+    environment:
+      - QGC_HOST=${QGC_HOST}
+      - PORT=8081
+      - SSL_KEY_PATH=${SSL_KEY_PATH:-}
+      - SSL_CERT_PATH=${SSL_CERT_PATH:-}
+      - DRONE_IMAGE=simulator-drone
+      
+    stdin_open: true
+    tty: true
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./logs:/var/log/oulu-simulation
+      - ./lan-key.pem:/home/juho/simulator/lan-key.pem:ro
+      - ./lan-cert.pem:/home/juho/simulator/lan-cert.pem:ro
+    depends_on:
+      - gazebo
+    restart: unless-stopped
+
+  # camera-overlay:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   entrypoint: ["/opt/simulator/entrypoint-camera-overlay.sh"]
+  #   environment:
+  #     - QGC_HOST=${QGC_HOST}
+  #   stdin_open: true
+  #   tty: true
+  #   network_mode: host
+  #   depends_on:
+  #     - gazebo
+  #   restart: unless-stopped
+
+  tile-provider:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/entrypoint-tile-provider.sh"]
+    environment:
+      - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
+      - GZ_WORLD=${GZ_WORLD:-default}
+      - TILE_PROVIDER_PORT=${TILE_PROVIDER_PORT:-8082}
+      - TILE_CACHE_DIR=${TILE_CACHE_DIR:-/var/cache/tile-provider}
+      - TILE_CACHE_TTL_MS=${TILE_CACHE_TTL_MS:-604800000}
+      - DRONE_DISCOVERY_MS=${DRONE_DISCOVERY_MS:-5000}
+      - BASE_ZOOM=${BASE_ZOOM:-15}
+    stdin_open: true
+    tty: true
+    network_mode: host
+    depends_on:
+      - gazebo
+    volumes:
+      - ./logs:/var/log/oulu-simulation
+      - ./cache:/var/cache/tile-provider:rw
+    restart: unless-stopped
+
+  # monitor:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   entrypoint: ["/opt/simulator/entrypoint-monitor.sh"]
+  #   environment:
+  #     - QGC_HOST=${QGC_HOST}
+  #   stdin_open: true
+  #   tty: true
+  #   network_mode: host
+  #   depends_on:
+  #     - gazebo
+  #     - px4
+  #   restart: unless-stopped

@@ -1,0 +1,13 @@
+{
+  "name": "oulu-location-emitter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "rclnodejs": "^2.3.0",
+    "ws": "^8.18.0"
+  }
+}

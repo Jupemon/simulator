@@ -1,0 +1,3 @@
+mavsdk-grpc>=3.17.2
+numpy>=1.26,<2
+PyYAML>=6.0
