@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+RUN_LOG_DIR="${LAST_SIM_RUN_LOG_DIR:-/var/log/last_sim_run_logs}"
+mkdir -p "$RUN_LOG_DIR"
+RUN_LOG_FILE="$RUN_LOG_DIR/tile-provider.log"
+: > "$RUN_LOG_FILE"
+exec > >(tee -a "$RUN_LOG_FILE") 2>&1
+
 set +u
 source /opt/ros/jazzy/setup.bash
 if [ -f /opt/simulator/ros2_ws/install/setup.bash ]; then

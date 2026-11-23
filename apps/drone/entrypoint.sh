@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+RUN_LOG_DIR="${LAST_SIM_RUN_LOG_DIR:-/var/log/last_sim_run_logs}"
+mkdir -p "$RUN_LOG_DIR"
+RUN_LOG_FILE="$RUN_LOG_DIR/drone-${DRONE_NAME:-drone}.log"
+: > "$RUN_LOG_FILE"
+exec > >(tee -a "$RUN_LOG_FILE") 2>&1
+
 set +u
 source /opt/ros/jazzy/setup.bash
 source /opt/simulator/ros2_ws/install/setup.bash
@@ -13,8 +19,8 @@ set -u
 DRONE_MODEL="${DRONE_MODEL:-x500_mono_cam}"
 # PX4_GZ_MODEL_POSE is passed by drone-master with the correct spawn position
 DRONE_POSE="${PX4_GZ_MODEL_POSE:-${DRONE_POSE:-5,20,30,0,0,0}}"
-DRONE_GAZEBO_MODEL_NAME="${DRONE_GAZEBO_MODEL_NAME:-${DRONE_MODEL}_0}"
 DRONE_INSTANCE="${DRONE_INSTANCE:-0}"
+DRONE_GAZEBO_MODEL_NAME="${DRONE_GAZEBO_MODEL_NAME:-${DRONE_MODEL}_${DRONE_INSTANCE}}"
 # MAV_SYS_ID uniquely identifies this drone on the MAVLink network.
 # drone-master passes a unique value per spawned container; for docker-compose
 # launches the user sets it in the environment block.  Falls back to instance+1.
@@ -53,6 +59,11 @@ export PX4_GZ_STANDALONE=1
 # PX4_GZ_MODEL_POSE is passed by drone-master with the correct spawn position.
 # DRONE_POSE is kept as fallback for backward compatibility.
 export PX4_GZ_MODEL_POSE="${PX4_GZ_MODEL_POSE:-$DRONE_POSE}"
+# Ensure each PX4 instance spawns/attaches to a unique Gazebo model entity.
+export PX4_GZ_MODEL="${PX4_GZ_MODEL:-$DRONE_MODEL}"
+export PX4_GZ_MODEL_NAME="${PX4_GZ_MODEL_NAME:-$DRONE_GAZEBO_MODEL_NAME}"
+export PX4_GZ_WORLD="${PX4_GZ_WORLD:-${GZ_WORLD:-default}}"
+echo "[$DRONE_NAME] PX4 Gazebo config: model=$PX4_GZ_MODEL model_name=$PX4_GZ_MODEL_NAME world=$PX4_GZ_WORLD instance=$DRONE_INSTANCE mav_sys_id=$MAV_SYS_ID pose=$PX4_GZ_MODEL_POSE"
 
 # ---------------------------------------------------------------------------
 # 1. Wait for Gazebo to be ready
@@ -176,12 +187,12 @@ KEEPALIVE_PID=$!
 # ---------------------------------------------------------------------------
 VIDEO_PID=""
 if [ "$has_camera" = true ]; then
-  echo "[$DRONE_NAME] Model $DRONE_MODEL has camera; starting video_text_overlay on port $VIDEO_INPUT_PORT"
+  echo "[$DRONE_NAME] Model $DRONE_MODEL has camera; starting video_text_overlay (in=$VIDEO_INPUT_PORT -> ${QGC_HOST}:${VIDEO_OUTPUT_PORT})"
   python3 /opt/simulator/apps/drone/video_text_overlay.py \
     --input-port "$VIDEO_INPUT_PORT" \
     --output-host "$QGC_HOST" \
     --output-port "$VIDEO_OUTPUT_PORT" \
-    --port-number "$VIDEO_INPUT_PORT" \
+    --port-number "$VIDEO_OUTPUT_PORT" \
     --status-port $((VIDEO_INPUT_PORT + 1000)) \
     &
   VIDEO_PID=$!
@@ -213,7 +224,7 @@ fi
 # ---------------------------------------------------------------------------
 echo "[$DRONE_NAME] Starting PX4 SITL in PTY: gz_${DRONE_MODEL} at pose $DRONE_POSE"
 
-script -q -c "env PX4_GZ_MODEL_POSE=\"${PX4_GZ_MODEL_POSE}\" PX4_GZ_MODEL=\"$DRONE_MODEL\" MAV_SYS_ID=\"${MAV_SYS_ID}\" make px4_sitl gz_${DRONE_MODEL}" /dev/null \
+script -q -c "env PX4_GZ_MODEL_POSE=\"${PX4_GZ_MODEL_POSE}\" PX4_GZ_MODEL=\"${PX4_GZ_MODEL}\" PX4_GZ_MODEL_NAME=\"${PX4_GZ_MODEL_NAME}\" PX4_GZ_WORLD=\"${PX4_GZ_WORLD}\" MAV_SYS_ID=\"${MAV_SYS_ID}\" make px4_sitl gz_${DRONE_MODEL}" /dev/null \
   < "$PTY_INPUT_FIFO" \
   > >(tee -a "$PTY_OUTPUT_LOG") 2>&1 &
 PX4_PID=$!
@@ -246,14 +257,32 @@ fi
 # Cleanup on termination: delete drone from Gazebo, kill all background procs
 # ---------------------------------------------------------------------------
 cleanup() {
-    echo "[$DRONE_NAME] Received shutdown signal, cleaning up..."
-    gz model -m "${DRONE_GAZEBO_MODEL_NAME}" --remove 2>/dev/null || true
-    echo "[$DRONE_NAME] Removed Gazebo model ${DRONE_GAZEBO_MODEL_NAME}"
+    local exit_status=$?
+    trap - EXIT SIGINT SIGTERM
+    echo "[$DRONE_NAME] Exiting (status $exit_status); cleaning up..."
+    export GZ_PARTITION="${GZ_PARTITION:-oulu-simulation}"
+    local gz_bin="${GZ_BIN:-gz}"
+    if command -v "$gz_bin" >/dev/null 2>&1; then
+      local remove_request="type: 2, name: \"${DRONE_GAZEBO_MODEL_NAME}\""
+      local remove_response
+      if remove_response=$("$gz_bin" service \
+        -s "/world/${PX4_GZ_WORLD}/remove" \
+        --reqtype gz.msgs.Entity \
+        --reptype gz.msgs.Boolean \
+        --timeout 5000 \
+        --req "$remove_request" 2>&1) && printf '%s' "$remove_response" | grep -Eqi 'data:[[:space:]]*true'; then
+        echo "[$DRONE_NAME] Gazebo removed model ${DRONE_GAZEBO_MODEL_NAME}"
+      else
+        echo "[$DRONE_NAME] ERROR: Gazebo did not confirm removal of ${DRONE_GAZEBO_MODEL_NAME}: ${remove_response:-no response}"
+      fi
+    else
+      echo "[$DRONE_NAME] gz CLI not found; could not remove Gazebo model ${DRONE_GAZEBO_MODEL_NAME}"
+    fi
 
     if [ -n "$CRASH_PID" ]; then
       kill "$CRASH_PID" 2>/dev/null || true
     fi
-    kill $RELAY_PID $KEEPALIVE_PID $PX4_PID 2>/dev/null || true
+    kill ${RELAY_PID:-} ${KEEPALIVE_PID:-} ${PX4_PID:-} 2>/dev/null || true
     if [ -n "$VIDEO_PID" ]; then
       kill "$VIDEO_PID" 2>/dev/null || true
     fi
@@ -261,10 +290,12 @@ cleanup() {
     rm -f "$PTY_INPUT_FIFO" 2>/dev/null || true
 
     echo "[$DRONE_NAME] Cleanup complete."
-    exit 0
+    exit "$exit_status"
 }
 
-trap cleanup SIGINT SIGTERM
+trap cleanup EXIT
+trap 'exit 130' SIGINT
+trap 'exit 143' SIGTERM
 
 # Wait for PX4 to finish
 wait $PX4_PID

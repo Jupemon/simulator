@@ -1,3 +1,6 @@
 *.pem
 .env
 logs/
+*.zip
+.venv/
+*.pyc

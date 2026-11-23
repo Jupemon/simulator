@@ -1,0 +1,108 @@
+newmtl OSM Bus stops_shape_geometry_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry2_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry3_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry4_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry5_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry6_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry7_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry8_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry9_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry10_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry11_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry12_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Bus stops_shape_geometry13_material
+	Ka 0.00489815 0.323491 0.487739
+	Kd 0.00784314 0.517647 0.780392
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Benches_shape_geometry_material
+	Ka 0.406851 0.269581 0.137255
+	Kd 0.65098 0.431373 0.219608
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Benches_shape_geometry2_material
+	Ka 0.406851 0.269581 0.137255
+	Kd 0.65098 0.431373 0.219608
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Benches_shape_geometry3_material
+	Ka 0.406851 0.269581 0.137255
+	Kd 0.65098 0.431373 0.219608
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Benches_shape_geometry4_material
+	Ka 0.406851 0.269581 0.137255
+	Kd 0.65098 0.431373 0.219608
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2
+newmtl OSM Benches_shape_geometry5_material
+	Ka 0.406851 0.269581 0.137255
+	Kd 0.65098 0.431373 0.219608
+	Ks 0.0627451 0.0627451 0.0627451
+	Ns 0
+	illum 2

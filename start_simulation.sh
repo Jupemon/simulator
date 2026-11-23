@@ -19,6 +19,10 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 mkdir -p "$root/logs"
+LAST_SIM_RUN_LOG_HOST_DIR="$root/last_sim_run_logs"
+export LAST_SIM_RUN_LOG_HOST_DIR
+mkdir -p "$LAST_SIM_RUN_LOG_HOST_DIR"
+find "$LAST_SIM_RUN_LOG_HOST_DIR" -mindepth 1 -maxdepth 1 -type f -delete
 
 # Grant Docker containers access to the local X11 display so Gazebo GUI can open a window.
 if command -v xhost >/dev/null 2>&1; then

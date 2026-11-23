@@ -1,0 +1,18 @@
+newmtl OSM Roads_mesh_geometry_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry2_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry3_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2

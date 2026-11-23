@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { readFile, readdir } from 'node:fs/promises';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -14,21 +15,192 @@ const config = {
   sslKeyPath: process.env.SSL_KEY_PATH || '',
   sslCertPath: process.env.SSL_CERT_PATH || '',
   world: process.env.GZ_WORLD || 'default',
+  worldSdf: process.env.GZ_WORLD_SDF || '',
+  assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
+  gazeboContainerName: process.env.GAZEBO_CONTAINER_NAME || 'simulator-gazebo-1',
   // Map bounds in Gazebo world coordinates (meters). Used to project
-  // Gazebo (x, y) positions onto the 2D map image.
+  // Gazebo (x, y) positions onto the 2D map image / local map frame.
   mapMinX: Number(process.env.MAP_MIN_X || 0),
   mapMinY: Number(process.env.MAP_MIN_Y || 0),
   mapMaxX: Number(process.env.MAP_MAX_X || 1650),
   mapMaxY: Number(process.env.MAP_MAX_Y || 1250),
+  // GPS bounds for the interactive MapLibre map. When provided, Gazebo (x,y)
+  // is linearly mapped into this rectangle and the map is constrained to it.
+  // Defaults expanded by ~20m on each side around the requested area.
+  mapSwLat: Number(process.env.MAP_SW_LAT || 65.0194350),
+  mapSwLon: Number(process.env.MAP_SW_LON || 25.4902060),
+  mapNeLat: Number(process.env.MAP_NE_LAT || 65.0303650),
+  mapNeLon: Number(process.env.MAP_NE_LON || 25.5249320),
+  mapCenterLat: Number(process.env.MAP_CENTER_LAT || process.env.MAP_ORIGIN_LAT || 65.0249000),
+  mapCenterLon: Number(process.env.MAP_CENTER_LON || process.env.MAP_ORIGIN_LON || 25.5075690),
+  mapZoom: Number(process.env.MAP_ZOOM || 15),
   px4Directory: process.env.PX4_DIR || '/opt/PX4-Autopilot',
   logDir: process.env.LOG_DIR || '/var/log/oulu-simulation',
+  lastSimRunLogsHostDir: process.env.LAST_SIM_RUN_LOG_HOST_DIR || '',
   dronePollMs: Number(process.env.DRONE_POLL_MS || 1000),
   qgcHost: process.env.QGC_HOST || '127.0.0.1',
   Image: process.env.DRONE_IMAGE || 'simulator-drone',
 };
 
-// Full path to the gz CLI inside the gazebo container
-const GZ_BIN = '/opt/ros/jazzy/opt/gz_tools_vendor/bin/gz';
+function xmlValue(xml, tag, fallback = null) {
+  const match = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i').exec(xml);
+  return match ? match[1].trim() : fallback;
+}
+
+function configureMapFromWorld(worldSdf = config.worldSdf) {
+  if (!worldSdf) return false;
+  config.worldSdf = worldSdf;
+  let sdf;
+  try {
+    sdf = readFileSync(config.worldSdf, 'utf8');
+  } catch (error) {
+    console.warn(`[mapConfig] Could not read GZ_WORLD_SDF ${config.worldSdf}: ${error.message}; using configured fallback bounds.`);
+    return false;
+  }
+
+  const spherical = /<spherical_coordinates>([\s\S]*?)<\/spherical_coordinates>/i.exec(sdf)?.[1];
+  const terrain = /<visual\s+name=["']ground_visual["'][\s\S]*?<heightmap>([\s\S]*?)<\/heightmap>/i.exec(sdf)?.[1]
+    || /<heightmap>([\s\S]*?)<\/heightmap>/i.exec(sdf)?.[1];
+  if (!spherical || !terrain) {
+    console.warn(`[mapConfig] ${config.worldSdf} has no spherical origin or heightmap; using configured fallback bounds.`);
+    return false;
+  }
+  config.world = /<world\b[^>]*\bname=["']([^"']+)["']/i.exec(sdf)?.[1] || path.basename(worldSdf, path.extname(worldSdf));
+
+  const originLat = Number(xmlValue(spherical, 'latitude_deg'));
+  const originLon = Number(xmlValue(spherical, 'longitude_deg'));
+  const elevation = Number(xmlValue(spherical, 'elevation', '0'));
+  const heading = Number(xmlValue(spherical, 'heading_deg', '0')) * Math.PI / 180;
+  const size = xmlValue(terrain, 'size', '').split(/\s+/).map(Number);
+  const pos = xmlValue(terrain, 'pos', '0 0 0').split(/\s+/).map(Number);
+  if (![originLat, originLon, elevation, heading, ...size, ...pos].every(Number.isFinite) || size.length < 2 || pos.length < 2 || size[0] <= 0 || size[1] <= 0) {
+    console.warn(`[mapConfig] Could not parse geographic terrain bounds from ${config.worldSdf}; using configured fallback bounds.`);
+    return false;
+  }
+
+  // SDF heightmaps are centered on their <pos>; derive the simulated XY extent.
+  const centerX = pos[0];
+  const centerY = pos[1];
+  config.mapMinX = centerX - size[0] / 2;
+  config.mapMaxX = centerX + size[0] / 2;
+  config.mapMinY = centerY - size[1] / 2;
+  config.mapMaxY = centerY + size[1] / 2;
+
+  // The generated world uses ENU axes. Convert local east/north offsets to
+  // geographic coordinates using WGS84 radii at the spherical origin.
+  const latRad = originLat * Math.PI / 180;
+  const sinLat = Math.sin(latRad);
+  const eccentricitySquared = 6.69437999014e-3;
+  const denominator = Math.sqrt(1 - eccentricitySquared * sinLat * sinLat);
+  const primeVertical = 6378137 / denominator;
+  const meridional = 6378137 * (1 - eccentricitySquared) / denominator ** 3;
+  const toGps = (x, y) => {
+    const east = x * Math.cos(heading) - y * Math.sin(heading);
+    const north = x * Math.sin(heading) + y * Math.cos(heading);
+    return {
+      lat: originLat + north / (meridional + elevation) * 180 / Math.PI,
+      lon: originLon + east / ((primeVertical + elevation) * Math.cos(latRad)) * 180 / Math.PI,
+    };
+  };
+  const corners = [
+    toGps(config.mapMinX, config.mapMinY), toGps(config.mapMinX, config.mapMaxY),
+    toGps(config.mapMaxX, config.mapMinY), toGps(config.mapMaxX, config.mapMaxY),
+  ];
+  const center = toGps(centerX, centerY);
+  config.mapSwLat = Math.min(...corners.map((point) => point.lat));
+  config.mapNeLat = Math.max(...corners.map((point) => point.lat));
+  config.mapSwLon = Math.min(...corners.map((point) => point.lon));
+  config.mapNeLon = Math.max(...corners.map((point) => point.lon));
+  config.mapCenterLat = center.lat;
+  config.mapCenterLon = center.lon;
+  config.mapHeading = heading;
+  config.mapOriginLat = originLat;
+  config.mapOriginLon = originLon;
+  config.mapElevation = elevation;
+  config.mapFootprint = {
+    type: 'Polygon',
+    coordinates: [[
+      [corners[0].lon, corners[0].lat],
+      [corners[2].lon, corners[2].lat],
+      [corners[3].lon, corners[3].lat],
+      [corners[1].lon, corners[1].lat],
+      [corners[0].lon, corners[0].lat],
+    ]],
+  };
+
+  const footprintPath = path.join(path.dirname(config.worldSdf), 'world_footprint.geojson');
+  try {
+    const stored = JSON.parse(readFileSync(footprintPath, 'utf8'));
+    const geometry = stored.type === 'Feature' ? stored.geometry : stored;
+    const ring = geometry?.type === 'Polygon' ? geometry.coordinates?.[0] : null;
+    if (Array.isArray(ring) && ring.length >= 4 && ring.every((point) => Array.isArray(point)
+        && point.length >= 2 && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1])))) {
+      config.mapFootprint = { type: 'Polygon', coordinates: [ring] };
+      const longitudes = ring.map((point) => Number(point[0]));
+      const latitudes = ring.map((point) => Number(point[1]));
+      config.mapSwLon = Math.min(...longitudes);
+      config.mapNeLon = Math.max(...longitudes);
+      config.mapSwLat = Math.min(...latitudes);
+      config.mapNeLat = Math.max(...latitudes);
+      config.mapCenterLon = (config.mapSwLon + config.mapNeLon) / 2;
+      config.mapCenterLat = (config.mapSwLat + config.mapNeLat) / 2;
+      config.hasSelectedFootprint = true;
+      console.log(`[mapConfig] Loaded selected geographic footprint from ${footprintPath}`);
+    } else {
+      console.warn(`[mapConfig] Invalid polygon in ${footprintPath}; showing the terrain rectangle instead.`);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn(`[mapConfig] Could not read ${footprintPath}: ${error.message}`);
+  }
+  console.log(`[mapConfig] ${config.world}: ${config.mapMaxX - config.mapMinX}m x ${config.mapMaxY - config.mapMinY}m terrain at ${config.mapCenterLat.toFixed(7)}, ${config.mapCenterLon.toFixed(7)}`);
+  return true;
+}
+
+function listGeoreferencedWorlds() {
+  const worlds = [];
+  const walk = (directory) => {
+    let entries;
+    try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const filename = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(filename);
+      else if (entry.isFile() && /\.(sdf|world)$/i.test(entry.name)) {
+        try {
+          const xml = readFileSync(filename, 'utf8');
+          const spherical = /<spherical_coordinates>([\s\S]*?)<\/spherical_coordinates>/i.exec(xml)?.[1];
+          const terrain = /<heightmap>([\s\S]*?)<\/heightmap>/i.exec(xml)?.[1];
+          const latText = xmlValue(spherical || '', 'latitude_deg');
+          const lonText = xmlValue(spherical || '', 'longitude_deg');
+          const lat = Number(latText);
+          const lon = Number(lonText);
+          const size = xmlValue(terrain || '', 'size', '').split(/\s+/).map(Number);
+          if (!spherical || !terrain || latText === null || lonText === null || !Number.isFinite(lat) || !Number.isFinite(lon)
+              || lat < -90 || lat > 90 || lon < -180 || lon > 180 || size.length < 2
+              || !size.slice(0, 2).every((n) => Number.isFinite(n) && n > 0)) continue;
+          const worldName = /<world\b[^>]*\bname=["']([^"']+)["']/i.exec(xml)?.[1] || path.basename(filename, path.extname(filename));
+          worlds.push({ path: path.relative(config.assetsDir, filename).split(path.sep).join('/'), name: worldName, label: path.relative(config.assetsDir, filename).split(path.sep).join('/') });
+        } catch { /* Ignore unreadable or malformed world files. */ }
+      }
+    }
+  };
+  walk(config.assetsDir);
+  return worlds.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+const availableWorlds = listGeoreferencedWorlds();
+const requestedWorld = config.worldSdf && path.resolve(config.worldSdf);
+const selectedInitialWorld = availableWorlds.find((world) => path.resolve(config.assetsDir, world.path) === requestedWorld)
+  || availableWorlds[0];
+let selectedWorldPath = selectedInitialWorld?.path || '';
+if (selectedInitialWorld) {
+  config.worldSdf = path.join(config.assetsDir, selectedInitialWorld.path);
+  config.world = selectedInitialWorld.name;
+}
+let worldHasGeographicTerrain = configureMapFromWorld();
+
+// Full path to the gz CLI (available in the drone-master container image)
+const GZ_BIN = process.env.GZ_BIN || '/opt/ros/jazzy/opt/gz_tools_vendor/bin/gz';
+const GZ_ENV = 'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true; source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true; export LD_LIBRARY_PATH=/opt/ros/jazzy/opt/gz_sim_vendor/lib:/opt/ros/jazzy/opt/gz_transport_vendor/lib:/opt/ros/jazzy/opt/gz_msgs_vendor/lib:/opt/ros/jazzy/opt/gz_gui_vendor/lib:${LD_LIBRARY_PATH:-}';
 
 // ---------------------------------------------------------------------------
 // Spawnable drone models (PX4 Gazebo models that work with PX4 SITL).
@@ -50,21 +222,43 @@ const spawnableDroneModels = [
 // ---------------------------------------------------------------------------
 // Clickable spawn spots on the map (Gazebo world coordinates, meters).
 // ---------------------------------------------------------------------------
-const mapSpots = [
+const fallbackMapSpots = [
   { id: 'north-west', label: 'North-West Corner', x: 5, y: 20, z: 30 },
   { id: 'north-east', label: 'North-East Corner', x: 3, y: 1090, z: 6 },
   { id: 'south-east', label: 'South-East Corner', x: 1596, y: 1184, z: 11 },
   { id: 'bridge-center', label: 'Bridge Center', x: 841.0350, y: 320.3300, z: 2.5 },
 ];
 
+function createMapSpots() {
+  return config.hasSelectedFootprint ? [
+  { id: 'terrain-launch', label: 'Terrain Launch Point', x: 0, y: 0, z: 10 },
+] : worldHasGeographicTerrain ? [
+  { id: 'north-west', label: 'North-West Area', x: config.mapMinX + 15, y: config.mapMaxY - 15, z: 10 },
+  { id: 'north-east', label: 'North-East Area', x: config.mapMaxX - 15, y: config.mapMaxY - 15, z: 10 },
+  { id: 'south-east', label: 'South-East Area', x: config.mapMaxX - 15, y: config.mapMinY + 15, z: 10 },
+  { id: 'south-west', label: 'South-West Area', x: config.mapMinX + 15, y: config.mapMinY + 15, z: 10 },
+  { id: 'center', label: 'Area Center', x: (config.mapMinX + config.mapMaxX) / 2, y: (config.mapMinY + config.mapMaxY) / 2, z: 10 },
+  ] : fallbackMapSpots;
+}
+let mapSpots = createMapSpots();
+
 // ---------------------------------------------------------------------------
 // In-memory drone registry.
 // ---------------------------------------------------------------------------
 const drones = new Map(); // model -> droneEntry
+const actors = new Map(); // actorId -> actorEntry
 let nextDroneInstance = 0;
+let nextActorInstance = 0;
 const droneOperations = new Map(); // droneId -> Promise (in-flight spawn/command)
 const ptyBridges = new Map(); // droneId -> PtyBridge instance
 let gazeboDroneCountCache = 0;
+let lastLoggedPx4ContainerSignature = null;
+let lastLoggedGazeboEntitySignature = null;
+
+// Latest poses queried directly from Gazebo (keyed by model/droneId name)
+const latestPoses = new Map();
+const lastDronePositionLogAt = new Map();
+const lastDronePoseQueryErrors = new Map();
 
 const users = new Set(); // WebSocket clients for dashboard broadcast
 
@@ -108,12 +302,16 @@ async function stopAndRemoveContainer(name) {
   }
 }
 
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 /**
  * PTY/shell bridge to a PX4 container.
  *
  * Spawns `docker exec -t <container> tail -f <logFile>` so we get a PTY
  * stream of PX4's console output. Lines are emitted via the `line` event.
- * We detect the "PX4 ready for takeoff" line to know when PX4 + QGC are up.
+ * We detect "ready for takeoff" to know that PX4 has attached and completed startup.
  */
 class PtyBridge {
   constructor(containerName, logFile) {
@@ -122,7 +320,13 @@ class PtyBridge {
     this.process = null;
     this.buffer = '';
     this.readyResolver = null;
-    this.readyPromise = new Promise((resolve) => { this.readyResolver = resolve; });
+    this.readyRejecter = null;
+    this.readyComplete = false;
+    this.readyError = null;
+    this.readyPromise = new Promise((resolve, reject) => {
+      this.readyResolver = resolve;
+      this.readyRejecter = reject;
+    });
     this.lineListeners = [];
     this.ended = false;
   }
@@ -130,7 +334,7 @@ class PtyBridge {
   start() {
     this.process = spawn('docker', [
       'exec', '-t', this.containerName,
-      'tail', '-f', this.logFile,
+      'tail', '-n', '+1', '-f', this.logFile,
     ], { stdio: ['pipe', 'pipe', 'pipe'] });
 
     this.process.stdout.on('data', (chunk) => {
@@ -159,9 +363,16 @@ class PtyBridge {
     for (const listener of this.lineListeners) {
       try { listener(line); } catch { /* ignore */ }
     }
-    if (this.readyResolver && /PX4 ready for takeoff/i.test(line)) {
+    if (this.readyResolver && /ready for takeoff/i.test(line)) {
+      this.readyComplete = true;
       this.readyResolver();
       this.readyResolver = null;
+      this.readyRejecter = null;
+    } else if (this.readyRejecter && /PX4 did not reach.*ready for takeoff/i.test(line)) {
+      this.readyError = new Error(line.trim());
+      this.readyRejecter(this.readyError);
+      this.readyResolver = null;
+      this.readyRejecter = null;
     }
   }
 
@@ -170,18 +381,25 @@ class PtyBridge {
   }
 
   /**
-   * Waits until PX4 prints "PX4 ready for takeoff" (i.e. PX4 SITL is up and
-   * MAVLink is connected to QGroundControl).
+   * Waits until PX4 prints "ready for takeoff".
    */
   waitForReady(timeoutMs = 180000) {
-    if (!this.readyResolver) return Promise.resolve();
+    if (this.readyComplete) return Promise.resolve();
+    if (this.readyError) return Promise.reject(this.readyError);
     const timeout = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Timed out waiting for PX4 to become ready for takeoff')), timeoutMs);
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for PX4 "ready for takeoff"')), timeoutMs);
+      this.readyPromise.then(() => clearTimeout(timer), () => clearTimeout(timer));
     });
     return Promise.race([this.readyPromise, timeout]);
   }
 
   stop() {
+    if (!this.readyComplete && this.readyRejecter) {
+      this.readyError = new Error('PX4 console bridge stopped before the drone became ready');
+      this.readyRejecter(this.readyError);
+      this.readyResolver = null;
+      this.readyRejecter = null;
+    }
     if (this.process) {
       try { this.process.stdin.end(); } catch { /* ignore */ }
       try { this.process.kill('SIGTERM'); } catch { /* ignore */ }
@@ -212,6 +430,10 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
   const containerName = `simulator-drone-${instance}`;
   const pose = `${x},${y},${z},0,0,0`;
 
+  if (!path.isAbsolute(config.lastSimRunLogsHostDir)) {
+    throw new Error('LAST_SIM_RUN_LOG_HOST_DIR must be an absolute host path so spawned PX4 logs can be saved.');
+  }
+
   console.log(`[startPx4Container] Starting container ${containerName} for ${droneId} at pose ${pose}`);
   console.log(`[startPx4Container]   model=${model}, gazeboModelName=${model}_${instance}, QGC_HOST=${config.qgcHost}`);
   console.log(`[startPx4Container]   VIDEO_INPUT_PORT=${5600 + instance * 10}, VIDEO_OUTPUT_PORT=${5601 + instance * 10}, TCP_COMMAND_PORT=${9999 + instance * 10}, MAVLINK_LOCAL_PORT=${18571 + instance * 10}, MAVLINK_REMOTE_PORT=${14550 + instance * 10}, MAV_SYS_ID=${instance + 1}`);
@@ -223,10 +445,11 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
 
   const gazeboModelName = `${model}_${instance}`;
 
-  // Assign unique ports per drone instance to avoid conflicts on host network
-  // Each drone gets 10 ports of separation
-  const videoInputPort = 5600 + instance * 10;
-  const videoOutputPort = 5601 + instance * 10;
+  // Assign unique ports per drone instance to avoid conflicts on host network.
+  // GstCameraSystem (Gazebo) allocates camera UDP stream ports sequentially from 5600
+  // in camera-appearance order, so spawned drone overlays must listen on 5600+instance.
+  const videoInputPort = 5600 + instance;
+  const videoOutputPort = 5600 + instance;
   const tcpCommandPort = 9999 + instance * 10;
   const mavlinkLocalPort = 18571 + instance * 10;
 
@@ -239,6 +462,7 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
     '--entrypoint', '/opt/simulator/apps/drone/entrypoint.sh',
     '--name', containerName,
     '--network', 'host',
+    '-v', `${config.lastSimRunLogsHostDir}:/var/log/last_sim_run_logs:rw`,
     '-e', `CRASH_MONITOR_ENABLED=${false}`,
     '-e', `DRONE_NAME=${droneId}`,
     '-e', `DRONE_MODEL=${model}`,
@@ -247,11 +471,14 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
     '-e', `PX4_GZ_MODEL_POSE=${pose}`,
     '-e', `PX4_GZ_MODEL=${model}`,
     '-e', `DRONE_GAZEBO_MODEL_NAME=${gazeboModelName}`,
+    '-e', `GZ_PARTITION=${process.env.GZ_PARTITION || 'oulu-simulation'}`,
+    '-e', `GZ_WORLD=${config.world}`,
     '-e', `VIDEO_INPUT_PORT=${videoInputPort}`,
     '-e', `VIDEO_OUTPUT_PORT=${videoOutputPort}`,
     '-e', `TCP_COMMAND_PORT=${tcpCommandPort}`,
     '-e', `MAVLINK_LOCAL_PORT=${mavlinkLocalPort}`,
     '-e', `QGC_HOST=${config.qgcHost}`,
+    '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
     config.Image,
   ]);
 
@@ -259,72 +486,97 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
   return containerName;
 }
 
-/**
- * Read a drone's current pose from Gazebo using the gz CLI.
- */
 function readDronePose(droneId) {
-  console.log(`[readDronePose] Querying Gazebo for model ${droneId} pose...`);
-  return new Promise((resolve, reject) => {
-    const child = spawn('docker', [
-      'exec', 'simulator-gazebo-1',
-      'bash', '-c',
-      'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh && ' +
-      'export LD_LIBRARY_PATH=/opt/ros/jazzy/opt/gz_sim_vendor/lib:/opt/ros/jazzy/opt/gz_transport_vendor/lib:/opt/ros/jazzy/opt/gz_msgs_vendor/lib:/opt/ros/jazzy/opt/gz_gui_vendor/lib:${LD_LIBRARY_PATH:-} && ' +
-      GZ_BIN + ' model -m ' + droneId + ' --pose',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
-    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
-    child.once('error', reject);
-    child.once('close', (code) => {
-      if (code !== 0) {
-        console.error(`[readDronePose] gz model ${droneId} exited with code ${code}: ${stderr.trim()}`);
-        return reject(new Error(stderr.trim() || `gz model exited with code ${code}`));
-      }
-      const pose = stdout.match(/Pose\s*\[\s*XYZ\s*\(m\)\s*\]\s*\[\s*RPY\s*\(rad\)\s*\]\s*:\s*\[\s*(-?[\d.eE+]+)\s+(-?[\d.eE+]+)\s+(-?[\d.eE+]+)\s*\]\s*\[\s*(-?[\d.eE+]+)\s+(-?[\d.eE+]+)\s+(-?[\d.eE+]+)\s*\]/i);
-      if (!pose) {
-        console.error(`[readDronePose] Could not parse pose for ${droneId}. Output: ${stdout.trim().slice(-500) || '(empty)'}`);
-        return reject(new Error(`Could not parse pose for Gazebo model ${droneId}. Output: ${stdout.trim().slice(-500) || '(empty)'}`));
-      }
-      const yaw = Number(pose[6]);
-      console.log(`[readDronePose] Model ${droneId}: x=${Number(pose[1])}, y=${Number(pose[2])}, z=${Number(pose[3])}, heading=${(90 - yaw * 180 / Math.PI + 360) % 360}`);
-      resolve({
-        x: Number(pose[1]),
-        y: Number(pose[2]),
-        z: Number(pose[3]),
-        heading: (90 - yaw * 180 / Math.PI + 360) % 360,
-        updatedAt: new Date().toISOString(),
-      });
-    });
+  const cmd = `${GZ_ENV} && ${GZ_BIN} model -m ${shellQuote(droneId)} --pose`;
+  return runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd]).then((stdout) => {
+    const output = stdout.trim();
+    if (!output) throw new Error(`gz model --pose returned empty output for ${droneId}`);
+    if (/No model named/i.test(output)) {
+      throw new Error(`Gazebo has no model named ${droneId}`);
+    }
+
+    const nameMatch = output.match(/-\s*Name:\s*(\S+)/i);
+    if (!nameMatch || nameMatch[1] !== droneId) {
+      throw new Error(`gz model --pose did not confirm model ${droneId}: ${output}`);
+    }
+
+    const poseMatch = output.match(/Pose\s*\[[^\]]+\]\s*\[[^\]]+\]\s*:\s*\[([^\]]+)\]\s*\[([^\]]+)\]/i);
+    if (!poseMatch) throw new Error(`Could not parse gz model --pose coordinates for ${droneId}: ${output}`);
+    const xyz = poseMatch[1].trim().split(/[|\s]+/).map(Number);
+    const rpy = poseMatch[2].trim().split(/[|\s]+/).map(Number);
+    if (xyz.length !== 3 || rpy.length !== 3 || ![...xyz, ...rpy].every(Number.isFinite)) {
+      throw new Error(`gz model --pose returned invalid coordinates for ${droneId}: ${output}`);
+    }
+    return {
+      x: xyz[0], y: xyz[1], z: xyz[2],
+      heading: (90 - rpy[2] * 180 / Math.PI + 360) % 360,
+      updatedAt: new Date().toISOString(),
+    };
   });
 }
 
+function applyPushedPoses() {
+  let changed = false;
+  for (const entry of drones.values()) {
+    if (entry.status === 'stopping') continue;
+    const pose = latestPoses.get(entry.droneId);
+    if (!pose) continue;
+    entry.pose = { ...pose };
+    changed = true;
+  }
+  return changed;
+}
+
+function logDronePositions(now = Date.now()) {
+  for (const entry of drones.values()) {
+    const lastLoggedAt = lastDronePositionLogAt.get(entry.droneId) || 0;
+    const pose = latestPoses.get(entry.droneId);
+    const updatedAt = pose?.updatedAt ? Date.parse(pose.updatedAt) : NaN;
+    const poseIsFresh = pose && Number.isFinite(updatedAt) && now - updatedAt <= 10000;
+    const intervalMs = poseIsFresh ? 5000 : 15000;
+    if (now - lastLoggedAt < intervalMs) continue;
+    lastDronePositionLogAt.set(entry.droneId, now);
+
+    const container = entry.containerName || 'unknown';
+    const identity = `model=${entry.model} entity=${entry.droneId} instance=${entry.instance} container=${container}`;
+    if (!poseIsFresh) {
+      const age = Number.isFinite(updatedAt) ? `${Math.max(0, Math.round((now - updatedAt) / 1000))}s old` : 'not received';
+      const queryError = lastDronePoseQueryErrors.get(entry.droneId);
+      console.log(`[dronePosition] ${identity} Gazebo pose=${age}; ${queryError ? `gz model --pose error: ${queryError}` : `waiting for gz model --pose in ${config.gazeboContainerName}`}`);
+      continue;
+    }
+
+    const tx = (pose.x - config.mapMinX) / ((config.mapMaxX - config.mapMinX) || 1);
+    const ty = (pose.y - config.mapMinY) / ((config.mapMaxY - config.mapMinY) || 1);
+    const latitude = config.mapSwLat + ty * (config.mapNeLat - config.mapSwLat);
+    const longitude = config.mapSwLon + tx * (config.mapNeLon - config.mapSwLon);
+    console.log(`[dronePosition] ${identity} Gazebo=(${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)}) m GPS=(${latitude.toFixed(7)}, ${longitude.toFixed(7)})`);
+  }
+}
+
 /**
- * Polls Gazebo until the drone model reports a pose, up to a deadline.
- * This is the readiness signal: PX4 SITL is connected to Gazebo and the
- * drone exists in the simulation world.
+ * Wait until Gazebo can report a pose for the drone model.
  */
 async function waitForDronePose(droneId, deadlineMs) {
   const deadline = Date.now() + deadlineMs;
   let lastError;
   while (Date.now() < deadline) {
     try {
-      return await readDronePose(droneId);
+      const pose = await readDronePose(droneId);
+      return pose;
     } catch (error) {
       lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
   }
   throw new Error(`Gazebo did not report drone ${droneId} within ${deadlineMs / 1000} seconds${lastError ? `: ${lastError.message}` : ''}.`);
 }
 
 /**
- * Waits for PX4 to print "ready for takeoff" in its PTY output log.
- * This confirms PX4 SITL has booted and is connected to QGroundControl.
+ * Waits for PX4 to report "ready for takeoff" in its PTY output log.
  */
 async function waitForPx4Ready(containerName, droneId, deadlineMs) {
-  const logFile = `/var/log/oulu-simulation/px4_${droneId}.log`;
+  const logFile = `${config.logDir}/px4_pty_${droneId}.log`;
   const deadline = Date.now() + deadlineMs;
   let lastError;
   let loggedWaiting = false;
@@ -332,11 +584,11 @@ async function waitForPx4Ready(containerName, droneId, deadlineMs) {
     try {
       const content = await runDocker(['exec', containerName, 'cat', logFile]);
       if (/ready for takeoff/i.test(content)) {
-        console.log(`[waitForPx4Ready] ${droneId}: PX4 ready for takeoff detected in ${containerName}:${logFile}`);
+        console.log(`[waitForPx4Ready] ${droneId}: PX4 is ready for takeoff in ${containerName}:${logFile}`);
         return;
       }
       if (!loggedWaiting && Date.now() > deadline - 120000) {
-        console.log(`[waitForPx4Ready] ${droneId}: Still waiting for PX4 ready... (${Math.floor((deadline - Date.now()) / 1000)}s remaining)`);
+        console.log(`[waitForPx4Ready] ${droneId}: Still waiting for PX4 startup script... (${Math.floor((deadline - Date.now()) / 1000)}s remaining)`);
         loggedWaiting = true;
       }
     } catch (error) {
@@ -371,7 +623,70 @@ function droneControlSnapshot() {
   return { available: list.some((e) => Boolean(e.pose)), drones: list };
 }
 
-async function spawnDrone(spotId, model) {
+function actorSnapshot(entry) {
+  return {
+    actorId: entry.actorId,
+    model: entry.model,
+    pose: entry.pose,
+    status: entry.status,
+    statusError: entry.statusError,
+  };
+}
+
+function actorControlSnapshot() {
+  return [...actors.values()].map(actorSnapshot);
+}
+
+function beginSpawnActor(x, y, z = 0) {
+  const pose = { x: Number(x), y: Number(y), z: Number(z) };
+  if (!Object.values(pose).every(Number.isFinite)) {
+    throw new Error('Actor position must contain finite x, y, and z coordinates.');
+  }
+  if (pose.x < config.mapMinX || pose.x > config.mapMaxX || pose.y < config.mapMinY || pose.y > config.mapMaxY) {
+    throw new Error('Actor position is outside the configured Gazebo map bounds.');
+  }
+
+  const actorId = `walker_${nextActorInstance++}`;
+  const entry = {
+    actorId,
+    model: 'DoctorFemaleWalk',
+    pose: { ...pose, heading: 0 },
+    status: 'spawning',
+    statusError: null,
+  };
+  actors.set(actorId, entry);
+  broadcastDashboard();
+
+  const operation = (async () => {
+    try {
+      await runGazeboActorSpawn(actorId, pose.x, pose.y, pose.z);
+      entry.status = 'ready';
+      broadcastDashboard();
+      console.log(`[spawnActor] Created ${actorId} at (${pose.x}, ${pose.y}, ${pose.z})`);
+    } catch (error) {
+      entry.status = 'error';
+      entry.statusError = error.message;
+      broadcastDashboard();
+      console.error(`[spawnActor] Failed to create ${actorId}: ${error.message}`);
+      throw error;
+    }
+  })();
+  operation.catch(() => {});
+  return { actorId, entry, operation };
+}
+
+async function deleteActor(actorId) {
+  const entry = actors.get(actorId);
+  if (!entry) throw new Error(`Actor ${actorId} is not registered.`);
+  if (entry.status === 'spawning') throw new Error(`Actor ${actorId} is still spawning.`);
+  await runGazeboRemove(actorId, 8); // gz.msgs.Entity.Type.ACTOR
+  actors.delete(actorId);
+  broadcastDashboard();
+  console.log(`[deleteActor] Removed ${actorId}`);
+  return { actorId };
+}
+
+function beginSpawnDrone(spotId, model) {
   console.log(`[spawnDrone] REQUEST: spotId=${spotId}, model=${model}`);
 
   const spot = mapSpots.find((s) => s.id === spotId);
@@ -388,7 +703,11 @@ async function spawnDrone(spotId, model) {
     model,
     instance,
     droneId,
+    // The model is created at this known position before PX4 starts. Keep a
+    // visible map marker immediately, then replace this fallback with live
+    // Gazebo pose queries as soon as the model appears in the running world.
     pose: null,
+    gazeboSpawned: false,
     status: 'spawning',
     statusError: null,
     containerName: null,
@@ -396,42 +715,77 @@ async function spawnDrone(spotId, model) {
     lastCommand: null,
     commandStatus: null,
     videoStatusPort: 6600 + instance,
+    lastLine: null,
   };
   drones.set(droneId, entry);
   console.log(`[spawnDrone] Registered drone ${droneId} in memory, status=spawning`);
   broadcastDashboard();
 
   const operation = (async () => {
-    console.log(`[spawnDrone] Calling startPx4Container for ${droneId} at spot (${spot.x},${spot.y},${spot.z})`);
-    const containerName = await startPx4Container(instance, model, spot.x, spot.y, spot.z, droneId);
-    entry.containerName = containerName;
-    console.log(`[spawnDrone] Container ${containerName} started for ${droneId}`);
-    entry.status = 'starting';
-    broadcastDashboard();
-
-    const bridge = new PtyBridge(containerName, `${config.logDir}/px4_${droneId}.log`);
-    bridge.onLine((line) => {
-      entry.lastLine = line;
-      broadcastDashboard();
-    });
-    ptyBridges.set(droneId, bridge);
-    bridge.start();
-    console.log(`[spawnDrone] PTY bridge started for ${droneId}, watching ${config.logDir}/px4.log`);
-
     try {
-      // Wait for Gazebo to report the drone's pose — that confirms PX4 SITL
-      // has booted, connected to Gazebo, and spawned the drone in the world.
-      console.log(`[spawnDrone] Waiting for Gazebo pose for ${droneId}...`);
-      entry.pose = await waitForDronePose(droneId, 180000);
+      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${spot.x},${spot.y},${spot.z})`);
+      await runGazeboSpawn(droneId, model, spot.x, spot.y, spot.z);
+      entry.gazeboSpawned = true;
+      entry.pose = { x: spot.x, y: spot.y, z: spot.z, heading: 0, updatedAt: null };
+      await refreshGazeboDroneCount();
+      broadcastDashboard();
+      console.log(`[spawnDrone] Map marker for ${droneId} initialized at Gazebo spawn pose (${spot.x},${spot.y},${spot.z}); awaiting live pose updates`);
+      console.log(`[spawnDrone] Starting PX4 container for ${droneId}`);
+      const containerName = await startPx4Container(instance, model, spot.x, spot.y, spot.z, droneId);
+      entry.containerName = containerName;
+      console.log(`[spawnDrone] Container ${containerName} started for ${droneId}`);
+      entry.status = 'starting';
+      broadcastDashboard();
+
+      const bridge = new PtyBridge(containerName, `${config.logDir}/px4_pty_${droneId}.log`);
+      bridge.onLine((line) => {
+        entry.lastLine = line;
+        if (/ready for takeoff/i.test(line)) {
+          entry.px4Ready = true;
+          if (entry.status === 'starting') entry.status = 'ready';
+        } else if (/PX4 did not reach.*ready for takeoff/i.test(line)) {
+          entry.status = 'error';
+          entry.statusError = line.trim();
+        }
+        broadcastDashboard();
+      });
+      ptyBridges.set(droneId, bridge);
+      bridge.start();
+      console.log(`[spawnDrone] PTY bridge started for ${droneId}, watching ${config.logDir}/px4_pty_${droneId}.log`);
+
+      // PX4_GZ_STANDALONE makes PX4 attach to the existing model. Keep the
+      // spawn operation pending until Gazebo reports the entity and PX4 is ready.
+      console.log(`[spawnDrone] Waiting for Gazebo pose and PX4 ready-for-takeoff for ${droneId}...`);
+      const [pose] = await Promise.all([
+        waitForDronePose(droneId, 180000),
+        // Readiness is determined from the PTY output file written by the
+        // drone entrypoint. The live tail bridge is only for streaming console
+        // output and can miss a line if it attaches during file creation.
+        waitForPx4Ready(containerName, droneId, 370000),
+      ]);
+      entry.pose = pose;
       entry.px4Ready = true;
       entry.status = 'ready';
       console.log(`[spawnDrone] Gazebo pose for ${droneId}: x=${entry.pose.x}, y=${entry.pose.y}, z=${entry.pose.z}`);
       broadcastDashboard();
     } catch (error) {
+      if (entry.containerName) await stopAndRemoveContainer(entry.containerName);
+      const bridge = ptyBridges.get(droneId);
+      if (bridge) { bridge.stop(); ptyBridges.delete(droneId); }
+      let gazeboModelRemoved = false;
+      try {
+        await runGazeboRemove(droneId);
+        gazeboModelRemoved = true;
+      } catch (cleanupError) {
+        console.error(`[spawnDrone] Failed to remove Gazebo model ${droneId}: ${cleanupError.message}`);
+      }
+      if (gazeboModelRemoved) {
+        entry.gazeboSpawned = false;
+        entry.pose = null;
+      }
+      await refreshGazeboDroneCount();
       entry.status = 'error';
       entry.statusError = error.message;
-      bridge.stop();
-      ptyBridges.delete(droneId);
       broadcastDashboard();
       console.error(`[spawnDrone] ERROR for ${droneId}: ${error.message}`);
       throw error;
@@ -439,14 +793,14 @@ async function spawnDrone(spotId, model) {
   })();
 
   droneOperations.set(droneId, operation);
-  try {
-    await operation;
-  } finally {
-    droneOperations.delete(droneId);
-  }
+  operation.finally(() => droneOperations.delete(droneId)).catch(() => {});
 
-  console.log(`[spawnDrone] Spawn operation complete for ${droneId}, status=${entry.status}`);
-  return droneEntrySnapshot(entry);
+  return { droneId, instance, model, operation, entry };
+}
+
+async function spawnDrone(spotId, model) {
+  const { operation } = beginSpawnDrone(spotId, model);
+  return await operation;
 }
 
 async function deleteDrone(model, instance = 0) {
@@ -468,8 +822,8 @@ async function deleteDrone(model, instance = 0) {
 
   try {
     await runGazeboRemove(droneId);
-  } catch {
-    // Ignore Gazebo removal errors; the container cleanup is what matters.
+  } catch (error) {
+    console.error(`[deleteDrone] Failed to remove Gazebo model ${droneId}: ${error.message}`);
   }
 
   drones.delete(droneId);
@@ -479,18 +833,77 @@ async function deleteDrone(model, instance = 0) {
   return { model, instance };
 }
 
-async function runGazeboRemove(model) {
+async function runGazeboRemove(model, entityType = 2) {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', [
-      'exec', 'simulator-gazebo-1',
-      'bash', '-c',
-      'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh && ' +
-      GZ_BIN + ' model -m ' + model + ' --remove',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const request = `type: ${entityType}, name: ${JSON.stringify(model)}`;
+    const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/remove`)} --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 5000 --req ${shellQuote(request)}`;
+    const child = spawn('bash', ['-lc', cmd], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
+    });
+    let stdout = '';
     let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.once('error', reject);
-    child.once('close', (code) => code === 0 ? resolve() : reject(new Error(stderr.trim() || `gz model --remove exited with code ${code}`)));
+    child.once('close', (code) => {
+      if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo remove service exited with code ${code}`));
+      if (!/data:\s*true/i.test(stdout)) {
+        return reject(new Error(`Gazebo did not confirm removal of ${model}: ${stdout.trim() || stderr.trim() || 'empty response'}`));
+      }
+      latestPoses.delete(model);
+      lastDronePositionLogAt.delete(model);
+      resolve();
+    });
+  });
+}
+
+async function runGazeboSpawn(modelName, model, x, y, z) {
+  const modelPath = path.join(config.px4Directory, 'Tools/simulation/gz/models', model, 'model.sdf');
+  const request = `sdf_filename: ${JSON.stringify(modelPath)}, name: ${JSON.stringify(modelName)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
+  const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 5000 --req ${shellQuote(request)}`;
+  return new Promise((resolve, reject) => {
+    const child = spawn('bash', ['-lc', cmd], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo model creation exited with code ${code}`));
+      if (!/data:\s*true/i.test(stdout)) {
+        return reject(new Error(`Gazebo did not confirm model creation: ${stdout.trim() || stderr.trim() || 'empty response'}`));
+      }
+      console.log(`[runGazeboSpawn] Created ${modelName} from ${modelPath}`);
+      resolve(stdout.trim());
+    });
+  });
+}
+
+async function runGazeboActorSpawn(actorId, x, y, z) {
+  const actorSdf = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf';
+  const request = `sdf_filename: ${JSON.stringify(actorSdf)}, name: ${JSON.stringify(actorId)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
+  const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${shellQuote(request)}`;
+  return new Promise((resolve, reject) => {
+    const child = spawn('bash', ['-lc', cmd], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo actor creation exited with code ${code}`));
+      if (!/data:\s*true/i.test(stdout)) {
+        return reject(new Error(`Gazebo did not confirm actor creation: ${stdout.trim() || stderr.trim() || 'empty response'}`));
+      }
+      resolve(stdout.trim());
+    });
   });
 }
 
@@ -528,22 +941,30 @@ async function rebootDrone(model, instance = 0) {
 
     // 3. Start a new container at the same pose (PX4 restores params on boot)
     const { x, y, z } = entry.pose || { x: 5, y: 20, z: 30 };
-    const containerName = await startPx4Container(entry.instance, model, x, y, z);
+    const containerName = await startPx4Container(entry.instance, model, x, y, z, droneId);
     entry.containerName = containerName;
     entry.status = 'starting';
     entry.px4Ready = false;
     entry.commandStatus = null;
     broadcastDashboard();
 
-    const newBridge = new PtyBridge(containerName, `${config.logDir}/px4_${entry.droneId}.log`);
+    const newBridge = new PtyBridge(containerName, `${config.logDir}/px4_pty_${entry.droneId}.log`);
     newBridge.onLine((line) => {
       entry.lastLine = line;
+      if (/ready for takeoff/i.test(line)) {
+        entry.px4Ready = true;
+        if (entry.status === 'starting') entry.status = 'ready';
+      }
       broadcastDashboard();
     });
     ptyBridges.set(entry.droneId, newBridge);
     newBridge.start();
 
-    entry.pose = await waitForDronePose(droneId, 180000);
+    const [pose] = await Promise.all([
+      waitForDronePose(droneId, 180000),
+      newBridge.waitForReady(370000),
+    ]);
+    entry.pose = pose;
     entry.px4Ready = true;
     entry.status = 'ready';
     entry.commandStatus = 'ok';
@@ -612,26 +1033,36 @@ async function setSensorFailure(model, instance, sensor, state) {
 // ---------------------------------------------------------------------------
 
 /**
- * Queries Gazebo for all models currently in the world, filtered to
- * spawnable drone model names. Returns an array of { model, instance }.
- *
- * Implementation: lists running Docker containers matching PX4 drone
- * naming patterns, then extracts the model from each container's
- * PX4_GZ_MODEL env var or falls back to name parsing.
+ * Lists running PX4 containers and extracts their configured model and
+ * instance. This is used for startup discovery and instance allocation;
+ * it does not prove that the corresponding Gazebo entity exists.
  */
 async function getGazeboDrones() {
   try {
     const containerNames = [];
 
-    // Find all running containers whose names start with 'oulu-' (drone-master spawned)
+    // Current naming for drone-master spawned containers
     try {
-      const output = await runDocker(['ps', '--filter', 'name=oulu-', '--format', '{{.Names}}']);
-      output.split(/\r?\n/).filter(Boolean).map((name) => name.trim()).forEach((name) => containerNames.push(name));
+      const output = await runDocker(['ps', '--filter', 'name=simulator-drone-', '--format', '{{.Names}}']);
+      output.split(/\r?\n/).filter(Boolean).map((name) => name.trim()).forEach((name) => {
+        if (name.includes('drone-master')) return;
+        containerNames.push(name);
+      });
     } catch {
       // Ignore errors
     }
 
-    // Find the initial px4 container from docker-compose
+    // Legacy naming: oulu-* drone containers
+    try {
+      const output = await runDocker(['ps', '--filter', 'name=oulu-', '--format', '{{.Names}}']);
+      output.split(/\r?\n/).filter(Boolean).map((name) => name.trim()).forEach((name) => {
+        if (/^oulu-.*-drone-\d+$/.test(name) || name === 'oulu-px4') containerNames.push(name);
+      });
+    } catch {
+      // Ignore errors
+    }
+
+    // Initial px4 container from docker-compose
     try {
       const output = await runDocker(['ps', '--filter', 'name=simulator-px4-1', '--format', '{{.Names}}']);
       if (output.trim()) containerNames.push('simulator-px4-1');
@@ -639,10 +1070,16 @@ async function getGazeboDrones() {
       // Ignore errors
     }
 
-    console.log(`[getGazeboDrones] Found ${containerNames.length} running PX4 container(s): ${containerNames.join(', ')}`);
+    const uniqueNames = [...new Set(containerNames)];
+    const containerSignature = uniqueNames.slice().sort().join(',');
+    const containerSetChanged = containerSignature !== lastLoggedPx4ContainerSignature;
+    if (containerSetChanged) {
+      lastLoggedPx4ContainerSignature = containerSignature;
+      console.log(`[px4ContainerDiscovery] Running PX4 containers: ${uniqueNames.length}${uniqueNames.length ? ` (${uniqueNames.join(', ')})` : ''}`);
+    }
 
     const dronesInGazebo = [];
-    for (const name of containerNames) {
+    for (const name of uniqueNames) {
       let model = null;
       let instance = null;
 
@@ -656,27 +1093,44 @@ async function getGazeboDrones() {
         // Ignore, fall back to name parsing
       }
 
-      // Fall back to parsing container name: oulu-${model}-drone-${instance}
+      // Try DRONE_MODEL env var (current spawned drone containers)
+      if (!model) {
+        try {
+          const envOutput = await runDocker(['exec', name, 'sh', '-c', 'echo ${DRONE_MODEL:-}']);
+          if (envOutput.trim()) {
+            model = envOutput.trim();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      // Fall back to parsing container name
       if (!model) {
         if (name === 'simulator-px4-1') {
           model = 'x500_mono_cam';
         } else {
-          const m = /^oulu-([^_]+(?:_[^_]+)*)-drone-\d+$/.exec(name);
-          if (m) model = m[1];
+          let m = /^simulator-drone-(\d+)$/.exec(name);
+          if (m) {
+            // model unknown from name alone; try DRONE_INSTANCE only and skip if model unresolved
+            instance = Number(m[1]);
+          } else {
+            m = /^oulu-([^_]+(?:_[^_]+)*)-drone-\d+$/.exec(name);
+            if (m) model = m[1];
+          }
         }
       }
 
-      // Try to get instance number from container name suffix (oulu-x500_mono_cam-drone-0)
       const nameMatch = /-(\d+)$/.exec(name);
       if (nameMatch) instance = Number(nameMatch[1]);
 
       if (model && spawnableDroneModels.includes(model)) {
-        dronesInGazebo.push({ model: model, instance: instance || 0 });
-        console.log(`[getGazeboDrones] Identified drone: ${model}_${instance} (container: ${name})`);
+        dronesInGazebo.push({ model, instance: Number.isFinite(instance) ? instance : 0, containerName: name });
+        if (containerSetChanged) console.log(`[px4ContainerDiscovery] Identified ${model}_${Number.isFinite(instance) ? instance : 0} from ${name}`);
       }
     }
 
-    console.log(`[getGazeboDrones] Total drones in Gazebo: ${dronesInGazebo.length}`);
+    if (containerSetChanged) console.log(`[px4ContainerDiscovery] Identified PX4 drone containers: ${dronesInGazebo.length}`);
     return dronesInGazebo;
   } catch (error) {
     console.warn(`Could not list Gazebo drones: ${error.message}`);
@@ -689,15 +1143,21 @@ async function pollDronePose() {
   if (dronePollRunning) return;
   dronePollRunning = true;
   try {
-    await Promise.all([...drones.values()].filter((e) => e.status !== 'stopping').map(async (entry) => {
+    const poseEntries = [...drones.values()].filter((entry) => entry.status !== 'stopping');
+    await Promise.all(poseEntries.map(async (entry) => {
       try {
-        entry.pose = await readDronePose(entry.droneId);
+        const pose = await readDronePose(entry.droneId);
+        latestPoses.set(entry.droneId, pose);
+        lastDronePoseQueryErrors.delete(entry.droneId);
       } catch (error) {
-        if (entry.pose && Date.now() - Date.parse(entry.pose.updatedAt) > 10000) {
-          entry.pose = null;
-        }
+        lastDronePoseQueryErrors.set(entry.droneId, error.message);
+        // Keep the last known pose (or confirmed spawn position) if the model
+        // is temporarily unavailable while Gazebo starts or shuts down.
       }
     }));
+    applyPushedPoses();
+    const now = Date.now();
+    logDronePositions(now);
   } finally {
     dronePollRunning = false;
     broadcastDashboard();
@@ -705,16 +1165,71 @@ async function pollDronePose() {
 }
 
 async function refreshGazeboDroneCount() {
+  const models = new Set(spawnableDroneModels);
+  const entities = new Set();
+  for (const name of latestPoses.keys()) {
+    const match = /^(.+)_(\d+)$/.exec(name);
+    if (match && models.has(match[1])) entities.add(name);
+  }
+  for (const entry of drones.values()) {
+    if (entry.gazeboSpawned) entities.add(entry.droneId);
+  }
+  gazeboDroneCountCache = entities.size;
+  const entitySignature = [...entities].sort().join(',');
+  if (entitySignature !== lastLoggedGazeboEntitySignature) {
+    lastLoggedGazeboEntitySignature = entitySignature;
+    console.log(`[gazeboEntityDiscovery] Gazebo drone entities known to drone-master: ${entities.size}${entities.size ? ` (${[...entities].join(', ')})` : ''}`);
+  }
+}
+
+let droneContainerMonitorRunning = false;
+async function reapStoppedDroneContainers() {
+  if (droneContainerMonitorRunning) return;
+  droneContainerMonitorRunning = true;
   try {
-    const gazeboDrones = await getGazeboDrones();
-    gazeboDroneCountCache = gazeboDrones.length;
-  } catch {
-    // Keep previous cache value on error
+    for (const entry of drones.values()) {
+      if (!entry.containerName || ['stopping', 'rebooting', 'error'].includes(entry.status)) continue;
+      let containerState;
+      try {
+        containerState = JSON.parse(await runDocker([
+          'inspect', '--format', '{{json .State}}', entry.containerName,
+        ]));
+      } catch (error) {
+        if (!/No such container|No such object/i.test(error.message)) continue;
+        containerState = null;
+      }
+      if (containerState?.Running) continue;
+
+      const exitCode = containerState?.ExitCode;
+      const reason = containerState?.OOMKilled
+        ? `PX4 container ${entry.containerName} was OOM-killed (exit ${exitCode})`
+        : containerState
+          ? `PX4 container ${entry.containerName} exited (exit ${exitCode})${containerState.Error ? `: ${containerState.Error}` : ''}`
+          : `PX4 container ${entry.containerName} disappeared`;
+      entry.status = 'error';
+      entry.statusError = reason;
+      const bridge = ptyBridges.get(entry.droneId);
+      if (bridge) { bridge.stop(); ptyBridges.delete(entry.droneId); }
+      try {
+        await runGazeboRemove(entry.droneId);
+        entry.gazeboSpawned = false;
+        entry.pose = null;
+        console.warn(`[reapStoppedDroneContainers] Removed ${entry.droneId} after ${reason}`);
+      } catch (error) {
+        entry.statusError += `; Gazebo model cleanup failed: ${error.message}`;
+        console.error(`[reapStoppedDroneContainers] Could not remove ${entry.droneId}: ${error.message}`);
+      }
+      await refreshGazeboDroneCount();
+      broadcastDashboard();
+    }
+  } finally {
+    droneContainerMonitorRunning = false;
   }
 }
 
 const dronePollTimer = setInterval(() => { void pollDronePose(); }, config.dronePollMs);
 const gazeboDroneCountTimer = setInterval(() => { void refreshGazeboDroneCount(); }, 5000);
+const droneContainerMonitorTimer = setInterval(() => { void reapStoppedDroneContainers(); }, 3000);
 
 // ---------------------------------------------------------------------------
 // WebSocket broadcast
@@ -730,7 +1245,11 @@ function broadcast(message) {
 function dashboardMessage() {
   return {
     type: 'dashboard',
+    availableWorlds,
+    selectedWorldPath,
+    selectedWorldName: config.world,
     drones: droneControlSnapshot().drones,
+    actors: actorControlSnapshot(),
     gazeboDrones: gazeboDroneCountCache,
     mapSpots: mapSpots.map((s) => ({
       id: s.id,
@@ -745,8 +1264,26 @@ function dashboardMessage() {
     mapBounds: {
       minX: config.mapMinX,
       minY: config.mapMinY,
+      maxX: config.mapMaxX,
+      maxY: config.mapMaxY,
       width: config.mapMaxX - config.mapMinX,
       height: config.mapMaxY - config.mapMinY,
+    },
+    mapGeoref: worldHasGeographicTerrain ? {
+      latitude: config.mapOriginLat,
+      longitude: config.mapOriginLon,
+      elevation: config.mapElevation,
+      heading: config.mapHeading,
+    } : null,
+    mapFootprint: config.mapFootprint || null,
+    mapView: {
+      centerLat: config.mapCenterLat,
+      centerLon: config.mapCenterLon,
+      zoom: config.mapZoom,
+      swLat: config.mapSwLat,
+      swLon: config.mapSwLon,
+      neLat: config.mapNeLat,
+      neLon: config.mapNeLon,
     },
     spawnableModels: spawnableDroneModels,
     activeOperations: droneOperations.size > 0,
@@ -769,27 +1306,95 @@ function sendJson(res, statusCode, payload) {
 const handler = (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
 
+  if (url.pathname === '/api/maps' && req.method === 'GET') {
+    sendJson(res, 200, { worlds: availableWorlds, selectedWorldPath, selectedWorldName: config.world });
+    return;
+  }
+
+  if (url.pathname === '/api/maps/select' && req.method === 'POST') {
+    void (async () => {
+      try {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const payload = JSON.parse(body || '{}');
+        const selected = availableWorlds.find((world) => world.path === payload.path);
+        if (!selected) throw new Error('Choose a world with GPS coordinates and a valid terrain heightmap.');
+        const sdfPath = path.resolve(config.assetsDir, selected.path);
+        if (!sdfPath.startsWith(`${path.resolve(config.assetsDir)}${path.sep}`)) throw new Error('Invalid world path.');
+        config.hasSelectedFootprint = false;
+        config.mapFootprint = null;
+        if (!configureMapFromWorld(sdfPath)) throw new Error('Could not load the selected world GPS and terrain bounds.');
+        selectedWorldPath = selected.path;
+        worldHasGeographicTerrain = true;
+        mapSpots = createMapSpots();
+        broadcastDashboard();
+        sendJson(res, 200, { selectedWorldPath, selectedWorldName: config.world });
+      } catch (error) {
+        sendJson(res, 400, { error: error.message });
+      }
+    })();
+    return;
+  }
+
   // --- Drone spawning ---
   if (url.pathname === '/api/drones/spawn' && req.method === 'POST') {
-    const operation = (async () => {
+    void (async () => {
       let body = '';
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body || '{}');
       console.log(`[HTTP] POST /api/drones/spawn: spotId=${payload.spotId}, model=${payload.model}`);
-      return await spawnDrone(payload.spotId, payload.model);
-    })();
-    const droneId = 'spawn-' + randomUUID();
-    droneOperations.set(droneId, operation);
-    void operation
-      .then((snapshot) => {
-        console.log(`[HTTP] POST /api/drones/spawn: success for ${snapshot.droneId}`);
-        sendJson(res, 200, { ...snapshot, message: `Spawning ${snapshot.model}…` });
-      })
-      .catch((error) => {
+      try {
+        const { droneId, instance, model, entry } = beginSpawnDrone(payload.spotId, payload.model);
+        sendJson(res, 202, {
+          accepted: true,
+          droneId,
+          instance,
+          model,
+          status: entry.status,
+          message: `Spawning ${model}…`,
+          ...droneControlSnapshot(),
+        });
+      } catch (error) {
         console.error(`[HTTP] POST /api/drones/spawn: error: ${error.message}`);
-        sendJson(res, 500, { error: error.message, ...droneControlSnapshot() });
-      })
-      .finally(() => droneOperations.delete(droneId));
+        if (!res.headersSent) {
+          sendJson(res, 500, { error: error.message, ...droneControlSnapshot() });
+        }
+      }
+    })();
+    return;
+  }
+
+  // --- Actor spawning ---
+  if (url.pathname === '/api/actors/spawn' && req.method === 'POST') {
+    void (async () => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body || '{}');
+      try {
+        const { actorId, entry } = beginSpawnActor(payload.x, payload.y, payload.z);
+        sendJson(res, 202, {
+          accepted: true,
+          actorId,
+          model: entry.model,
+          status: entry.status,
+          message: `Spawning ${entry.model}…`,
+          actors: actorControlSnapshot(),
+        });
+      } catch (error) {
+        console.error(`[HTTP] POST /api/actors/spawn: error: ${error.message}`);
+        if (!res.headersSent) sendJson(res, 400, { error: error.message, actors: actorControlSnapshot() });
+      }
+    })();
+    return;
+  }
+
+  // --- Actor deletion ---
+  const actorDeleteReq = /^\/api\/actors\/([^/]+)$/.exec(url.pathname);
+  if (actorDeleteReq && req.method === 'DELETE') {
+    const actorId = decodeURIComponent(actorDeleteReq[1]);
+    void deleteActor(actorId)
+      .then((result) => sendJson(res, 200, { ...result, actors: actorControlSnapshot() }))
+      .catch((error) => sendJson(res, 500, { error: error.message, actors: actorControlSnapshot() }));
     return;
   }
 
@@ -814,18 +1419,15 @@ const handler = (req, res) => {
 
   // --- Drone status ---
   if (url.pathname === '/api/drones/status' && req.method === 'GET') {
-    getGazeboDrones().then((gazeboDrones) => {
-      sendJson(res, 200, {
-        ...droneControlSnapshot(),
-        gazeboDrones: gazeboDrones.length,
-        gazeboDroneList: gazeboDrones,
-      });
-    }).catch((error) => {
-      sendJson(res, 200, {
-        ...droneControlSnapshot(),
-        gazeboDrones: 0,
-        gazeboDroneList: [],
-      });
+    const knownGazeboDrones = [...drones.values()]
+      .filter((entry) => entry.gazeboSpawned)
+      .map(({ model, instance, containerName }) => ({ model, instance, containerName }));
+    sendJson(res, 200, {
+      ...droneControlSnapshot(),
+      actors: actorControlSnapshot(),
+      gazeboDrones: Math.max(gazeboDroneCountCache, knownGazeboDrones.length),
+      gazeboDroneList: knownGazeboDrones,
+      activeOperations: droneOperations.size > 0,
     });
     return;
   }
@@ -881,6 +1483,7 @@ const handler = (req, res) => {
         ok: true,
         world: config.world,
         drones: [...drones.values()].map((e) => ({ model: e.model, ...e.pose })),
+        actors: actorControlSnapshot(),
         gazeboDrones: gazeboDrones.length,
         gazeboDroneList: gazeboDrones,
         activeOperations: droneOperations.size > 0,
@@ -892,6 +1495,7 @@ const handler = (req, res) => {
         ok: true,
         world: config.world,
         drones: [...drones.values()].map((e) => ({ model: e.model, ...e.pose })),
+        actors: actorControlSnapshot(),
         gazeboDrones: 0,
         gazeboDroneList: [],
         activeOperations: droneOperations.size > 0,
@@ -931,7 +1535,8 @@ if (config.sslKeyPath && config.sslCertPath) {
 } else {
   server = http.createServer(handler);
 }
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ noServer: true });
+const px4ConsoleWss = new WebSocketServer({ noServer: true });
 
 wss.on('connection', (socket) => {
   users.add(socket);
@@ -941,6 +1546,65 @@ wss.on('connection', (socket) => {
   socket.on('error', () => users.delete(socket));
 });
 
+px4ConsoleWss.on('connection', (socket, req) => {
+  const url = new URL(req.url || '/', 'http://localhost');
+  const m = /^\/ws\/px4\/(.+)$/.exec(url.pathname);
+  const droneId = m ? decodeURIComponent(m[1]) : null;
+  if (!droneId) {
+    socket.close(1008, 'Missing drone id');
+    return;
+  }
+
+  const send = (msg) => {
+    if (socket.readyState === 1) socket.send(JSON.stringify(msg));
+  };
+
+  const entry = [...drones.values()].find((e) => e.droneId === droneId);
+  send({ type: 'status', droneId, status: entry?.status || 'unknown', px4Ready: Boolean(entry?.px4Ready) });
+  if (entry?.lastLine) send({ type: 'line', droneId, line: entry.lastLine });
+  if (entry?.px4Ready || /ready for takeoff/i.test(entry?.lastLine || '')) {
+    send({ type: 'ready', droneId, ready: true, line: entry?.lastLine || 'INFO  [commander] Ready for takeoff' });
+  }
+
+  const attach = () => {
+    const bridge = ptyBridges.get(droneId);
+    if (!bridge) return null;
+    const listener = (line) => {
+      send({ type: 'line', droneId, line });
+      if (/ready for takeoff/i.test(line)) {
+        send({ type: 'ready', droneId, ready: true, line });
+      }
+    };
+    bridge.onLine(listener);
+    return { bridge, listener };
+  };
+
+  let attached = attach();
+  const poll = setInterval(() => {
+    if (!attached) attached = attach();
+    const e = [...drones.values()].find((d) => d.droneId === droneId);
+    if (e && e.status === 'error') {
+      send({ type: 'error', droneId, error: e.statusError || 'Drone error' });
+    }
+  }, 500);
+
+  socket.on('close', () => clearInterval(poll));
+  socket.on('error', () => clearInterval(poll));
+});
+
+server.on('upgrade', (request, socket, head) => {
+  const url = new URL(request.url || '/', 'http://localhost');
+  if (url.pathname.startsWith('/ws/px4/')) {
+    px4ConsoleWss.handleUpgrade(request, socket, head, (ws) => {
+      px4ConsoleWss.emit('connection', ws, request);
+    });
+    return;
+  }
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    wss.emit('connection', ws, request);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Startup
 // ---------------------------------------------------------------------------
@@ -948,7 +1612,7 @@ wss.on('connection', (socket) => {
 async function discoverExistingDrones() {
   const gazeboDrones = await getGazeboDrones();
   gazeboDroneCountCache = gazeboDrones.length;
-  for (const { model, instance } of gazeboDrones) {
+  for (const { model, instance, containerName } of gazeboDrones) {
     const droneId = `${model}_${instance}`;
     if (drones.has(droneId)) continue;
     nextDroneInstance = Math.max(nextDroneInstance, instance + 1);
@@ -957,9 +1621,10 @@ async function discoverExistingDrones() {
       instance,
       droneId,
       pose: null,
+      gazeboSpawned: true,
       status: 'ready',
       statusError: null,
-      containerName: null,
+      containerName: containerName || null,
       px4Ready: true,
       lastCommand: null,
       commandStatus: null,
@@ -979,9 +1644,9 @@ try {
   console.warn(`Discovery warning: ${error.message}`);
 }
 
-server.listen(config.port, '0.0.0.0', () =>
-  console.log(`Drone master listening on ${protocol}://0.0.0.0:${config.port} (world: ${config.world})`)
-);
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`Drone master listening on ${protocol}://0.0.0.0:${config.port} (world: ${config.world})`);
+});
 
 // Start pose polling
 void pollDronePose();
@@ -997,6 +1662,8 @@ async function shutdown(signal) {
   console.log(`\nReceived ${signal}; shutting down drone master...`);
 
   clearInterval(dronePollTimer);
+  clearInterval(gazeboDroneCountTimer);
+  clearInterval(droneContainerMonitorTimer);
 
   for (const client of users) client.terminate();
   users.clear();
@@ -1011,6 +1678,7 @@ async function shutdown(signal) {
   }
 
   await new Promise((resolve) => wss.close(resolve));
+  await new Promise((resolve) => px4ConsoleWss.close(resolve));
   if (server.listening) {
     await new Promise((resolve) => server.close(resolve));
   }

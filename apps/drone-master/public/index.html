@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#071b20">
-  <title>Oulu City · Drone Master</title>
+  <title>Gazebo · Drone Master</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.css">
+  <script src="https://unpkg.com/maplibre-gl@5.6.2/dist/maplibre-gl.js"></script>
   <style>
     :root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:#071b20;color:#edf6ef;font-synthesis:none}
     *{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;background:radial-gradient(ellipse at 50% -25%,#174345 0,transparent 55%),#071b20}
@@ -20,31 +22,31 @@
     .card{border:1px solid #244448;border-radius:20px;background:linear-gradient(150deg,#102a2e,#0a1e22 75%);overflow:hidden;box-shadow:0 18px 50px #0003}
     .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 20px 14px}
     .card-title{margin:4px 0 0;font-size:18px;letter-spacing:-.02em}
-    .feed-wrap{position:relative;aspect-ratio:4/3;background:#03090b;overflow:hidden}
-    .feed{width:100%;height:100%;object-fit:contain;display:block}
-    .feed-note{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;color:#88a199;font-size:13px;line-height:1.5;pointer-events:none;background:linear-gradient(135deg,#071316aa,#07131633)}
-    .feed-note strong{display:block;color:#d6e7dd;font-size:15px;margin-bottom:6px}
     .feed-status{font-size:11px;color:#829b91}
     .map-stage{position:relative;width:100%;aspect-ratio:518/387;background:#122022;overflow:hidden}
-    .map-image{width:100%;height:100%;object-fit:contain;display:block}
+    #maplibreMap{width:100%;height:100%}
+    #mapStage.box-selection-mode .maplibregl-canvas-container{cursor:crosshair!important}
+    #mapStage.box-selection-mode,#mapStage.box-selection-mode #maplibreMap,#mapStage.box-selection-mode .maplibregl-canvas-container,#mapStage.box-selection-mode .maplibregl-canvas{touch-action:none}
+    #mapStage.box-selection-mode .maplibregl-ctrl-zoom-in,#mapStage.box-selection-mode .maplibregl-ctrl-zoom-out{pointer-events:none;opacity:.4}
+    .box-select-button{position:absolute;top:12px;left:12px;z-index:40;display:flex;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid #345052;border-radius:9px;background:rgba(7,27,32,.94);color:#edf6ef;font:700 12px inherit;cursor:pointer;box-shadow:0 2px 8px #0007}
+    .box-select-button:hover,.box-select-button.active{border-color:#80e0a5;background:#173c2a;color:#c9f5d2}
+    .box-select-count{min-width:18px;padding:2px 5px;border-radius:999px;background:#2478dc;color:#fff;text-align:center;font-size:10px}
+    .selection-box{position:absolute;z-index:30;display:none;border:1px solid #80e0a5;background:rgba(128,224,165,.16);box-shadow:0 0 0 1px rgba(7,27,32,.7);pointer-events:none}
     .legend{display:flex;gap:16px;padding:10px 20px 18px;font-size:12px;color:#9ab2aa}
     .key{display:flex;align-items:center;gap:6px}
     .swatch{width:12px;height:12px;border-radius:50%;display:inline-block}
-    .user-swatch{background:#80e0a5;box-shadow:0 0 8px #80e0a5}
-    .drone-swatch{background:#2478dc;box-shadow:0 0 8px #2478dc}
+    .drone-swatch{background:#ff7043;box-shadow:0 0 8px #ff7043;border-radius:3px;transform:rotate(45deg)}
+    .actor-swatch{background:#80e0a5;box-shadow:0 0 8px #80e0a5}
+    .spot-swatch{background:rgba(36,120,220,0.55);border:1px solid #2478dc}
     .spawn-hint{margin:0 0 8px 20px;font-size:11px;color:#91b2a6;font-weight:700}
-    .spot{position:absolute;width:24px;height:24px;border:2px solid #2478dc;border-radius:50%;background:rgba(36,120,220,0.35);cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#2478dc;pointer-events:auto;z-index:5;transform:translate(-50%,-50%);transition:transform .15s,box-shadow .15s,background .15s}
-    .spot::before{content:"";position:absolute;inset:-3px;border-radius:50%;border:1px solid rgba(36,120,220,0.4);animation:spotPulse 2s infinite}
-    .spot:hover{transform:translate(-50%,-50%) scale(1.2);box-shadow:0 0 12px rgba(36,120,220,0.6);background:rgba(36,120,220,0.55)}
-    .spot.selected{background:#2478dc;border-color:#80e0a5;color:#fff;box-shadow:0 0 12px #80e0a5}
-    @keyframes spotPulse{0%{transform:scale(1);opacity:0.6}50%{transform:scale(1.2);opacity:0.3}100%{transform:scale(1);opacity:0.6}}
-    .map-marker{position:absolute;width:20px;height:20px;pointer-events:none;z-index:3;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center}
-    .map-marker.hidden{display:none}
-    .marker-arrow{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:10px solid #2478dc;filter:drop-shadow(0 0 4px rgba(0,0,0,.8))}
-    .map-marker.selected .marker-arrow{border-top-color:#80e0a5;filter:drop-shadow(0 0 6px #80e0a5)}
-    .marker-label{font-size:10px;font-weight:700;color:#edf6ef;background:rgba(0,0,0,.65);padding:2px 6px;border-radius:4px;margin-top:4px;white-space:nowrap}
-    .drone-marker .marker-arrow{border-top-color:#2478dc}
-    .map-stage{position:relative;width:100%;aspect-ratio:518/387;background:#122022;overflow:hidden}
+    .map-controls{display:grid;grid-template-columns:1fr 1fr 100px auto;gap:8px;padding:0 20px 12px;align-items:end}
+    .map-controls label{display:flex;flex-direction:column;gap:4px}
+    .map-controls input{width:100%;min-height:36px;padding:8px 10px;border:1px solid #345052;border-radius:8px;background:#142b2e;color:#edf6ef;font:inherit}
+    .map-apply-btn{min-height:36px;padding:0 12px;border:1px solid #345052;border-radius:8px;background:#173c2a;color:#c9f5d2;font:700 12px inherit;cursor:pointer}
+    .map-controls-note{margin:0 20px 8px;font-size:11px;color:#829b91}
+    .world-select-row{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:0 20px 12px}
+    .world-select-row select{width:100%;min-height:38px;padding:8px 10px;border:1px solid #345052;border-radius:8px;background:#142b2e;color:#edf6ef;font:inherit}
+    .world-select-status{font-size:11px;color:#91b2a6}
     .info-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:18px 20px 0}
     .info{display:flex;flex-direction:column;gap:4px}
     .info .kicker{font-size:11px;color:#91b2a6}
@@ -55,9 +57,13 @@
     .drone-control-buttons{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:13px}
     .drone-action{min-height:44px;border-radius:11px;padding:11px 13px;font:700 13px inherit;cursor:pointer;border:1px solid transparent}
     .drone-action:disabled{opacity:.45;cursor:default}
-    .create-drone{background:#2478dc;color:#fff}
     .delete-drone{background:#512825;color:#ffe1dc;border-color:#9c4b46}
     .reboot-drone{background:#7a5c00;color:#ffe1dc}
+    .actor-marker{filter:drop-shadow(0 1px 3px rgba(0,0,0,.9))}
+    .actor-place{background:#176347;color:#d8ffdf;border-color:#4b9c6d}
+    .actor-place.active{background:#2478dc;color:#fff;border-color:#80e0a5;box-shadow:0 0 0 2px #80e0a533}
+    .actor-place:disabled,.actor-delete:disabled{opacity:.45;cursor:default}
+    .actor-delete{background:#512825;color:#ffe1dc;border-color:#9c4b46}
     .drone-select{width:100%;min-height:42px;margin-top:13px;padding:10px 12px;border:1px solid #345052;border-radius:10px;background:#142b2e;color:#edf6ef;font:inherit}
     .drone-controls .hint{margin-bottom:0;font-size:11px;color:#829b91}
     .failure-controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
@@ -67,7 +73,6 @@
     .failure-control-actions{display:flex;gap:7px;margin-top:10px}
     .failure-action{width:100%;min-height:38px;border:1px solid #345052;border-radius:9px;background:#142b2e;color:#edf6ef;font:700 11px inherit;cursor:pointer}
     .failure-action.fail{border-color:#9c4b46;background:#512825;color:#ffe1dc}
-    .failure-action.restore{border-color:#427756;background:#173c2a;color:#c9f5d2}
     .failure-action:disabled{opacity:.4;cursor:default}
     .failure-controls-note{grid-column:1/-1;margin:0!important;font-size:11px;color:#829b91}
     .spawn-panel{padding:14px 20px 18px;border-top:1px solid #244448}
@@ -80,39 +85,56 @@
     .spawn-model-select{width:100%;min-height:40px;padding:10px 12px;border:1px solid #345052;border-radius:10px;background:#142b2e;color:#edf6ef;font:inherit;margin-bottom:10px}
     .spawn-drone-btn{width:100%;min-height:44px;border-radius:11px;background:#2478dc;color:#fff;font:700 14px inherit;cursor:pointer;border:none}
     .spawn-drone-btn:disabled{opacity:.45;cursor:default}
-    .spawn-drone-btn.loading{background:#174345;color:#a9c0b7;cursor:default}
-    .busy-overlay{position:absolute;inset:0;background:rgba(7,27,32,.75);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:10;pointer-events:auto}
+    .busy-overlay{position:absolute;inset:0;background:rgba(7,27,32,.55);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:1000;pointer-events:auto}
     .busy-spinner{width:32px;height:32px;border:3px solid #244448;border-top-color:#2478dc;border-radius:50%;animation:spin .8s linear infinite;margin-bottom:10px}
     @keyframes spin{to{transform:rotate(360deg)}}
     .busy-text{color:#edf6ef;font-size:13px;font-weight:700}
-    @media(max-width:480px){.layout{grid-template-columns:minmax(0,1fr)}.failure-controls{grid-template-columns:1fr}}
+    .maplibregl-map{background:#122022}
+    .maplibregl-ctrl-attrib{background:rgba(7,27,32,.75)!important;color:#9ab2aa!important;font-size:10px}
+    .maplibregl-ctrl-attrib a{color:#c9f5d2!important}
+    .maplibregl-ctrl-group{background:#102a2e!important}
+    .maplibregl-ctrl-group button{filter:invert(.85)}
+    .map-marker{cursor:pointer}
+    @media(max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}.map-controls{grid-template-columns:1fr 1fr}.map-apply-btn{grid-column:1/-1}}
+    @media(max-width:480px){.failure-controls{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
   <main class="shell">
     <header class="top">
-      <div><div class="eyebrow">Gazebo · Oulu City</div><h1 class="title">Drone Master</h1><p class="subtitle">Spawn and control PX4 SITL drones on the simulation map.</p></div>
+      <div><div class="eyebrow">Gazebo · PX4 + Actors</div><h1 class="title">Drone Master</h1><p class="subtitle">Spawn PX4 drones and walking actors into the active Gazebo world.</p></div>
       <div id="connection" class="connection">Connecting</div>
     </header>
 
     <div class="layout">
       <section class="card">
-        <div class="card-head"><div><div class="kicker">Oulu</div><h2 class="card-title">Live map</h2></div><div id="mapStatus" class="feed-status">Waiting for drones</div></div>
-        <p class="spawn-hint">Click a blue dot on the map to select a spawn location</p>
+        <div class="card-head"><div><div class="kicker">Map</div><h2 class="card-title">Live map</h2></div><div id="mapStatus" class="feed-status">Waiting for drones</div></div>
+        <p class="spawn-hint">Choose a GPS enabled world to set the map area and Gazebo coordinate projection. This does not reload Gazebo; select the world already running there.</p>
+        <div class="world-select-row"><label class="kicker" for="worldSelect">World</label><select id="worldSelect" aria-label="Select GPS enabled world"></select><span id="worldSelectStatus" class="world-select-status" aria-live="polite">Loading worlds…</span></div>
+        <div class="map-controls">
+          <label><span class="kicker">Latitude</span><input id="mapLat" type="number" step="any" placeholder="65.0121"></label>
+          <label><span class="kicker">Longitude</span><input id="mapLon" type="number" step="any" placeholder="25.4651"></label>
+          <label><span class="kicker">Zoom</span><input id="mapZoom" type="number" min="1" max="20" step="1" placeholder="14"></label>
+          <button id="mapApply" class="map-apply-btn">Go to coordinates</button>
+        </div>
+        <p class="map-controls-note">The yellow outline shows the terrain creator’s selected area. Click a spawn point to spawn; use Select to drag a box around indicators.</p>
         <div id="mapStage" class="map-stage">
-          <img class="map-image" src="/terrain_map.png" alt="Aerial map of the Oulu simulation area">
+          <div id="maplibreMap"></div>
+          <button id="boxSelectButton" class="box-select-button" type="button" aria-pressed="false" title="Drag a box to select map indicators">
+            <span>Select</span><span id="boxSelectCount" class="box-select-count" style="display:none"></span>
+          </button>
+          <div id="selectionBox" class="selection-box" aria-hidden="true"></div>
           <div id="busyOverlay" class="busy-overlay" style="display:none">
             <div class="busy-spinner"></div>
             <div class="busy-text" id="busyText">Spawning drone&hellip;</div>
           </div>
         </div>
-        <div class="legend"><div class="key"><span class="swatch drone-swatch"></span>Drones</div></div>
+        <div class="legend"><div class="key"><span class="swatch spot-swatch"></span>Spawn points</div><div class="key"><span class="swatch drone-swatch"></span>Drones</div><div class="key"><span class="swatch actor-swatch"></span>Actors</div></div>
         <div class="spawn-panel">
           <div class="kicker">Spawn drone</div>
-          <div class="spawn-spots" id="spawnSpots"></div>
+          <label class="kicker" for="spawnModel" style="display:block;margin-bottom:6px">Model (click a spawn point on the map to spawn)</label>
           <select id="spawnModel" class="spawn-model-select" aria-label="Drone model"></select>
-          <button id="spawnDroneBtn" class="spawn-drone-btn">Spawn drone at selected spot</button>
-          <p id="spawnMessage" class="drone-controls .hint" style="margin:8px 0 0;font-size:11px;color:#829b91"></p>
+          <p id="spawnMessage" style="margin:8px 0 0;font-size:11px;color:#829b91"></p>
         </div>
       </section>
     </div>
@@ -146,6 +168,17 @@
           <p id="failureControlMessage" class="hint" aria-live="polite">Select a drone to control its sensors.</p>
         </div>
       </div>
+      <div class="drone-controls">
+        <div class="drone-controls-head"><div><div class="kicker">Gazebo actors</div><div class="drone-controls-title">Walking actors</div></div><div id="actorCount" class="feed-status">0 actors</div></div>
+        <p class="hint">Choose a spawn location on the map, or enable placement and click anywhere on the map. The actor runs its configured animation in place.</p>
+        <label class="kicker" for="actorSelect" style="display:block;margin-top:14px">Selected actor</label>
+        <select id="actorSelect" class="drone-select" aria-label="Select actor"></select>
+        <div class="drone-control-buttons">
+          <button id="actorPlaceBtn" class="drone-action actor-place">Place actor on map</button>
+          <button id="actorDeleteBtn" class="drone-action actor-delete" disabled>Delete actor</button>
+        </div>
+        <p id="actorMessage" class="hint" aria-live="polite">Select a map point to place the actor.</p>
+      </div>
     </section>
   </main>
   <script>
@@ -154,10 +187,16 @@
     const droneCount = document.querySelector('#droneCount');
     const mapBoundsEl = document.querySelector('#mapBounds');
     const mapStage = document.querySelector('#mapStage');
-    const spawnSpotsEl = document.querySelector('#spawnSpots');
+    const boxSelectButton = document.querySelector('#boxSelectButton');
+    const boxSelectCount = document.querySelector('#boxSelectCount');
+    const selectionBox = document.querySelector('#selectionBox');
     const spawnModel = document.querySelector('#spawnModel');
-    const spawnDroneBtn = document.querySelector('#spawnDroneBtn');
     const spawnMessage = document.querySelector('#spawnMessage');
+    const actorSelect = document.querySelector('#actorSelect');
+    const actorCount = document.querySelector('#actorCount');
+    const actorPlaceBtn = document.querySelector('#actorPlaceBtn');
+    const actorDeleteBtn = document.querySelector('#actorDeleteBtn');
+    const actorMessage = document.querySelector('#actorMessage');
     const busyOverlay = document.querySelector('#busyOverlay');
     const busyText = document.querySelector('#busyText');
     const droneSelect = document.querySelector('#droneSelect');
@@ -168,180 +207,557 @@
     const failureControlMessage = document.querySelector('#failureControlMessage');
     const failureButtons = [...document.querySelectorAll('.failure-action')];
     const failureStatus = { gyro: document.querySelector('#gyroFailureStatus'), gps: document.querySelector('#gpsFailureStatus') };
+    const mapLatInput = document.querySelector('#mapLat');
+    const mapLonInput = document.querySelector('#mapLon');
+    const mapZoomInput = document.querySelector('#mapZoom');
+    const mapApplyBtn = document.querySelector('#mapApply');
+    const worldSelect = document.querySelector('#worldSelect');
+    const worldSelectStatus = document.querySelector('#worldSelectStatus');
 
-    let state = { drones: [], mapSpots: [], mapBounds: null, spawnableModels: [], activeOperations: false };
+    let state = { drones: [], actors: [], mapSpots: [], mapBounds: null, mapFootprint: null, spawnableModels: [], activeOperations: false, mapView: null };
     let selectedDroneId = null;
+    let selectedActorId = null;
+    let actorSpawnMode = false;
     let selectedSpotId = null;
+    let selectedDroneIds = new Set();
+    let selectedSpotIds = new Set();
     let droneMarkers = new Map();
-    let spotElements = new Map();
+    let actorMarkers = new Map();
+    let spotMarkers = new Map();
     let renderedDroneModels = [];
     let renderedSpawnableModels = [];
     let busy = false;
     let socket;
+    let map;
+    let mapInitialized = false;
+    let outsideMask;
+    let boxSelectionMode = false;
+    let activeSelectionPointer = null;
+    let selectionStart = null;
+    let selectionEnd = null;
+    let waypointLngLat = null;
+    let waypointDroneIds = [];
+    let suppressNextMapClick = false;
+    const activeTouchPointers = new Map();
+    let touchGestureMoved = false;
+    let suppressWaypointUntil = 0;
 
     function setBusy(value, text) {
       busy = value;
       busyOverlay.style.display = value ? 'flex' : 'none';
       if (text) busyText.textContent = text;
       const disabled = value;
-      spawnDroneBtn.disabled = disabled;
       deleteBtn.disabled = disabled || !selectedDroneId;
       rebootDroneBtn.disabled = disabled || !selectedDroneId;
       failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId);
       droneSelect.disabled = disabled;
       spawnModel.disabled = disabled;
-      Array.from(spawnSpotsEl.querySelectorAll('.spot-btn')).forEach(b => b.disabled = disabled);
+      actorSelect.disabled = disabled;
+      actorPlaceBtn.disabled = disabled;
+      actorDeleteBtn.disabled = disabled || !selectedActorId;
       render();
-    }
-
-    function connect() {
-      const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-      socket = new WebSocket(`${scheme}//${location.host}`);
-      socket.onopen = () => { setText(connectionEl, 'Connected'); connectionEl.classList.add('live'); };
-      socket.onclose = () => { setText(connectionEl, 'Reconnecting'); connectionEl.classList.remove('live'); setTimeout(connect, 1800); };
-      socket.onerror = () => socket.close();
-      socket.onmessage = (event) => {
-        const message = JSON.parse(event.data);
-        if (message.type === 'dashboard') {
-          state = message;
-          render();
-        }
-      };
     }
 
     function setText(el, value) {
       if (el && el.textContent !== value) el.textContent = value;
     }
 
-    function placeMarker(el, point) {
-      if (!point || !state.mapBounds) { el.classList.add('hidden'); return; }
+    function setSelectedDrone(droneId) {
+      selectedDroneId = droneId || null;
+      selectedDroneIds = new Set(selectedDroneId ? [selectedDroneId] : []);
+      render();
+    }
+
+    function setSelectedActor(actorId) {
+      selectedActorId = actorId || null;
+      render();
+    }
+
+    function setBoxSelectionMode(enabled) {
+      boxSelectionMode = enabled;
+      if (enabled && !map) ensureMap();
+      if (map) {
+        const handlers = [map.dragPan, map.dragRotate, map.scrollZoom, map.boxZoom, map.doubleClickZoom, map.keyboard, map.touchZoomRotate, map.touchPitch];
+        for (const handler of handlers) {
+          if (!handler) continue;
+          enabled ? handler.disable() : handler.enable();
+        }
+      }
+      mapStage.classList.toggle('box-selection-mode', enabled);
+      boxSelectButton.classList.toggle('active', enabled);
+      boxSelectButton.setAttribute('aria-pressed', String(enabled));
+      boxSelectButton.setAttribute('aria-label', enabled ? 'Box selection active. Click to finish.' : 'Select map indicators with a box');
+      if (!enabled) {
+        if (activeSelectionPointer !== null && mapStage.hasPointerCapture(activeSelectionPointer)) {
+          mapStage.releasePointerCapture(activeSelectionPointer);
+        }
+        activeSelectionPointer = null;
+        hideSelectionBox();
+      }
+    }
+
+    function hideSelectionBox() {
+      selectionBox.style.display = 'none';
+      selectionStart = null;
+      selectionEnd = null;
+    }
+
+    function localPointerPosition(event) {
+      const rect = mapStage.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
+        y: Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
+      };
+    }
+
+    mapStage.addEventListener('pointerdown', (event) => {
+      if (event.pointerType !== 'touch') return;
+      activeTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (activeTouchPointers.size > 1) touchGestureMoved = true;
+    }, true);
+
+    mapStage.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'touch' || !activeTouchPointers.has(event.pointerId)) return;
+      const start = activeTouchPointers.get(event.pointerId);
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) touchGestureMoved = true;
+    }, true);
+
+    function finishTouchPointer(event) {
+      if (event.pointerType !== 'touch' || !activeTouchPointers.has(event.pointerId)) return;
+      activeTouchPointers.delete(event.pointerId);
+      if (activeTouchPointers.size === 0) {
+        if (touchGestureMoved) suppressWaypointUntil = Date.now() + 750;
+        touchGestureMoved = false;
+      }
+    }
+
+    mapStage.addEventListener('pointerup', finishTouchPointer, true);
+    mapStage.addEventListener('pointercancel', finishTouchPointer, true);
+
+    function drawSelectionBox() {
+      if (!selectionStart || !selectionEnd) return;
+      const left = Math.min(selectionStart.x, selectionEnd.x);
+      const top = Math.min(selectionStart.y, selectionEnd.y);
+      selectionBox.style.left = `${left}px`;
+      selectionBox.style.top = `${top}px`;
+      selectionBox.style.width = `${Math.abs(selectionEnd.x - selectionStart.x)}px`;
+      selectionBox.style.height = `${Math.abs(selectionEnd.y - selectionStart.y)}px`;
+      selectionBox.style.display = 'block';
+    }
+
+    function indicatorCenterInside(marker, bounds) {
+      const point = map.project(marker.getLngLat());
+      return point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom;
+    }
+
+    function selectIndicatorsInBox() {
+      const bounds = {
+        left: Math.min(selectionStart.x, selectionEnd.x),
+        top: Math.min(selectionStart.y, selectionEnd.y),
+        right: Math.max(selectionStart.x, selectionEnd.x),
+        bottom: Math.max(selectionStart.y, selectionEnd.y),
+      };
+      // Spawn points are actions, not selectable entities. Box selection only
+      // targets live drone markers.
+      selectedSpotIds.clear();
+      selectedDroneIds = new Set([...droneMarkers]
+        .filter(([, marker]) => indicatorCenterInside(marker, bounds))
+        .map(([id]) => id));
+      selectedDroneId = selectedDroneIds.values().next().value || null;
+      selectedSpotId = null;
+      const count = selectedDroneIds.size;
+      boxSelectCount.textContent = count ? String(count) : '';
+      boxSelectCount.style.display = count ? 'inline-block' : 'none';
+      render();
+      updateWaypointLayers();
+    }
+
+    mapStage.addEventListener('pointerdown', (event) => {
+      if (!boxSelectionMode || busy || event.button !== 0 || event.target.closest('#boxSelectButton,.maplibregl-ctrl,#busyOverlay')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      activeSelectionPointer = event.pointerId;
+      selectionStart = localPointerPosition(event);
+      selectionEnd = selectionStart;
+      mapStage.setPointerCapture(event.pointerId);
+      drawSelectionBox();
+    }, true);
+
+    mapStage.addEventListener('pointermove', (event) => {
+      if (!boxSelectionMode || activeSelectionPointer !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectionEnd = localPointerPosition(event);
+      drawSelectionBox();
+    }, true);
+
+    mapStage.addEventListener('pointerup', (event) => {
+      if (activeSelectionPointer !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectionEnd = localPointerPosition(event);
+      const width = Math.abs(selectionEnd.x - selectionStart.x);
+      const height = Math.abs(selectionEnd.y - selectionStart.y);
+      if (width >= 3 || height >= 3) {
+        selectIndicatorsInBox();
+      } else {
+        selectedDroneIds.clear();
+        selectedSpotIds.clear();
+        selectedDroneId = null;
+        selectedSpotId = null;
+        render();
+        updateWaypointLayers();
+      }
+      activeSelectionPointer = null;
+      hideSelectionBox();
+      suppressNextMapClick = true;
+      setTimeout(() => { suppressNextMapClick = false; }, 0);
+      setBoxSelectionMode(false);
+    }, true);
+
+    mapStage.addEventListener('pointercancel', (event) => {
+      if (activeSelectionPointer !== event.pointerId) return;
+      activeSelectionPointer = null;
+      hideSelectionBox();
+      setBoxSelectionMode(false);
+    }, true);
+
+    mapStage.addEventListener('click', (event) => {
+      if (suppressNextMapClick) {
+        suppressNextMapClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!boxSelectionMode || event.target.closest('#boxSelectButton,.maplibregl-ctrl,#busyOverlay')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+
+    function getMapBoundsLatLng() {
+      const v = state.mapView || {};
+      const swLat = Number(v.swLat), swLon = Number(v.swLon), neLat = Number(v.neLat), neLon = Number(v.neLon);
+      if ([swLat, swLon, neLat, neLon].every(Number.isFinite)) {
+        return [[swLon, swLat], [neLon, neLat]];
+      }
+      return null;
+    }
+
+    function getMapOrigin() {
+      const lat = Number(mapLatInput.value);
+      const lon = Number(mapLonInput.value);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
+      if (state.mapView) return { lat: Number(state.mapView.centerLat) || 65.0249001, lon: Number(state.mapView.centerLon) || 25.5075692 };
+      return { lat: 65.0249001, lon: 25.5075692 };
+    }
+
+    function gazeboToLatLon(x, y) {
       const b = state.mapBounds;
-      const x = ((point.x - b.minX) / b.width) * 100;
-      const y = 100 - ((point.y - b.minY) / b.height) * 100;
-      el.style.left = `${x}%`;
-      el.style.top = `${y}%`;
-      const arrow = el.querySelector('.marker-arrow');
-      if (arrow) arrow.style.transform = `translate(-50%,-50%) rotate(${Number(point.heading) || 0}deg)`;
-      el.classList.remove('hidden');
+      const v = state.mapView || {};
+      const g = state.mapGeoref;
+      if (b && g) {
+        const latRad = Number(g.latitude) * Math.PI / 180;
+        const e2 = 6.69437999014e-3;
+        const d = Math.sqrt(1 - e2 * Math.sin(latRad) ** 2);
+        const n = 6378137 / d;
+        const m = 6378137 * (1 - e2) / d ** 3;
+        const heading = Number(g.heading) || 0;
+        const east = Number(x) * Math.cos(heading) - Number(y) * Math.sin(heading);
+        const north = Number(x) * Math.sin(heading) + Number(y) * Math.cos(heading);
+        return [Number(g.longitude) + east / ((n + Number(g.elevation)) * Math.cos(latRad)) * 180 / Math.PI,
+          Number(g.latitude) + north / (m + Number(g.elevation)) * 180 / Math.PI];
+      }
+      if (b && [v.swLat, v.swLon, v.neLat, v.neLon].every(n => Number.isFinite(Number(n)))) {
+        const tx = (Number(x) - b.minX) / (b.width || 1);
+        const ty = (Number(y) - b.minY) / (b.height || 1);
+        const lat = Number(v.swLat) + ty * (Number(v.neLat) - Number(v.swLat));
+        const lon = Number(v.swLon) + tx * (Number(v.neLon) - Number(v.swLon));
+        return [lon, lat];
+      }
+      const origin = getMapOrigin();
+      if (!b) return [origin.lon, origin.lat];
+      const centerX = b.minX + b.width / 2;
+      const centerY = b.minY + b.height / 2;
+      const dx = Number(x) - centerX;
+      const dy = Number(y) - centerY;
+      const lat = origin.lat + dy / 111320;
+      const lon = origin.lon + dx / (111320 * Math.cos(origin.lat * Math.PI / 180));
+      return [lon, lat];
     }
 
-    function render() {
-      // (Re)render clickable spawn spots whenever the dashboard updates
-      renderSpawnSpots();
+    function latLonToGazebo(lngLat) {
+      const b = state.mapBounds;
+      const v = state.mapView || {};
+      const g = state.mapGeoref;
+      if (b && g) {
+        const latRad = Number(g.latitude) * Math.PI / 180;
+        const e2 = 6.69437999014e-3;
+        const d = Math.sqrt(1 - e2 * Math.sin(latRad) ** 2);
+        const n = 6378137 / d;
+        const m = 6378137 * (1 - e2) / d ** 3;
+        const east = (lngLat[0] - Number(g.longitude)) * Math.PI / 180 * (n + Number(g.elevation)) * Math.cos(latRad);
+        const north = (lngLat[1] - Number(g.latitude)) * Math.PI / 180 * (m + Number(g.elevation));
+        const heading = Number(g.heading) || 0;
+        return {
+          x: east * Math.cos(heading) + north * Math.sin(heading),
+          y: -east * Math.sin(heading) + north * Math.cos(heading),
+        };
+      }
+      if (!b || ![v.swLat, v.swLon, v.neLat, v.neLon].every(n => Number.isFinite(Number(n)))) {
+        throw new Error('Gazebo map bounds are unavailable.');
+      }
+      const tx = (lngLat[0] - Number(v.swLon)) / ((Number(v.neLon) - Number(v.swLon)) || 1);
+      const ty = (lngLat[1] - Number(v.swLat)) / ((Number(v.neLat) - Number(v.swLat)) || 1);
+      return { x: b.minX + tx * b.width, y: b.minY + ty * b.height };
+    }
 
-      // Re-render drone model dropdown whenever the dashboard updates
-      renderSpawnModels();
+    let mapBoundsApplied = false;
 
-      // Drones
+    function updateOutsideMask() {
+      if (!map || !map.isStyleLoaded()) return;
+      const bounds = getMapBoundsLatLng();
+      if (!bounds) return;
+      const [[west, south], [east, north]] = bounds;
+      const world = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+      const footprintRing = state.mapFootprint?.type === 'Polygon' ? state.mapFootprint.coordinates?.[0] : null;
+      let hole = footprintRing?.length >= 4 ? footprintRing.map(point => [Number(point[0]), Number(point[1])])
+        : [[west, south], [west, north], [east, north], [east, south], [west, south]];
+      if (footprintRing?.length >= 4) {
+        const area = hole.slice(0, -1).reduce((sum, point, i) => {
+          const next = hole[(i + 1) % (hole.length - 1)];
+          return sum + point[0] * next[1] - next[0] * point[1];
+        }, 0);
+        if (area > 0) hole = [...hole].reverse(); // keep the footprint ring clockwise as a mask hole
+      }
+      const data = { type: 'Feature', geometry: { type: 'Polygon', coordinates: [world, hole] }, properties: {} };
+      if (!map.getSource('configured-area-mask')) {
+        map.addSource('configured-area-mask', { type: 'geojson', data });
+        map.addLayer({ id: 'configured-area-mask', type: 'fill', source: 'configured-area-mask', paint: { 'fill-color': '#000000', 'fill-opacity': 0.78 } });
+      } else {
+        map.getSource('configured-area-mask').setData(data);
+      }
+
+      const footprintData = footprintRing?.length >= 4
+        ? { type: 'Feature', geometry: { type: 'Polygon', coordinates: [footprintRing] }, properties: {} }
+        : { type: 'FeatureCollection', features: [] };
+      if (!map.getSource('world-footprint')) {
+        map.addSource('world-footprint', { type: 'geojson', data: footprintData });
+        map.addLayer({ id: 'world-footprint-fill', type: 'fill', source: 'world-footprint', paint: { 'fill-color': '#f7d154', 'fill-opacity': 0.1 } });
+        map.addLayer({ id: 'world-footprint-outline', type: 'line', source: 'world-footprint', paint: { 'line-color': '#ffe36b', 'line-width': 3, 'line-opacity': 1 } });
+      } else {
+        map.getSource('world-footprint').setData(footprintData);
+      }
+    }
+
+    function applyConfiguredBounds() {
+      if (!map) return;
+      const bounds = getMapBoundsLatLng();
+      if (!bounds) return;
+      map.setMaxBounds(bounds);
+      if (!mapBoundsApplied && map.isStyleLoaded()) {
+        map.fitBounds(bounds, { animate: false, padding: 0 });
+        map.setMinZoom(map.getZoom());
+        mapBoundsApplied = true;
+      }
+      updateOutsideMask();
+    }
+
+    function makeMarkerElement(html, className, title) {
+      const element = document.createElement('div');
+      element.className = `map-marker ${className || ''}`;
+      element.innerHTML = html;
+      if (title) element.title = title;
+      return element;
+    }
+
+    function makeSpotElement(selected) {
+      const color = selected ? '#80e0a5' : '#2478dc';
+      const bg = selected ? '#2478dc' : 'rgba(36,120,220,0.45)';
+      return makeMarkerElement(`<div style="width:18px;height:18px;border-radius:50%;border:2px solid ${color};background:${bg};box-shadow:0 0 10px ${selected ? '#80e0a5' : 'rgba(36,120,220,.6)'}"></div>`, '', '');
+    }
+
+    function setWaypoint(lngLat) {
+      waypointLngLat = lngLat;
+      waypointDroneIds = [...selectedDroneIds];
+      selectedDroneIds.clear();
+      selectedDroneId = null;
+      selectedSpotIds.clear();
+      selectedSpotId = null;
+      render();
+      updateWaypointLayers();
+    }
+
+    function updateWaypointLayers() {
+      if (!map || !map.isStyleLoaded() || !map.getSource('waypoint-point')) return;
+      const waypoint = waypointLngLat;
+      map.getSource('waypoint-point').setData({
+        type: 'FeatureCollection',
+        features: waypoint ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: waypoint }, properties: {} }] : [],
+      });
       const drones = state.drones || [];
-      const seen = new Set();
-      for (const drone of drones) {
-        seen.add(drone.model);
-        let el = droneMarkers.get(drone.model);
-        if (!el) {
-          el = document.createElement('div');
-          el.className = 'map-marker drone-marker';
-          el.innerHTML = '<span class="marker-arrow"></span><span class="marker-label"></span>';
-          mapStage.appendChild(el);
-          droneMarkers.set(drone.model, el);
-        }
-        el.classList.toggle('selected', drone.droneId === selectedDroneId);
-        setText(el.querySelector('.marker-label'), drone.model);
-        placeMarker(el, drone.pose);
-      }
-      for (const [model, el] of droneMarkers) {
-        if (!seen.has(model)) { el.remove(); droneMarkers.delete(model); }
-      }
-
-      // Drone select
-      const droneIds = drones.map(d => d.droneId);
-      if (droneIds.length !== renderedDroneModels.length || droneIds.some((id, i) => id !== renderedDroneModels[i])) {
-        renderedDroneModels = droneIds;
-        droneSelect.replaceChildren(...droneIds.map(droneId => {
-          const drone = drones.find(d => d.droneId === droneId);
-          const o = document.createElement('option');
-          o.value = droneId;
-          o.textContent = `${drone.model} (${drone.instance})`;
-          o.selected = droneId === selectedDroneId;
-          return o;
-        }));
-      } else if (droneSelect.value !== selectedDroneId) {
-        droneSelect.value = selectedDroneId || '';
-      }
-
-      const selected = drones.find(d => d.droneId === selectedDroneId);
-      setText(droneControlState, !selected ? 'No drones'
-        : selected.status === 'starting' ? 'Starting PX4…'
-        : selected.status === 'rebooting' ? 'Rebooting (param save)…'
-        : selected.status === 'stopping' ? 'Stopping…'
-        : selected.status === 'error' ? 'Error: ' + (selected.statusError || '')
-        : selected.px4Ready ? 'PX4 ready for takeoff'
-        : selected.pose ? 'Drone ready'
-        : 'Waiting for Gazebo pose');
-      setText(droneCount, state.gazeboDrones !== undefined ? state.gazeboDrones : drones.length);
-      const bounds = state.mapBounds;
-      setText(mapBoundsEl, bounds ? `${bounds.width.toFixed(0)}m x ${bounds.height.toFixed(0)}m` : '--');
-
-      // Spawn state
-      setText(spawnMessage, '');
-      setText(droneControlMessage, selected ? (selected.status === 'error' ? selected.statusError : selected.status === 'starting' ? 'PX4 SITL shell is starting…' : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
-      setText(failureControlMessage, selected ? (selected.status === 'error' ? selected.statusError : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
-
-      // Failure buttons
-      const commands = selected ? (selected.lastCommand ? { [selected.lastCommand.split(' ')[1]]: selected.lastCommand.split(' ')[2] } : {}) : {};
-      // We don't track per-sensor state server-side beyond lastCommand, so show generic status
-      for (const sensor of ['gyro', 'gps']) {
-        const button = failureButtons.find(b => b.dataset.sensor === sensor);
-        if (button) {
-          button.disabled = busy || !selected || selected.status !== 'ready';
-          setText(failureStatus[sensor], selected?.lastCommand ? `Last: ${selected.lastCommand}` : 'No command sent');
-        }
-      }
-
-      // Map status
-      const gazeboCount = state.gazeboDrones !== undefined ? state.gazeboDrones : drones.length;
-      setText(mapStatus, gazeboCount ? `${gazeboCount} drone${gazeboCount === 1 ? '' : 's'} in Gazebo` : 'No drones in Gazebo');
+      const routes = waypoint ? waypointDroneIds.flatMap((droneId) => {
+        const drone = drones.find((candidate) => candidate.droneId === droneId);
+        if (!drone?.pose) return [];
+        return [{ type: 'Feature', geometry: { type: 'LineString', coordinates: [gazeboToLatLon(drone.pose.x, drone.pose.y), waypoint] }, properties: { droneId } }];
+      }) : [];
+      map.getSource('waypoint-routes').setData({ type: 'FeatureCollection', features: routes });
     }
 
-    // --- Spawn spots ---
-    function renderSpawnSpots() {
-      spawnSpotsEl.replaceChildren();
-      mapStage.querySelectorAll('.map-spot').forEach(el => el.remove());
-      spotElements.clear();
+    function makeDroneElement(drone, selected) {
+      const heading = Number(drone?.pose?.heading) || 0;
+      const color = selected ? '#ffd166' : '#ff7043';
+      const label = `${drone.model}`;
+      return makeMarkerElement(`<div style="position:relative;width:24px;height:24px;pointer-events:none">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" style="display:block;overflow:visible;transform:rotate(${heading}deg);filter:drop-shadow(0 1px 3px rgba(0,0,0,.9))">
+          <path d="M12 1.5 15 9.5 22.5 12.5 15 14.5 12 22.5 9 14.5 1.5 12.5 9 9.5Z" fill="${color}" stroke="#102124" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="12" cy="12" r="2" fill="#fff"/>
+        </svg>
+        <div style="position:absolute;top:26px;left:50%;transform:translateX(-50%);font-size:10px;font-weight:750;color:#fff;background:rgba(7,27,32,.9);border:1px solid ${color};padding:2px 6px;border-radius:4px;white-space:nowrap;text-shadow:0 1px 2px #000">${label}</div>
+      </div>`, '', drone.droneId);
+    }
+
+    function makeActorElement(actor, selected) {
+      const color = selected ? '#ffd166' : '#80e0a5';
+      return makeMarkerElement(`<div class="actor-marker" style="width:24px;height:30px;color:${color};text-align:center;font-size:24px;line-height:28px">♟<div style="font-size:9px;font-weight:750;color:#fff;background:rgba(7,27,32,.9);border:1px solid ${color};padding:2px 5px;border-radius:4px;white-space:nowrap">${actor.actorId}</div></div>`, '', `${actor.actorId} · ${actor.status}`);
+    }
+
+    function updateMarkerPositions() {
+      if (!map) return;
       for (const spot of state.mapSpots || []) {
-        // List button below the map
-        const listBtn = document.createElement('button');
-        listBtn.className = 'spot-btn' + (selectedSpotId === spot.id ? ' selected' : '');
-        listBtn.textContent = spot.label;
-        listBtn.dataset.id = spot.id;
-        listBtn.disabled = busy;
-        listBtn.addEventListener('click', () => {
-          selectedSpotId = spot.id;
-          renderSpawnSpots();
-          render();
-        });
-        spawnSpotsEl.appendChild(listBtn);
+        const marker = spotMarkers.get(spot.id);
+        if (marker) marker.setLngLat(gazeboToLatLon(spot.x, spot.y));
+      }
+      for (const drone of state.drones || []) {
+        if (!drone.pose) continue;
+        const marker = droneMarkers.get(drone.droneId);
+        if (marker) {
+          marker.setLngLat(gazeboToLatLon(drone.pose.x, drone.pose.y));
+          const updated = makeDroneElement(drone, selectedDroneIds.has(drone.droneId));
+          marker.getElement().innerHTML = updated.innerHTML;
+          marker.getElement().title = updated.title;
+        }
+      }
+      for (const actor of state.actors || []) {
+        const marker = actorMarkers.get(actor.actorId);
+        if (!marker || !actor.pose) continue;
+        marker.setLngLat(gazeboToLatLon(actor.pose.x, actor.pose.y));
+        const updated = makeActorElement(actor, actor.actorId === selectedActorId);
+        marker.getElement().innerHTML = updated.innerHTML;
+        marker.getElement().title = updated.title;
+      }
+      updateWaypointLayers();
+    }
 
-        // Clickable spot overlay on the map image itself
-        const spotEl = document.createElement('button');
-        spotEl.type = 'button';
-        spotEl.className = 'spot' + (selectedSpotId === spot.id ? ' selected' : '');
-        spotEl.style.left = `${spot.mapX}%`;
-        spotEl.style.top = `${spot.mapY}%`;
-        spotEl.title = spot.label;
-        spotEl.disabled = busy;
-        spotEl.addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectedSpotId = spot.id;
-          renderSpawnSpots();
-          render();
-        });
-        mapStage.appendChild(spotEl);
-        spotElements.set(spot.id, spotEl);
+    function ensureMap() {
+      if (mapInitialized) return;
+      const view = state.mapView || { centerLat: 65.0249001, centerLon: 25.5075692, zoom: 15 };
+      mapLatInput.value = view.centerLat;
+      mapLonInput.value = view.centerLon;
+      mapZoomInput.value = view.zoom;
+      map = new maplibregl.Map({
+        container: 'maplibreMap',
+        style: {
+          version: 8,
+          sources: { imagery: { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community' } },
+          layers: [{ id: 'imagery', type: 'raster', source: 'imagery', minzoom: 0, maxzoom: 19 }]
+        },
+        center: [Number(view.centerLon), Number(view.centerLat)],
+        zoom: Number(view.zoom) || 15,
+        maxZoom: 19,
+        attributionControl: false
+      });
+      map.addControl(new maplibregl.NavigationControl(), 'top-right');
+      map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+      map.on('load', () => {
+        applyConfiguredBounds();
+        updateOutsideMask();
+        map.addSource('waypoint-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
+        map.addLayer({ id: 'waypoint-point-circle', type: 'circle', source: 'waypoint-point', paint: { 'circle-radius': 6, 'circle-color': '#43ed86', 'circle-stroke-color': '#092318', 'circle-stroke-width': 2, 'circle-opacity': 1 } });
+        renderSpawnSpots();
+        updateMarkerPositions();
+        updateWaypointLayers();
+      });
+      map.on('click', (event) => {
+        if (boxSelectionMode || Date.now() < suppressWaypointUntil || activeTouchPointers.size || event.originalEvent?.target?.closest?.('.map-marker')) return;
+        if (actorSpawnMode) {
+          try {
+            const p = latLonToGazebo([event.lngLat.lng, event.lngLat.lat]);
+            void spawnActor(p.x, p.y, 0);
+          } catch (error) {
+            setText(actorMessage, error.message || 'Could not determine Gazebo coordinates.');
+          }
+          return;
+        }
+        if (!selectedDroneIds.size) return;
+        setWaypoint([event.lngLat.lng, event.lngLat.lat]);
+      });
+      map.on('moveend', () => {
+        const c = map.getCenter();
+        mapLatInput.value = c.lat.toFixed(6);
+        mapLonInput.value = c.lng.toFixed(6);
+        mapZoomInput.value = map.getZoom();
+        updateMarkerPositions();
+      });
+      map.on('resize', () => { if (mapBoundsApplied) applyConfiguredBounds(); });
+      mapInitialized = true;
+    }
+
+    function applyMapView() {
+      if (!map) return;
+      const bounds = getMapBoundsLatLng();
+      if (bounds) {
+        map.fitBounds(bounds, { padding: 0 });
+        updateMarkerPositions();
+        return;
+      }
+      const lat = Number(mapLatInput.value);
+      const lon = Number(mapLonInput.value);
+      const zoom = Number(mapZoomInput.value);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      map.jumpTo({ center: [lon, lat], zoom: Number.isFinite(zoom) ? zoom : map.getZoom() });
+      updateMarkerPositions();
+    }
+
+    function renderSpawnSpots() {
+      if (!map) return;
+      const seen = new Set();
+      for (const spot of state.mapSpots || []) {
+        seen.add(spot.id);
+        let marker = spotMarkers.get(spot.id);
+        const element = makeSpotElement(selectedSpotId === spot.id || selectedSpotIds.has(spot.id));
+        element.title = `${spot.label} (click to spawn)`;
+        if (!marker) {
+          marker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(gazeboToLatLon(spot.x, spot.y)).addTo(map);
+          marker.getElement().addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (boxSelectionMode) return;
+            if (actorSpawnMode) {
+              void spawnActor(spot.x, spot.y, spot.z);
+              return;
+            }
+            if (selectedDroneIds.size) {
+              setWaypoint(gazeboToLatLon(spot.x, spot.y));
+              return;
+            }
+            selectedSpotId = spot.id;
+            selectedSpotIds = new Set([spot.id]);
+            render();
+            void spawnDrone();
+          });
+          spotMarkers.set(spot.id, marker);
+        } else {
+          marker.setLngLat(gazeboToLatLon(spot.x, spot.y));
+          marker.getElement().innerHTML = element.innerHTML;
+          marker.getElement().title = element.title;
+        }
+      }
+      for (const [id, marker] of spotMarkers) {
+        if (!seen.has(id)) { marker.remove(); spotMarkers.delete(id); }
       }
     }
 
-    // --- Drone model list ---
     function renderSpawnModels() {
       const models = state.spawnableModels || [];
       if (models.length === renderedSpawnableModels.length && models.every((m, i) => m === renderedSpawnableModels[i])) return;
@@ -355,29 +771,286 @@
       }
     }
 
-    // --- API actions ---
+    function render() {
+      if (!mapInitialized) ensureMap();
+      applyConfiguredBounds();
+      renderSpawnSpots();
+      renderSpawnModels();
+
+      const drones = state.drones || [];
+      const seen = new Set();
+      for (const drone of drones) {
+        seen.add(drone.droneId);
+        if (!drone.pose) continue;
+        let marker = droneMarkers.get(drone.droneId);
+        const latlng = gazeboToLatLon(drone.pose.x, drone.pose.y);
+        if (!marker) {
+          const element = makeDroneElement(drone, selectedDroneIds.has(drone.droneId));
+          marker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(latlng).addTo(map);
+          element.addEventListener('click', () => {
+            if (boxSelectionMode) return;
+            setSelectedDrone(drone.droneId);
+          });
+          droneMarkers.set(drone.droneId, marker);
+        } else {
+          marker.setLngLat(latlng);
+          const element = makeDroneElement(drone, selectedDroneIds.has(drone.droneId));
+          marker.getElement().innerHTML = element.innerHTML;
+          marker.getElement().title = element.title;
+        }
+      }
+      for (const [id, marker] of droneMarkers) {
+        const d = drones.find(x => x.droneId === id);
+        if (!seen.has(id) || !d || !d.pose) {
+          marker.remove();
+          droneMarkers.delete(id);
+          selectedDroneIds.delete(id);
+        }
+      }
+      const actors = state.actors || [];
+      const seenActors = new Set();
+      for (const actor of actors) {
+        seenActors.add(actor.actorId);
+        if (!actor.pose) continue;
+        const latlng = gazeboToLatLon(actor.pose.x, actor.pose.y);
+        let marker = actorMarkers.get(actor.actorId);
+        if (!marker) {
+          const element = makeActorElement(actor, actor.actorId === selectedActorId);
+          marker = new maplibregl.Marker({ element, anchor: 'bottom' }).setLngLat(latlng).addTo(map);
+          element.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (boxSelectionMode) return;
+            setSelectedActor(actor.actorId);
+          });
+          actorMarkers.set(actor.actorId, marker);
+        } else {
+          marker.setLngLat(latlng);
+          const element = makeActorElement(actor, actor.actorId === selectedActorId);
+          marker.getElement().innerHTML = element.innerHTML;
+          marker.getElement().title = element.title;
+        }
+      }
+      for (const [id, marker] of actorMarkers) {
+        if (!seenActors.has(id)) {
+          marker.remove();
+          actorMarkers.delete(id);
+          if (selectedActorId === id) selectedActorId = null;
+        }
+      }
+      if (selectedActorId && !actors.some(actor => actor.actorId === selectedActorId)) selectedActorId = null;
+      if (actorSelect.options.length !== actors.length || actors.some((actor, i) => actorSelect.options[i]?.value !== actor.actorId || actorSelect.options[i]?.textContent !== `${actor.actorId} · ${actor.status}`)) {
+        actorSelect.replaceChildren(...actors.map(actor => {
+          const option = document.createElement('option');
+          option.value = actor.actorId;
+          option.textContent = `${actor.actorId} · ${actor.status}`;
+          option.selected = actor.actorId === selectedActorId;
+          return option;
+        }));
+      } else if (actorSelect.value !== (selectedActorId || '')) {
+        actorSelect.value = selectedActorId || '';
+      }
+      actorDeleteBtn.disabled = busy || !selectedActorId || actors.find(a => a.actorId === selectedActorId)?.status === 'spawning';
+      setText(actorCount, `${actors.length} actor${actors.length === 1 ? '' : 's'}`);
+      actorPlaceBtn.classList.toggle('active', actorSpawnMode);
+      actorPlaceBtn.textContent = actorSpawnMode ? 'Cancel actor placement' : 'Place actor on map';
+      const selectedActor = actors.find(actor => actor.actorId === selectedActorId);
+      if (selectedActor?.status === 'error') setText(actorMessage, selectedActor.statusError || `${selectedActor.actorId} failed to spawn.`);
+      else if (selectedActor?.status === 'ready' && actorMessage.textContent.includes('being added')) setText(actorMessage, `${selectedActor.actorId} is ready in Gazebo.`);
+      for (const id of [...selectedSpotIds]) {
+        if (!spotMarkers.has(id)) selectedSpotIds.delete(id);
+      }
+      if (selectedDroneId && !selectedDroneIds.has(selectedDroneId)) selectedDroneId = null;
+      updateWaypointLayers();
+      const selectedIndicatorCount = selectedDroneIds.size;
+      boxSelectCount.textContent = selectedIndicatorCount ? String(selectedIndicatorCount) : '';
+      boxSelectCount.style.display = selectedIndicatorCount ? 'inline-block' : 'none';
+
+      const droneIds = drones.map(d => d.droneId);
+      if (droneIds.length !== renderedDroneModels.length || droneIds.some((id, i) => id !== renderedDroneModels[i])) {
+        renderedDroneModels = droneIds;
+        droneSelect.replaceChildren(...droneIds.map(droneId => {
+          const drone = drones.find(d => d.droneId === droneId);
+          const o = document.createElement('option');
+          o.value = droneId;
+          o.textContent = `${drone.model} (${drone.instance})`;
+          o.selected = droneId === selectedDroneId;
+          return o;
+        }));
+      } else if (droneSelect.value !== (selectedDroneId || '')) {
+        droneSelect.value = selectedDroneId || '';
+      }
+
+      const selected = drones.find(d => d.droneId === selectedDroneId);
+      setText(droneControlState, !selected ? 'No drones'
+        : selected.status === 'starting' ? 'Starting PX4…'
+        : selected.status === 'rebooting' ? 'Rebooting (param save)…'
+        : selected.status === 'stopping' ? 'Stopping…'
+        : selected.status === 'error' ? 'Error: ' + (selected.statusError || '')
+        : !selected.pose ? 'Waiting for Gazebo pose'
+        : selected.px4Ready ? 'PX4 ready for takeoff'
+        : 'Drone ready');
+      const liveCount = (state.drones || []).length || (state.gazeboDrones !== undefined ? state.gazeboDrones : drones.length);
+      setText(droneCount, liveCount);
+      const bounds = state.mapBounds;
+      setText(mapBoundsEl, bounds ? `${bounds.width.toFixed(0)}m x ${bounds.height.toFixed(0)}m` : '--');
+      setText(spawnMessage, '');
+      setText(droneControlMessage, selected ? (selected.status === 'error' ? selected.statusError : selected.status === 'starting' ? 'PX4 SITL shell is starting…' : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
+      setText(failureControlMessage, selected ? (selected.status === 'error' ? selected.statusError : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
+
+      for (const sensor of ['gyro', 'gps']) {
+        const button = failureButtons.find(b => b.dataset.sensor === sensor);
+        if (button) {
+          button.disabled = busy || !selected || selected.status !== 'ready';
+          setText(failureStatus[sensor], selected?.lastCommand ? `Last: ${selected.lastCommand}` : 'No command sent');
+        }
+      }
+
+      const gazeboCount = state.gazeboDrones !== undefined ? state.gazeboDrones : drones.length;
+      setText(mapStatus, gazeboCount ? `${gazeboCount} drone${gazeboCount === 1 ? '' : 's'} in Gazebo` : 'No drones in Gazebo');
+    }
+
+    function connect() {
+      const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+      socket = new WebSocket(`${scheme}//${location.host}`);
+      socket.onopen = () => { setText(connectionEl, 'Connected'); connectionEl.classList.add('live'); };
+      socket.onclose = () => { setText(connectionEl, 'Reconnecting'); connectionEl.classList.remove('live'); setTimeout(connect, 1800); };
+      socket.onerror = () => socket.close();
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'dashboard') {
+          if (state.selectedWorldPath !== message.selectedWorldPath) mapBoundsApplied = false;
+          state = message;
+          updateWorldSelector();
+          render();
+        }
+      };
+    }
+
+    function waitForPx4Ready(droneId, timeoutMs = 390000) {
+      return new Promise((resolve, reject) => {
+        if (!droneId) return reject(new Error('Missing drone id for PX4 console connection'));
+        const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+        const ws = new WebSocket(`${scheme}//${location.host}/ws/px4/${encodeURIComponent(droneId)}`);
+        let settled = false;
+        const done = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          clearInterval(statusPoll);
+          try { ws.close(); } catch {}
+          err ? reject(err) : resolve();
+        };
+        const checkDashboardState = () => {
+          const drone = (state.drones || []).find(d => d.droneId === droneId);
+          if (!drone) return;
+          if (drone.px4Ready || /ready for takeoff/i.test(drone.lastLine || '')) {
+            done(null);
+          } else if (drone.status === 'error') {
+            done(new Error(drone.statusError || 'Drone failed during startup'));
+          }
+        };
+        const timer = setTimeout(() => {
+          done(new Error('Timed out waiting for "ready for takeoff" in PX4 console'));
+        }, timeoutMs);
+        const statusPoll = setInterval(checkDashboardState, 1000);
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'line' && msg.line) {
+              setBusy(true, /Startup script returned successfully/i.test(msg.line)
+                ? 'PX4 shell started; waiting for ready for takeoff…'
+                : /gz_bridge.*model/i.test(msg.line)
+                  ? 'PX4 attached to Gazebo; waiting for ready for takeoff…'
+                  : /preflight|sensor/i.test(msg.line)
+                    ? 'PX4 initializing sensors…'
+                    : 'Waiting for PX4 ready for takeoff…');
+            }
+            if (msg.type === 'ready' || (msg.type === 'line' && /ready for takeoff/i.test(msg.line || ''))) {
+              done(null);
+            } else if (msg.type === 'error') {
+              done(new Error(msg.error || 'PX4 console reported an error'));
+            }
+          } catch {
+            // ignore malformed messages
+          }
+        };
+        ws.onerror = () => {
+          // Fallback: rely on dashboard state polling if console WS cannot connect.
+          checkDashboardState();
+        };
+        ws.onclose = () => {
+          // Fallback: rely on dashboard state polling if console WS closes early.
+          checkDashboardState();
+        };
+        // immediate check in case state already ready/errored
+        checkDashboardState();
+      });
+    }
+
     async function spawnDrone() {
-      if (!selectedSpotId) { setText(spawnMessage, 'Please click a map spot first.'); return; }
+      if (busy) return;
+      if (!selectedSpotId) { setText(spawnMessage, 'Please select a spawn point on the map first.'); return; }
       const model = spawnModel.value;
+      if (!model) { setText(spawnMessage, 'Select a drone model first.'); return; }
       setBusy(true, 'Spawning drone…');
       setText(spawnMessage, `Spawning ${model} at ${selectedSpotId}…`);
       try {
         const res = await fetch('/api/drones/spawn', { method: 'POST', body: JSON.stringify({ spotId: selectedSpotId, model }) });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
-        setText(spawnMessage, result.message || `Spawn requested for ${model}.`);
-        selectedDroneId = result.model ? `${result.model}_${result.instance || 0}` : selectedDroneId;
-        // Refresh Gazebo drone count after spawn
-        try {
-          const statusRes = await fetch('/api/drones/status', { cache: 'no-store' });
-          if (statusRes.ok) {
-            const status = await statusRes.json();
-            state.gazeboDrones = status.gazeboDrones;
-            render();
-          }
-        } catch { /* ignore */ }
+        const droneId = result.droneId || (result.model && Number.isFinite(result.instance) ? `${result.model}_${result.instance}` : null);
+        if (droneId) setSelectedDrone(droneId);
+        setText(spawnMessage, `Connecting to PX4 console for ${droneId || model}…`);
+        setBusy(true, 'Connecting to PX4 console…');
+        await waitForPx4Ready(droneId);
+        setText(spawnMessage, `${droneId || model}: PX4 ready for takeoff.`);
       } catch (error) {
         setText(spawnMessage, error.message || 'Could not spawn drone.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function spawnActor(x, y, z = 0) {
+      if (busy) return;
+      const restorePlacementMode = actorSpawnMode;
+      actorSpawnMode = false;
+      setBusy(true, 'Spawning walking actor…');
+      setText(actorMessage, `Spawning DoctorFemaleWalk at (${Number(x).toFixed(1)}, ${Number(y).toFixed(1)})…`);
+      try {
+        const res = await fetch('/api/actors/spawn', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ x, y, z }),
+        });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        selectedActorId = result.actorId;
+        setText(actorMessage, `${result.actorId} is being added to Gazebo…`);
+        render();
+      } catch (error) {
+        actorSpawnMode = restorePlacementMode;
+        setText(actorMessage, error.message || 'Could not spawn actor.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function deleteActor() {
+      const actorId = selectedActorId;
+      if (!actorId) return;
+      if (!window.confirm(`Delete ${actorId} from the Gazebo world?`)) return;
+      setBusy(true, `Deleting ${actorId}…`);
+      setText(actorMessage, `Removing ${actorId} from Gazebo…`);
+      try {
+        const res = await fetch(`/api/actors/${encodeURIComponent(actorId)}`, { method: 'DELETE' });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        selectedActorId = state.actors.find(actor => actor.actorId !== actorId)?.actorId || null;
+        setText(actorMessage, `${actorId} removed.`);
+        render();
+      } catch (error) {
+        setText(actorMessage, error.message || 'Could not delete actor.');
       } finally {
         setBusy(false);
       }
@@ -394,7 +1067,7 @@
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
         setText(droneControlMessage, result.message || `${model} deleted.`);
-        selectedDroneId = state.drones[0]?.droneId || null;
+        setSelectedDrone(state.drones.find(d => d.droneId !== droneId)?.droneId || null);
       } catch (error) {
         setText(droneControlMessage, error.message || 'Could not delete drone.');
       } finally {
@@ -421,16 +1094,16 @@
       }
     }
 
-    async function controlFailure(sensor, state) {
+    async function controlFailure(sensor, value) {
       const droneId = selectedDroneId;
       if (!droneId) return;
       const [model, instance] = droneId.split('_');
-      const action = state === 'off' ? 'disable' : 'enable';
-      if (!window.confirm(`${action === 'disable' ? 'Disable' : 'Enable'} the ${sensor === 'gyro' ? 'gyroscope' : 'GPS'} on ${model} (${instance})?`)) return;
-      setBusy(true, `Sending failure ${sensor} ${state}…`);
-      setText(failureControlMessage, `Sending "failure ${sensor} ${state}" to PX4 shell…`);
+      const action = value === 'off' ? 'Disable' : 'Enable';
+      if (!window.confirm(`${action} the ${sensor === 'gyro' ? 'gyroscope' : 'GPS'} on ${model} (${instance})?`)) return;
+      setBusy(true, `Sending failure ${sensor} ${value}…`);
+      setText(failureControlMessage, `Sending "failure ${sensor} ${value}" to PX4 shell…`);
       try {
-        const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/failure/${sensor}/${state}`, { method: 'POST' });
+        const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/failure/${sensor}/${value}`, { method: 'POST' });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
         setText(failureControlMessage, result.message || `PX4 command sent.`);
@@ -441,32 +1114,85 @@
       }
     }
 
-    // --- Event wiring ---
     connect();
 
-    droneSelect.addEventListener('change', () => { selectedDroneId = droneSelect.value || null; render(); });
-    spawnModel.addEventListener('change', () => { /* model selected */ });
-    spawnDroneBtn.addEventListener('click', spawnDrone);
+    function updateWorldSelector() {
+      const worlds = state.availableWorlds || [];
+      if (worldSelect.options.length !== worlds.length + (worlds.length ? 0 : 1)
+          || [...worldSelect.options].some((option, index) => option.value !== (worlds[index]?.path || ''))) {
+        worldSelect.replaceChildren();
+        for (const world of worlds) {
+          const option = document.createElement('option');
+          option.value = world.path;
+          option.textContent = world.label;
+          worldSelect.appendChild(option);
+        }
+        if (!worlds.length) {
+          const option = document.createElement('option');
+          option.value = '';
+          option.textContent = 'No GPS enabled worlds found';
+          worldSelect.appendChild(option);
+        }
+      }
+      worldSelect.value = state.selectedWorldPath || '';
+      worldSelect.disabled = !worlds.length;
+      setText(worldSelectStatus, state.selectedWorldName ? `Map: ${state.selectedWorldName}` : 'No selectable worlds');
+    }
+
+    worldSelect.addEventListener('change', async () => {
+      if (!worldSelect.value) return;
+      worldSelect.disabled = true;
+      setText(worldSelectStatus, 'Loading selected map…');
+      try {
+        const response = await fetch('/api/maps/select', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ path: worldSelect.value }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Could not select map.');
+        setText(worldSelectStatus, `Map: ${result.selectedWorldName}. Make sure Gazebo is running this world.`);
+      } catch (error) {
+        setText(worldSelectStatus, error.message);
+        worldSelect.value = state.selectedWorldPath || '';
+      } finally {
+        worldSelect.disabled = !(state.availableWorlds || []).length;
+      }
+    });
+
+    droneSelect.addEventListener('change', () => setSelectedDrone(droneSelect.value || null));
+    actorSelect.addEventListener('change', () => setSelectedActor(actorSelect.value || null));
+    actorPlaceBtn.addEventListener('click', () => {
+      actorSpawnMode = !actorSpawnMode;
+      setText(actorMessage, actorSpawnMode ? 'Click a point on the map to place the actor.' : 'Actor placement cancelled.');
+      render();
+    });
+    actorDeleteBtn.addEventListener('click', deleteActor);
     deleteBtn.addEventListener('click', deleteDrone);
     rebootDroneBtn.addEventListener('click', rebootDrone);
+    mapApplyBtn.addEventListener('click', applyMapView);
+    boxSelectButton.addEventListener('click', () => setBoxSelectionMode(!boxSelectionMode));
+    [mapLatInput, mapLonInput, mapZoomInput].forEach(el => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyMapView(); }));
     failureButtons.forEach(b => b.addEventListener('click', () => controlFailure(b.dataset.sensor, b.dataset.state)));
 
-    // Poll drone status
+    let statusRequestInFlight = false;
     setInterval(async () => {
+      if (statusRequestInFlight) return;
+      statusRequestInFlight = true;
       try {
         const res = await fetch('/api/drones/status', { cache: 'no-store' });
         if (res.ok) {
           const result = await res.json();
-          state.drones = result.drones || [];
+          state.drones = result.drones || state.drones;
+          state.actors = result.actors || state.actors;
           state.activeOperations = result.activeOperations || false;
+          if (result.gazeboDrones !== undefined) state.gazeboDrones = result.gazeboDrones;
           render();
         }
       } catch { /* ignore */ }
+      finally { statusRequestInFlight = false; }
     }, 2500);
 
     render();
-    renderSpawnSpots();
-    renderSpawnModels();
   </script>
 </body>
 </html>

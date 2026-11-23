@@ -31,6 +31,24 @@ detach; reconnect with `docker exec -it oulu-simulator tmux attach-session -t
 oulu_px4_container`. Stop it with `stop_simulation`. Console logs are saved
 in the `logs/` folder beside the launcher scripts.
 
+### Choose the Gazebo world
+
+Set `GZ_WORLD_SDF` to the world file's path **inside the container**. The
+`assets/` folder is mounted into the Gazebo container, so worlds stored there
+can be selected without rebuilding the image. For the neighborhood world:
+
+```bash
+GZ_WORLD_SDF=/opt/simulator/assets/oulu_gazebo_created_map/My_neighborhood/My_neighborhood.world \
+GZ_WORLD=My_neighborhood \
+docker compose up -d --force-recreate gazebo drone-master tile-provider
+```
+
+`GZ_WORLD_SDF` defaults to `/opt/simulator/assets/oulu_city/oulu_terrain.sdf`.
+Set `GZ_WORLD` to the `<world name="...">` in that SDF; PX4, the drone manager,
+and the tile provider use that name to find the running Gazebo world. Recreate
+any already-running drone containers too, so they receive the matching world
+name. To restore the default, unset both variables and recreate the services.
+
 The location emitter uses HTTP by default. Phone location APIs generally
 require HTTPS outside localhost. To provide a trusted certificate, set
 `SSL_KEY_PATH` and `SSL_CERT_PATH` to readable files on the host before

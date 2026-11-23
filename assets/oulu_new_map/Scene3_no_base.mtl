@@ -1,0 +1,90 @@
+newmtl OSM Roads_mesh_geometry_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry2_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry3_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry4_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry5_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry6_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry7_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry8_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry9_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry10_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry11_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry12_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry13_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry14_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
+newmtl OSM Roads_mesh_geometry15_material
+	Ka 0.100008 0.100008 0.100008
+	Kd 0.699992 0.699992 0.699992
+	Ks 1 1 1
+	Ns 0
+	illum 2
