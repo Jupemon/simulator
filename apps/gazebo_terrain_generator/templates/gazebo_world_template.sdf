@@ -38,6 +38,18 @@
                 name="gz::sim::systems::NavSat">
         </plugin>
 
+        <!-- Plugin for air pressure sensor -->
+        <plugin
+                filename="gz-sim-air-pressure-system"
+                name="gz::sim::systems::AirPressure">
+        </plugin>
+
+        <!-- Plugin for magnetometer sensor -->
+        <plugin
+                filename="gz-sim-magnetometer-system"
+                name="gz::sim::systems::Magnetometer">
+        </plugin>
+
         <light type="directional" name="sun">
             <cast_shadows>true</cast_shadows>
             <pose>0 -7000 7000 0 0 0</pose>

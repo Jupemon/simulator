@@ -7,6 +7,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { startGazeboWorldContainer } from './gazebo.js';
+import { Px4Telemetry } from './px4-telemetry.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,6 +20,12 @@ const config = {
   worldSdf: process.env.GZ_WORLD_SDF || '',
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
   gazeboContainerName: process.env.GAZEBO_CONTAINER_NAME || 'simulator-gazebo-1',
+  gazeboRuntimeImage: process.env.GAZEBO_RUNTIME_IMAGE || 'simulator-gazebo:local',
+  simulatorAssetsHostPath: process.env.SIMULATOR_ASSETS_HOST_PATH || '',
+  simulatorLogsHostPath: process.env.SIMULATOR_LOGS_HOST_PATH || '',
+  gazeboGui: String(process.env.GAZEBO_GUI || 'false').toLowerCase() === 'true',
+  display: process.env.DISPLAY || '',
+  gzPartition: process.env.GZ_PARTITION || 'oulu-simulation',
   // Map bounds in Gazebo world coordinates (meters). Used to project
   // Gazebo (x, y) positions onto the 2D map image / local map frame.
   mapMinX: Number(process.env.MAP_MIN_X || 0),
@@ -71,8 +79,14 @@ function configureMapFromWorld(worldSdf = config.worldSdf) {
   const originLon = Number(xmlValue(spherical, 'longitude_deg'));
   const elevation = Number(xmlValue(spherical, 'elevation', '0'));
   const heading = Number(xmlValue(spherical, 'heading_deg', '0')) * Math.PI / 180;
-  const size = xmlValue(terrain, 'size', '').split(/\s+/).map(Number);
-  const pos = xmlValue(terrain, 'pos', '0 0 0').split(/\s+/).map(Number);
+  // The heightmap element can nest a <texture> with its own scalar <size>, and
+  // XML comments may reference <pos>. Strip those so the heightmap's own
+  // <size> / <pos> are extracted instead of nested or commented-out values.
+  const cleanTerrain = terrain
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<texture[\s\S]*?<\/texture>/gi, '');
+  const size = xmlValue(cleanTerrain, 'size', '').split(/\s+/).map(Number);
+  const pos = xmlValue(cleanTerrain, 'pos', '0 0 0').split(/\s+/).map(Number);
   if (![originLat, originLon, elevation, heading, ...size, ...pos].every(Number.isFinite) || size.length < 2 || pos.length < 2 || size[0] <= 0 || size[1] <= 0) {
     console.warn(`[mapConfig] Could not parse geographic terrain bounds from ${config.worldSdf}; using configured fallback bounds.`);
     return false;
@@ -94,6 +108,9 @@ function configureMapFromWorld(worldSdf = config.worldSdf) {
   const denominator = Math.sqrt(1 - eccentricitySquared * sinLat * sinLat);
   const primeVertical = 6378137 / denominator;
   const meridional = 6378137 * (1 - eccentricitySquared) / denominator ** 3;
+  config.mapPrimeVertical = primeVertical;
+  config.mapMeridional = meridional;
+  config.mapLatRad = latRad;
   const toGps = (x, y) => {
     const east = x * Math.cos(heading) - y * Math.sin(heading);
     const north = x * Math.sin(heading) + y * Math.cos(heading);
@@ -154,6 +171,47 @@ function configureMapFromWorld(worldSdf = config.worldSdf) {
   }
   console.log(`[mapConfig] ${config.world}: ${config.mapMaxX - config.mapMinX}m x ${config.mapMaxY - config.mapMinY}m terrain at ${config.mapCenterLat.toFixed(7)}, ${config.mapCenterLon.toFixed(7)}`);
   return true;
+}
+
+/**
+ * Convert Gazebo world (ENU) meters to geographic (lat, lon) using the
+ * world's spherical-coordinate origin stored in config.
+ * @param {number} x - Gazebo East (m)
+ * @param {number} y - Gazebo North (m)
+ * @returns {{lat:number, lon:number}|null}
+ */
+function gazeboToGps(x, y) {
+  const originLat = config.mapOriginLat;
+  const originLon = config.mapOriginLon;
+  const elevation = config.mapElevation;
+  const heading = config.mapHeading;
+  const latRad = config.mapLatRad;
+  const primeVertical = config.mapPrimeVertical;
+  const meridional = config.mapMeridional;
+  if (originLat == null || originLon == null || latRad == null) return null;
+  const east = x * Math.cos(heading) - y * Math.sin(heading);
+  const north = x * Math.sin(heading) + y * Math.cos(heading);
+  return {
+    lat: originLat + north / (meridional + elevation) * 180 / Math.PI,
+    lon: originLon + east / ((primeVertical + elevation) * Math.cos(latRad)) * 180 / Math.PI,
+  };
+}
+
+function gpsToGazebo(lat, lon) {
+  const originLat = config.mapOriginLat;
+  const originLon = config.mapOriginLon;
+  const elevation = config.mapElevation;
+  const heading = config.mapHeading;
+  const latRad = config.mapLatRad;
+  const primeVertical = config.mapPrimeVertical;
+  const meridional = config.mapMeridional;
+  if (originLat == null || originLon == null || latRad == null) return null;
+  const north = (lat - originLat) * (meridional + elevation) * Math.PI / 180;
+  const east = (lon - originLon) * ((primeVertical + elevation) * Math.cos(latRad)) * Math.PI / 180;
+  return {
+    x: east * Math.cos(heading) + north * Math.sin(heading),
+    y: -east * Math.sin(heading) + north * Math.cos(heading),
+  };
 }
 
 function listGeoreferencedWorlds() {
@@ -251,6 +309,7 @@ let nextDroneInstance = 0;
 let nextActorInstance = 0;
 const droneOperations = new Map(); // droneId -> Promise (in-flight spawn/command)
 const ptyBridges = new Map(); // droneId -> PtyBridge instance
+const telemetryClients = new Map(); // droneId -> Px4Telemetry instance
 let gazeboDroneCountCache = 0;
 let lastLoggedPx4ContainerSignature = null;
 let lastLoggedGazeboEntitySignature = null;
@@ -302,6 +361,25 @@ async function stopAndRemoveContainer(name) {
   }
 }
 
+async function startGazeboForSelectedWorld(worldSdf, worldName) {
+  console.log(`[gazebo] Starting ${config.gazeboContainerName} with world=${worldName} sdf=${worldSdf}`);
+  const result = await startGazeboWorldContainer({
+    containerName: config.gazeboContainerName,
+    image: config.gazeboRuntimeImage,
+    worldSdf,
+    worldName,
+    partition: config.gzPartition,
+    hostAssetsPath: config.simulatorAssetsHostPath,
+    hostLogsPath: config.simulatorLogsHostPath,
+    hostLastSimRunLogsPath: config.lastSimRunLogsHostDir,
+    gui: config.gazeboGui,
+    display: config.display,
+    labels: { 'com.simulator.managed-by': 'drone-master', 'com.simulator.world': worldName },
+  });
+  console.log(`[gazebo] Started ${result.containerName} (${result.containerId})`);
+  return result;
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
@@ -327,6 +405,8 @@ class PtyBridge {
       this.readyResolver = resolve;
       this.readyRejecter = reject;
     });
+    // Prevent unhandled rejection when stop() rejects before/without a waiter.
+    this.readyPromise.catch(() => {});
     this.lineListeners = [];
     this.ended = false;
   }
@@ -417,6 +497,8 @@ async function sendPx4Command(containerName, command) {
   await runDocker(['exec', containerName, 'sh', '-c', `echo '${safe}' > /tmp/px4_cmd_in`]);
 }
 
+
+
 /**
  * Start a PX4 SITL container for a drone at a given Gazebo pose.
  */
@@ -457,6 +539,13 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
   // instance+1 mirrors PX4's own convention and avoids ID 0 (broadcast).
   const mavSysId = instance + 1;
 
+  // ---------------------------------------------------------------------------
+  // Geofence note: the map boundary polygon is no longer passed as
+  // GFENCE_* Docker env vars (PX4 has no such parameters). It is uploaded
+  // over the MAVLink mission protocol (MAV_MISSION_TYPE_FENCE) from the
+  // per-drone telemetry client after PX4 reports "ready for takeoff".
+  // ---------------------------------------------------------------------------
+
   await runDocker([
     'run', '-d',
     '--entrypoint', '/opt/simulator/apps/drone/entrypoint.sh',
@@ -484,6 +573,61 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
 
   console.log(`[startPx4Container] Docker container ${containerName} created and started`);
   return containerName;
+}
+
+/**
+ * Upload the map-boundary geofence polygon to a drone's PX4 via MAVLink.
+ * The polygon is the Gazebo map rectangle projected to WGS84 lat/lon using
+ * the world's geographic reference. The drone's home (spawn) position is
+ * guaranteed to be inside because spawn points are validated against the
+ * same map bounds (see beginSpawnDrone).
+ * @param {string} droneId
+ * @param {Px4Telemetry} telemetry
+ * @param {number} spawnX - Gazebo X (m) of the drone's home position
+ * @param {number} spawnY - Gazebo Y (m) of the drone's home position
+ * @param {number} spawnZ - Gazebo Z (m) of the drone's home position
+ */
+async function uploadGeofenceForDrone(droneId, telemetry, spawnX, spawnY, spawnZ) {
+  if (!config.mapOriginLat || !config.mapOriginLon) {
+    console.error(`[geofence] ${droneId}: no geographic reference configured; cannot upload fence`);
+    return;
+  }
+
+  // Project the Gazebo map rectangle corners onto WGS84 lat/lon.
+  const sw = gazeboToGps(config.mapMinX, config.mapMinY);
+  const se = gazeboToGps(config.mapMaxX, config.mapMinY);
+  const ne = gazeboToGps(config.mapMaxX, config.mapMaxY);
+  const nw = gazeboToGps(config.mapMinX, config.mapMaxY);
+
+  if (!sw || !se || !ne || !nw) {
+    console.error(`[geofence] ${droneId}: failed to convert map bounds to geographic coordinates`);
+    return;
+  }
+
+  const vertices = [
+    { lat: sw.lat, lon: sw.lon, alt: 0 },
+    { lat: se.lat, lon: se.lon, alt: 0 },
+    { lat: ne.lat, lon: ne.lon, alt: 0 },
+    { lat: nw.lat, lon: nw.lon, alt: 0 },
+  ];
+
+  // Verify home is inside the map bounds (PX4 rejects fences not containing home).
+  const homeInside = spawnX >= config.mapMinX && spawnX <= config.mapMaxX
+    && spawnY >= config.mapMinY && spawnY <= config.mapMaxY;
+  if (!homeInside) {
+    console.warn(`[geofence] ${droneId}: home (${spawnX.toFixed(2)},${spawnY.toFixed(2)}) outside map bounds; PX4 may reject the fence`);
+  }
+
+  const action = 3; // GF_ACTION = 3 = Return to Launch on breach
+
+  try {
+    const result = await telemetry.uploadGeofence(vertices, action);
+    if (result.accepted) {
+      console.log(`[geofence] ${droneId}: inclusion polygon uploaded and accepted by PX4`);
+    }
+  } catch (err) {
+    console.error(`[geofence] ${droneId}: fence upload FAILED: ${err.message}`);
+  }
 }
 
 function readDronePose(droneId) {
@@ -519,6 +663,10 @@ function applyPushedPoses() {
   let changed = false;
   for (const entry of drones.values()) {
     if (entry.status === 'stopping') continue;
+    // If PX4 telemetry is connected, it is the authoritative position source
+    // for the map; do not overwrite with Gazebo pose.
+    const telemetry = telemetryClients.get(entry.droneId);
+    if (telemetry && telemetry.connected) continue;
     const pose = latestPoses.get(entry.droneId);
     if (!pose) continue;
     entry.pose = { ...pose };
@@ -530,27 +678,35 @@ function applyPushedPoses() {
 function logDronePositions(now = Date.now()) {
   for (const entry of drones.values()) {
     const lastLoggedAt = lastDronePositionLogAt.get(entry.droneId) || 0;
-    const pose = latestPoses.get(entry.droneId);
-    const updatedAt = pose?.updatedAt ? Date.parse(pose.updatedAt) : NaN;
-    const poseIsFresh = pose && Number.isFinite(updatedAt) && now - updatedAt <= 10000;
-    const intervalMs = poseIsFresh ? 5000 : 15000;
+    const telemetry = telemetryClients.get(entry.droneId);
+    const telemetryPos = telemetry && telemetry.connected ? telemetry.position : null;
+    const telemetryFresh = telemetryPos && telemetryPos.lat != null;
+    const intervalMs = telemetryFresh ? 2000 : 15000;
     if (now - lastLoggedAt < intervalMs) continue;
     lastDronePositionLogAt.set(entry.droneId, now);
 
     const container = entry.containerName || 'unknown';
     const identity = `model=${entry.model} entity=${entry.droneId} instance=${entry.instance} container=${container}`;
-    if (!poseIsFresh) {
-      const age = Number.isFinite(updatedAt) ? `${Math.max(0, Math.round((now - updatedAt) / 1000))}s old` : 'not received';
-      const queryError = lastDronePoseQueryErrors.get(entry.droneId);
-      console.log(`[dronePosition] ${identity} Gazebo pose=${age}; ${queryError ? `gz model --pose error: ${queryError}` : `waiting for gz model --pose in ${config.gazeboContainerName}`}`);
-      continue;
-    }
 
-    const tx = (pose.x - config.mapMinX) / ((config.mapMaxX - config.mapMinX) || 1);
-    const ty = (pose.y - config.mapMinY) / ((config.mapMaxY - config.mapMinY) || 1);
-    const latitude = config.mapSwLat + ty * (config.mapNeLat - config.mapSwLat);
-    const longitude = config.mapSwLon + tx * (config.mapNeLon - config.mapSwLon);
-    console.log(`[dronePosition] ${identity} Gazebo=(${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)}) m GPS=(${latitude.toFixed(7)}, ${longitude.toFixed(7)})`);
+    if (telemetryFresh) {
+      const p = telemetryPos;
+      console.log(`[dronePosition] ${identity} PX4 GPS=(${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}, ${p.alt.toFixed(1)}m) hdg=${p.hdg?.toFixed(1)}°`);
+    } else {
+      const pose = latestPoses.get(entry.droneId);
+      const updatedAt = pose?.updatedAt ? Date.parse(pose.updatedAt) : NaN;
+      const poseIsFresh = pose && Number.isFinite(updatedAt) && now - updatedAt <= 10000;
+      if (!poseIsFresh) {
+        const age = Number.isFinite(updatedAt) ? `${Math.max(0, Math.round((now - updatedAt) / 1000))}s old` : 'not received';
+        const queryError = lastDronePoseQueryErrors.get(entry.droneId);
+        console.log(`[dronePosition] ${identity} Gazebo pose=${age}; ${queryError ? `gz model --pose error: ${queryError}` : 'waiting for PX4 telemetry or Gazebo pose'}`);
+        continue;
+      }
+      const tx = (pose.x - config.mapMinX) / ((config.mapMaxX - config.mapMinX) || 1);
+      const ty = (pose.y - config.mapMinY) / ((config.mapMaxY - config.mapMinY) || 1);
+      const latitude = config.mapSwLat + ty * (config.mapNeLat - config.mapSwLat);
+      const longitude = config.mapSwLon + tx * (config.mapNeLon - config.mapSwLon);
+      console.log(`[dronePosition] ${identity} Gazebo=(${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)}) m GPS=(${latitude.toFixed(7)}, ${longitude.toFixed(7)})`);
+    }
   }
 }
 
@@ -686,11 +842,28 @@ async function deleteActor(actorId) {
   return { actorId };
 }
 
-function beginSpawnDrone(spotId, model) {
-  console.log(`[spawnDrone] REQUEST: spotId=${spotId}, model=${model}`);
+function isInsideMapBounds(x, y) {
+  return Number.isFinite(x) && Number.isFinite(y)
+    && x >= config.mapMinX && x <= config.mapMaxX
+    && y >= config.mapMinY && y <= config.mapMaxY;
+}
 
-  const spot = mapSpots.find((s) => s.id === spotId);
-  if (!spot) throw new Error(`Unknown map spot "${spotId}".`);
+function beginSpawnDrone(opts, modelArg) {
+  const spotId = typeof opts === 'string' ? opts : opts?.spotId;
+  const model = typeof opts === 'string' ? modelArg : opts?.model;
+  let x, y, z;
+  if (spotId) {
+    console.log(`[spawnDrone] REQUEST: spotId=${spotId}, model=${model}`);
+    const spot = mapSpots.find((s) => s.id === spotId);
+    if (!spot) throw new Error(`Unknown map spot "${spotId}".`);
+    ({ x, y, z } = spot);
+  } else {
+    x = Number(opts?.x); y = Number(opts?.y); z = Number(opts?.z);
+    console.log(`[spawnDrone] REQUEST: x=${x}, y=${y}, z=${z}, model=${model}`);
+    if (![x, y, z].every(Number.isFinite)) throw new Error('x, y, and z must be finite numbers.');
+    if (!isInsideMapBounds(x, y)) throw new Error('Spawn point is outside the map bounds.');
+  }
+
   if (!spawnableDroneModels.includes(model)) throw new Error(`Drone model "${model}" is not spawnable.`);
 
   const instance = nextDroneInstance++;
@@ -723,15 +896,15 @@ function beginSpawnDrone(spotId, model) {
 
   const operation = (async () => {
     try {
-      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${spot.x},${spot.y},${spot.z})`);
-      await runGazeboSpawn(droneId, model, spot.x, spot.y, spot.z);
+      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${x},${y},${z})`);
+      await runGazeboSpawn(droneId, model, x, y, z);
       entry.gazeboSpawned = true;
-      entry.pose = { x: spot.x, y: spot.y, z: spot.z, heading: 0, updatedAt: null };
+      entry.pose = { x, y, z, heading: 0, updatedAt: null };
       await refreshGazeboDroneCount();
       broadcastDashboard();
-      console.log(`[spawnDrone] Map marker for ${droneId} initialized at Gazebo spawn pose (${spot.x},${spot.y},${spot.z}); awaiting live pose updates`);
+      console.log(`[spawnDrone] Map marker for ${droneId} initialized at Gazebo spawn pose (${x},${y},${z}); awaiting live pose updates`);
       console.log(`[spawnDrone] Starting PX4 container for ${droneId}`);
-      const containerName = await startPx4Container(instance, model, spot.x, spot.y, spot.z, droneId);
+      const containerName = await startPx4Container(instance, model, x, y, z, droneId);
       entry.containerName = containerName;
       console.log(`[spawnDrone] Container ${containerName} started for ${droneId}`);
       entry.status = 'starting';
@@ -768,6 +941,44 @@ function beginSpawnDrone(spotId, model) {
       entry.status = 'ready';
       console.log(`[spawnDrone] Gazebo pose for ${droneId}: x=${entry.pose.x}, y=${entry.pose.y}, z=${entry.pose.z}`);
       broadcastDashboard();
+
+      // ---------------------------------------------------------------------------
+      // Establish MAVLink telemetry connection to this drone's PX4 instance.
+      // PX4 streams telemetry to QGC_HOST:14550 (via -o in rcS). To receive
+      // telemetry simultaneously without conflicting with QGC, we bind our own
+      // receive port and send HEARTBEATs to PX4's drone-master MAVLink instance
+      // (-u, 18600+instance*10, -o 14600+instance*10, -t 127.0.0.1).
+      // ---------------------------------------------------------------------------
+      const telemetry = new Px4Telemetry({
+        droneId,
+        targetSystemId: instance + 1,
+        commandPort: 18600 + instance * 10,
+        receivePort: 14600 + instance * 10,
+        host: '127.0.0.1',
+      });
+      telemetryClients.set(droneId, telemetry);
+      telemetry.onPosition = (pos) => {
+        const local = gpsToGazebo(pos.lat, pos.lon);
+        entry.pose = {
+          ...entry.pose,
+          ...(local ? { x: local.x, y: local.y } : {}),
+          lat: pos.lat,
+          lon: pos.lon,
+          alt: pos.alt,
+          heading: pos.hdg,
+          updatedAt: new Date().toISOString(),
+        };
+      };
+      telemetry.onConnect = () => {
+        console.log(`[spawnDrone] MAVLink telemetry connected for ${droneId}`);
+        void uploadGeofenceForDrone(droneId, telemetry, x, y, z);
+      };
+      telemetry.onLog = (msg) => console.log(msg);
+      try {
+        await telemetry.start();
+      } catch (err) {
+        console.error(`[spawnDrone] Failed to start MAVLink telemetry for ${droneId}: ${err.message}`);
+      }
     } catch (error) {
       if (entry.containerName) await stopAndRemoveContainer(entry.containerName);
       const bridge = ptyBridges.get(droneId);
@@ -814,6 +1025,12 @@ async function deleteDrone(model, instance = 0) {
   const bridge = ptyBridges.get(droneId);
   if (bridge) bridge.stop();
   ptyBridges.delete(droneId);
+
+  const telemetry = telemetryClients.get(droneId);
+  if (telemetry) {
+    telemetry.stop();
+    telemetryClients.delete(droneId);
+  }
 
   if (entry.containerName) {
     console.log(`[deleteDrone] Stopping and removing container ${entry.containerName}`);
@@ -970,6 +1187,45 @@ async function rebootDrone(model, instance = 0) {
     entry.commandStatus = 'ok';
     await refreshGazeboDroneCount();
     broadcastDashboard();
+
+    // ---------------------------------------------------------------------------
+    // (Re)establish MAVLink telemetry connection for the rebooted drone.
+    // ---------------------------------------------------------------------------
+    const oldTelemetry = telemetryClients.get(entry.droneId);
+    if (oldTelemetry) {
+      oldTelemetry.stop();
+      telemetryClients.delete(entry.droneId);
+    }
+    const rebootTelemetry = new Px4Telemetry({
+      droneId: entry.droneId,
+      targetSystemId: entry.instance + 1,
+      commandPort: 18600 + entry.instance * 10,
+      receivePort: 14600 + entry.instance * 10,
+      host: '127.0.0.1',
+    });
+    telemetryClients.set(entry.droneId, rebootTelemetry);
+    rebootTelemetry.onPosition = (pos) => {
+      const local = gpsToGazebo(pos.lat, pos.lon);
+      entry.pose = {
+        ...entry.pose,
+        ...(local ? { x: local.x, y: local.y } : {}),
+        lat: pos.lat,
+        lon: pos.lon,
+        alt: pos.alt,
+        heading: pos.hdg,
+        updatedAt: new Date().toISOString(),
+      };
+    };
+    rebootTelemetry.onConnect = () => {
+      console.log(`[rebootDrone] MAVLink telemetry connected for ${entry.droneId}`);
+      void uploadGeofenceForDrone(entry.droneId, rebootTelemetry, x, y, z);
+    };
+    rebootTelemetry.onLog = (msg) => console.log(msg);
+    try {
+      await rebootTelemetry.start();
+    } catch (err) {
+      console.error(`[rebootDrone] Failed to start MAVLink telemetry for ${entry.droneId}: ${err.message}`);
+    }
     console.log(`[rebootDrone] ${droneId} rebooted successfully`);
   } catch (error) {
     entry.status = 'error';
@@ -1303,6 +1559,69 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+const groundZCache = new Map(); // worldSdf -> { highestZ, source, at }
+
+function resolveWorldSdf() {
+  if (config.worldSdf && config.worldSdf.trim()) return config.worldSdf;
+  if (selectedWorldPath) return path.join(config.assetsDir, selectedWorldPath);
+  return '';
+}
+
+function runPythonJson(scriptPath, args, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', [scriptPath, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error(`Timed out running ${path.basename(scriptPath)}`));
+    }, timeoutMs);
+    child.once('error', (error) => { clearTimeout(timer); reject(error); });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      const text = stdout.trim();
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        if (code === 0) reject(new Error(`Invalid JSON from ${path.basename(scriptPath)}: ${text.slice(0, 500)}`));
+        else reject(new Error(stderr.trim() || text || `${path.basename(scriptPath)} exited with code ${code}`));
+      }
+    });
+  });
+}
+
+async function getHighestWorldZ(worldSdf) {
+  const cached = groundZCache.get(worldSdf);
+  if (cached) return cached;
+  const script = path.resolve(here, '../../tools/world_highest_z.py');
+  const result = await runPythonJson(script, [worldSdf, '--json']);
+  if (!result.ok) throw new Error(result.error || 'Could not determine highest world Z.');
+  const value = { highestZ: Number(result.z), source: result.source, warnings: result.warnings || [], at: Date.now() };
+  groundZCache.set(worldSdf, value);
+  return value;
+}
+
+async function getGroundZAt(worldSdf, x, y) {
+  const highest = await getHighestWorldZ(worldSdf);
+  const script = path.resolve(here, '../../tools/world_raycast_down.py');
+  const result = await runPythonJson(script, [worldSdf, '--x', String(x), '--y', String(y), '--z', String(highest.highestZ + 10), '--json']);
+  const intersections = Array.isArray(result.intersections) ? result.intersections : [];
+  return {
+    ok: Boolean(result.ok),
+    x, y,
+    highestWorldZ: highest.highestZ,
+    highestWorldZSource: highest.source,
+    originZ: Number(result.originZ),
+    groundZ: intersections.length ? Number(intersections[0].z) : null,
+    source: intersections.length ? intersections[0].source : null,
+    intersections,
+    warnings: [...(highest.warnings || []), ...(result.warnings || [])],
+    error: result.ok ? null : (result.error || 'No downward intersection found below origin.'),
+  };
+}
+
 const handler = (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
 
@@ -1327,10 +1646,56 @@ const handler = (req, res) => {
         selectedWorldPath = selected.path;
         worldHasGeographicTerrain = true;
         mapSpots = createMapSpots();
+        groundZCache.clear();
+
+        // Reset drone/actor state tied to the previous Gazebo instance.
+        for (const bridge of ptyBridges.values()) { try { bridge.stop(); } catch {} }
+        ptyBridges.clear();
+        for (const drone of drones.values()) {
+          if (drone?.containerName) { try { await stopAndRemoveContainer(drone.containerName); } catch {} }
+        }
+        drones.clear();
+        actors.clear();
+        droneOperations.clear();
+        latestPoses.clear();
+        lastDronePositionLogAt.clear();
+        lastDronePoseQueryErrors.clear();
+        gazeboDroneCountCache = 0;
+        lastLoggedGazeboEntitySignature = null;
+        lastLoggedPx4ContainerSignature = null;
+
+        const containerWorldSdf = `/opt/simulator/assets/${selected.path.split(path.sep).join('/')}`;
+        const gazebo = await startGazeboForSelectedWorld(containerWorldSdf, config.world);
         broadcastDashboard();
-        sendJson(res, 200, { selectedWorldPath, selectedWorldName: config.world });
+        sendJson(res, 200, {
+          selectedWorldPath,
+          selectedWorldName: config.world,
+          gazebo,
+          message: `Gazebo started with world ${config.world}.`,
+        });
       } catch (error) {
+        console.error('[maps/select] Failed to select/start world:', error);
         sendJson(res, 400, { error: error.message });
+      }
+    })();
+    return;
+  }
+
+  if (url.pathname === '/api/ground-z' && req.method === 'POST') {
+    void (async () => {
+      try {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const payload = JSON.parse(body || '{}');
+        const x = Number(payload.x);
+        const y = Number(payload.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('x and y must be finite numbers.');
+        const worldSdf = resolveWorldSdf();
+        if (!worldSdf) throw new Error('No world SDF is configured. Select a world first.');
+        const result = await getGroundZAt(worldSdf, x, y);
+        sendJson(res, 200, result);
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error.message });
       }
     })();
     return;
@@ -1342,9 +1707,12 @@ const handler = (req, res) => {
       let body = '';
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body || '{}');
-      console.log(`[HTTP] POST /api/drones/spawn: spotId=${payload.spotId}, model=${payload.model}`);
+      console.log(`[HTTP] POST /api/drones/spawn: spotId=${payload.spotId}, model=${payload.model}, x=${payload.x}, y=${payload.y}, z=${payload.z}`);
       try {
-        const { droneId, instance, model, entry } = beginSpawnDrone(payload.spotId, payload.model);
+        const spawnOpts = (payload.x !== undefined || payload.y !== undefined || payload.z !== undefined)
+          ? { x: payload.x, y: payload.y, z: payload.z, model: payload.model }
+          : { spotId: payload.spotId, model: payload.model };
+        const { droneId, instance, model, entry } = beginSpawnDrone(spawnOpts);
         sendJson(res, 202, {
           accepted: true,
           droneId,

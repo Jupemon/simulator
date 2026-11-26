@@ -1,0 +1,100 @@
+[x500_mono_cam_0] PX4 Gazebo config: model=x500_mono_cam model_name=x500_mono_cam_0 world=Oulu_market_square instance=0 mav_sys_id=1 pose=-17.743798226512347,-38.05426009936548,8.120201,0,0,0
+[x500_mono_cam_0] Waiting for Gazebo to be ready...
+[x500_mono_cam_0] Gazebo is ready.
+Appended MAVLink command to rcS.
+Appended drone-master MAVLink command to rcS.
+[x500_mono_cam_0] Patched MAV_SYS_ID in rcS (MAV_SYS_ID=1)
+[x500_mono_cam_0] Model x500_mono_cam has camera; starting video_text_overlay (in=5600 -> 192.168.1.205:5600)
+[x500_mono_cam_0] Crash monitor disabled via CRASH_MONITOR_ENABLED=false
+[x500_mono_cam_0] Starting PX4 SITL in PTY: gz_x500_mono_cam at pose -17.743798226512347,-38.05426009936548,8.120201,0,0,0
+PX4 command relay listening on port 9999
+[1/5] Generating git version header
+[1/2] cd /opt/PX4-Autopilot/build/px4_sitl_default/src/modules/simulation/gz_bridge && /usr/bin/cmake -E env PX4_SIM_MODEL=gz_x500_mono_cam GZ_IP=127.0.0.1 /opt/PX4-Autopilot/build/px4_sitl_default/bin/px4
+
+______  __   __    ___ 
+| ___ \ \ \ / /   /   |
+| |_/ /  \ V /   / /| |
+|  __/   /   \  / /_| |
+| |     / /^\ \ \___  |
+\_|     \/   \/     |_/
+
+px4 starting.
+
+[0mINFO  [37m[px4] [0mstartup script: /bin/sh etc/init.d-posix/rcS 0[0m
+INFO  [init] found model autostart file as SYS_AUTOSTART=4010
+[0mINFO  [37m[param] [0mselected parameter default file fs/parameters.bson[0m
+[0mINFO  [37m[param] [0mselected parameter backup file fs/parameters_backup.bson[0m
+[0m  SYS_AUTOCONFIG: [0m[0mcurr: 0[0m[0m -> new: 1
+[0m[0m  SYS_AUTOSTART: [0m[0mcurr: 0[0m[0m -> new: 4010
+[0m[0mINFO  [37m[dataman] [0mdata manager file './fs/dataman' size is 1208528 bytes[0m
+INFO  [init] Gazebo simulator 8.15.0
+INFO  [init] Standalone PX4 launch, waiting for Gazebo
+2026-11-26 14:47:44,595 INFO Listening for Gazebo RTP/H.264 on UDP 5600
+2026-11-26 14:47:44,595 INFO Sending processed RTP/H.264 to 192.168.1.205:5600
+INFO  [init] Gazebo world is ready
+INFO  [init] PX4_GZ_MODEL_NAME set, PX4 will attach to existing model
+[0mINFO  [37m[gz_bridge] [0mworld: Oulu_market_square, model: x500_mono_cam_0[0m
+[0mINFO  [37m[lockstep_scheduler] [0msetting initial absolute time to 69120000 us[0m
+[0mINFO  [37m[commander] [0mLED: open /dev/led0 failed (22)[0m
+[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: system power unavailable[0m
+[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: No connection to the GCS[0m
+[0mINFO  [37m[vision_target_estimator] [0mVTE for static target init[0m
+[0mINFO  [37m[tone_alarm] [0mhome set[0m
+[0mINFO  [37m[uxrce_dds_client] [0minit UDP agent IP:127.0.0.1, port:8888[0m
+[0mINFO  [37m[mavlink] [0mmode: Normal, data rate: 4000000 B/s on udp port 18570 remote port 14550[0m
+[0mINFO  [37m[mavlink] [0mmode: Onboard, data rate: 4000000 B/s on udp port 14580 remote port 14540[0m
+[0mINFO  [37m[mavlink] [0mmode: Onboard, data rate: 4000 B/s on udp port 14280 remote port 14030[0m
+[0mINFO  [37m[mavlink] [0mmode: Gimbal, data rate: 400000 B/s on udp port 13030 remote port 13280[0m
+[0mINFO  [37m[logger] [0mlogger started (mode=all)[0m
+[0mINFO  [37m[logger] [0mMax log file size: 1024 MiB[0m
+[0mINFO  [37m[logger] [0mStart file log (type: full)[0m
+[0mINFO  [37m[logger] [0m[logger] ./fs/log/2026-11-26/14_47_46.ulg	[0m
+[0mINFO  [37m[logger] [0mOpened full log file: ./fs/log/2026-11-26/14_47_46.ulg[0m
+[0mINFO  [37m[mavlink] [0mMAVLink only on localhost (set param MAV_{i}_BROADCAST = 1 to enable network)[0m
+[0mINFO  [37m[mavlink] [0mMAVLink only on localhost (set param MAV_{i}_BROADCAST = 1 to enable network)[0m
+[0mINFO  [37m[mavlink] [0mmode: Normal, data rate: 2880 B/s on udp port 18571 remote port 14550[0m
+[0mINFO  [37m[mavlink] [0mmode: Normal, data rate: 2880 B/s on udp port 18600 remote port 14600[0m
+[0mINFO  [37m[px4] [0mStartup script returned successfully[0m
+pxh> [33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: no heading reference[0m
+2026-11-26 14:47:48,058 INFO Video format: 320x180 at 10/1 fps
+[0mINFO  [37m[commander] [0m[32mReady for takeoff![0m[0m
+[x500_mono_cam_0] PX4 ready for takeoff detected.
+[x500_mono_cam_0] Applying PX4 params: NAV_RCL_ACT=7
+[2Kpxh> p[2Kpxh> pa[2Kpxh> par[2Kpxh> para[2Kpxh> param[2Kpxh> param [2Kpxh> param s[2Kpxh> param se[2Kpxh> param set[2Kpxh> param set [2Kpxh> param set N[2Kpxh> param set NA[2Kpxh> param set NAV[2Kpxh> param set NAV_[2Kpxh> param set NAV_R[2Kpxh> param set NAV_RC[2Kpxh> param set NAV_RCL[2Kpxh> param set NAV_RCL_[2Kpxh> param set NAV_RCL_A[2Kpxh> param set NAV_RCL_AC[2Kpxh> param set NAV_RCL_ACT[2Kpxh> param set NAV_RCL_ACT [2Kpxh> param set NAV_RCL_ACT 7
+[0m  NAV_RCL_ACT: [0m[0mcurr: 2[0m[0m -> new: 7
+[0mpxh> 2026-11-26 14:47:49,770 INFO Processed 17 frames
+[2Kpxh> p[2Kpxh> pa[2Kpxh> par[2Kpxh> para[2Kpxh> param[2Kpxh> param [2Kpxh> param s[2Kpxh> param sa[2Kpxh> param sav[2Kpxh> param save
+pxh> 2026-11-26 14:47:54,850 INFO Processed 63 frames
+2026-11-26 14:47:59,859 INFO Processed 108 frames
+[0mINFO  [37m[commander] [0mArmed by external command	[0m
+[0mINFO  [37m[tone_alarm] [0marming warning[0m
+[0mINFO  [37m[commander] [0mTakeoff detected	[0m
+2026-11-26 14:48:04,863 INFO Processed 152 frames
+2026-11-26 14:48:09,927 INFO Processed 198 frames
+2026-11-26 14:48:14,976 INFO Processed 244 frames
+2026-11-26 14:48:20,078 INFO Processed 288 frames
+2026-11-26 14:48:25,121 INFO Processed 334 frames
+[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: Attitude failure (roll)[0m
+2026-11-26 14:48:30,179 INFO Processed 381 frames
+2026-11-26 14:48:35,179 INFO Processed 427 frames
+2026-11-26 14:48:40,253 INFO Processed 474 frames
+2026-11-26 14:48:45,342 INFO Processed 522 frames
+[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: Attitude failure (roll)[0m
+2026-11-26 14:48:50,403 INFO Processed 568 frames
+2026-11-26 14:48:55,433 INFO Processed 614 frames
+2026-11-26 14:49:00,449 INFO Processed 660 frames
+2026-11-26 14:49:05,497 INFO Processed 708 frames
+2026-11-26 14:49:10,585 INFO Processed 755 frames
+2026-11-26 14:49:15,626 INFO Processed 802 frames
+2026-11-26 14:49:20,688 INFO Processed 848 frames
+2026-11-26 14:49:25,859 INFO Processed 893 frames
+2026-11-26 14:49:30,883 INFO Processed 939 frames
+2026-11-26 14:49:35,957 INFO Processed 985 frames
+2026-11-26 14:49:41,081 INFO Processed 1030 frames
+2026-11-26 14:49:46,186 INFO Processed 1076 frames
+2026-11-26 14:49:51,285 INFO Processed 1124 frames
+2026-11-26 14:49:56,296 INFO Processed 1174 frames
+[x500_mono_cam_0] Exiting (status 143); cleaning up...
+[x500_mono_cam_0] Gazebo removed model x500_mono_cam_0
+
+Session terminated, killing shell...[x500_mono_cam_0] Cleanup complete.

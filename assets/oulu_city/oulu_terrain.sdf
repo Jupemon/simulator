@@ -1,6 +1,18 @@
 <?xml version="1.0"?>
 <sdf version="1.9">
   <world name="default">
+        <!-- Plugin for air pressure sensor -->
+        <plugin
+                filename="gz-sim-air-pressure-system"
+                name="gz::sim::systems::AirPressure">
+        </plugin>
+
+        <!-- Plugin for magnetometer sensor -->
+        <plugin
+                filename="gz-sim-magnetometer-system"
+                name="gz::sim::systems::Magnetometer">
+        </plugin>
+
     <spherical_coordinates>
       <surface_model>EARTH_WGS84</surface_model>
       <world_frame_orientation>ENU</world_frame_orientation>

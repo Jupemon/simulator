@@ -128,6 +128,7 @@ def image_max(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("world", type=Path, help="SDF world file (.sdf or .world)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON")
     args = parser.parse_args()
     world = args.world.expanduser().resolve()
     root = ET.parse(world).getroot()
@@ -192,15 +193,23 @@ def main():
             warnings.append(f"included model not inspected: {uri.text.strip()}")
 
     if not candidates:
-        print("No supported mesh or heightmap geometry found.", file=sys.stderr)
-        for warning in warnings:
-            print("Warning:", warning, file=sys.stderr)
+        if args.json:
+            import json
+            print(json.dumps({"ok": False, "error": "No supported mesh or heightmap geometry found.", "warnings": list(dict.fromkeys(warnings))}))
+        else:
+            print("No supported mesh or heightmap geometry found.", file=sys.stderr)
+            for warning in warnings:
+                print("Warning:", warning, file=sys.stderr)
         return 2
     z, source = max(candidates, key=lambda x: x[0])
-    print(f"Highest supported world Z: {z:.3f} m")
-    print(f"Source: {source}")
-    for warning in dict.fromkeys(warnings):
-        print("Warning:", warning, file=sys.stderr)
+    if args.json:
+        import json
+        print(json.dumps({"ok": True, "z": z, "source": source, "warnings": list(dict.fromkeys(warnings))}))
+    else:
+        print(f"Highest supported world Z: {z:.3f} m")
+        print(f"Source: {source}")
+        for warning in dict.fromkeys(warnings):
+            print("Warning:", warning, file=sys.stderr)
     return 0
 
 

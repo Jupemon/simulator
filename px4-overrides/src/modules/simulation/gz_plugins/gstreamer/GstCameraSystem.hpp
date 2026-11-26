@@ -151,10 +151,38 @@ private:
 	// instance
 	std::unordered_set<int> _usedUdpPorts;
 
-	int getAvailableUdpPort()
+	int getAvailableUdpPort(const std::string &topic = "")
 	{
-		int port = _baseUdpPort;
+		// Prefer deterministic port based on model instance: .../model/<name>_<N>/...
+		// so drone-master can map instance N to baseUdpPort+N.
+		const std::string marker = "/model/";
+		auto modelPos = topic.find(marker);
+		if (modelPos != std::string::npos) {
+			auto nameStart = modelPos + marker.size();
+			auto nameEnd = topic.find('/', nameStart);
+			const auto modelName = topic.substr(nameStart, nameEnd == std::string::npos ? std::string::npos : nameEnd - nameStart);
+			auto us = modelName.rfind('_');
+			if (us != std::string::npos && us + 1 < modelName.size()) {
+				bool digits = true;
+				for (size_t i = us + 1; i < modelName.size(); ++i) {
+					if (modelName[i] < '0' || modelName[i] > '9') { digits = false; break; }
+				}
+				if (digits) {
+					try {
+						int instance = std::stoi(modelName.substr(us + 1));
+						int port = _baseUdpPort + instance;
+						if (port > 0 && port < 65536 && _usedUdpPorts.count(port) == 0) {
+							_usedUdpPorts.insert(port);
+							return port;
+						}
+					} catch (...) {
+						// fall back to sequential allocation
+					}
+				}
+			}
+		}
 
+		int port = _baseUdpPort;
 		while (_usedUdpPorts.count(port) > 0) {
 			port++;
 		}

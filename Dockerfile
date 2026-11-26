@@ -83,6 +83,7 @@ RUN source /opt/ros/jazzy/setup.bash \
     && colcon build --merge-install --packages-select gazebo_ros_actor_plugin --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 COPY assets/ /opt/simulator/assets/
+COPY tools/ /opt/simulator/tools/
 
 COPY apps/ /opt/simulator/apps/
 COPY entrypoint-*.sh /opt/simulator/

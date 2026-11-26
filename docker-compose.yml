@@ -12,6 +12,7 @@ services:
       - QT_X11_NO_MITSHM=1
       - GAZEBO_GUI=${GAZEBO_GUI:-false}
       - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/oulu_city/oulu_terrain.sdf}
+      - PX4_VIDEO_HOST_IP=127.0.0.1
     stdin_open: true
     tty: true
     network_mode: host
@@ -104,6 +105,13 @@ services:
       - GZ_WORLD=${GZ_WORLD:-default}
       - GAZEBO_CONTAINER_NAME=${GAZEBO_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-simulator}-gazebo-1}
       - LAST_SIM_RUN_LOG_HOST_DIR=${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}
+      - SIMULATOR_ASSETS_HOST_PATH=${SIMULATOR_ASSETS_HOST_PATH:-${PWD}/assets}
+      - SIMULATOR_LOGS_HOST_PATH=${SIMULATOR_LOGS_HOST_PATH:-${PWD}/logs}
+      - GAZEBO_RUNTIME_IMAGE=${GAZEBO_RUNTIME_IMAGE:-simulator-gazebo:local}
+      - GAZEBO_GUI=${GAZEBO_GUI:-false}
+      - DISPLAY=${DISPLAY}
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - QT_X11_NO_MITSHM=1
       
     stdin_open: true
     tty: true
@@ -115,8 +123,7 @@ services:
       - ./assets:/opt/simulator/assets:ro
       - ./lan-key.pem:/home/juho/simulator/lan-key.pem:ro
       - ./lan-cert.pem:/home/juho/simulator/lan-cert.pem:ro
-    depends_on:
-      - gazebo
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
     restart: unless-stopped
 
   # camera-overlay:

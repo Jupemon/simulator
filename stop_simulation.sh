@@ -82,6 +82,31 @@ if [ -n "$TERRAIN_GAZEBO_CONTAINERS" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 3b. Stop any other Gazebo containers created/managed by simulator tools
+#     (e.g. drone-master world selection or standalone simulator-gazebo containers)
+# ---------------------------------------------------------------------------
+echo "Stopping simulator Gazebo containers..."
+GAZEBO_CONTAINERS="$(
+    {
+        docker ps --filter "name=simulator-gazebo" --format "{{.Names}}" 2>/dev/null || true
+        docker ps --filter "label=com.simulator.managed-by" --format "{{.Names}}" 2>/dev/null || true
+        docker ps --filter "label=com.simulator.world" --format "{{.Names}}" 2>/dev/null || true
+    } | awk 'NF && !seen[$0]++'
+)"
+
+if [ -n "$GAZEBO_CONTAINERS" ]; then
+    while IFS= read -r name; do
+        [ -z "$name" ] && continue
+        echo "  Stopping $name..."
+        if docker stop "$name" >/dev/null 2>&1; then
+            add_stopped_container "$name"
+        else
+            add_stopped_container "$name"
+        fi
+    done <<< "$GAZEBO_CONTAINERS"
+fi
+
+# ---------------------------------------------------------------------------
 # 4. Kill any leftover terminal processes attached to container logs
 # ---------------------------------------------------------------------------
 echo "Cleaning up terminal processes..."

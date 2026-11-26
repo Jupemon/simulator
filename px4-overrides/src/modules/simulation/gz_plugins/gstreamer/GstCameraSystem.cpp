@@ -189,7 +189,7 @@ void GstCameraSystem::PostUpdate(const gz::sim::UpdateInfo &_info,
 		}
 
 		auto topic = _buildTopic(_ecm, entity, sensorName, parent);
-		int udpPort = getAvailableUdpPort();
+		int udpPort = getAvailableUdpPort(topic);
 		auto [it, ok] = _streams.emplace(
 			entity,
 			std::make_unique<CameraStream>(_udpHost, udpPort, _useCuda,

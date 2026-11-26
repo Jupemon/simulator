@@ -30,6 +30,9 @@
     #mapStage.box-selection-mode .maplibregl-ctrl-zoom-in,#mapStage.box-selection-mode .maplibregl-ctrl-zoom-out{pointer-events:none;opacity:.4}
     .box-select-button{position:absolute;top:12px;left:12px;z-index:40;display:flex;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid #345052;border-radius:9px;background:rgba(7,27,32,.94);color:#edf6ef;font:700 12px inherit;cursor:pointer;box-shadow:0 2px 8px #0007}
     .box-select-button:hover,.box-select-button.active{border-color:#80e0a5;background:#173c2a;color:#c9f5d2}
+    .map-delete-button{position:absolute;top:56px;left:12px;z-index:40;display:none;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid #7a3f3f;border-radius:9px;background:rgba(48,17,17,.94);color:#ffd8d8;font:700 12px inherit;cursor:pointer;box-shadow:0 2px 8px #0007}
+    .map-delete-button:hover{border-color:#ff8a8a;background:#4a1515;color:#fff}
+    .map-delete-button:disabled{opacity:.45;cursor:not-allowed}
     .box-select-count{min-width:18px;padding:2px 5px;border-radius:999px;background:#2478dc;color:#fff;text-align:center;font-size:10px}
     .selection-box{position:absolute;z-index:30;display:none;border:1px solid #80e0a5;background:rgba(128,224,165,.16);box-shadow:0 0 0 1px rgba(7,27,32,.7);pointer-events:none}
     .legend{display:flex;gap:16px;padding:10px 20px 18px;font-size:12px;color:#9ab2aa}
@@ -37,7 +40,6 @@
     .swatch{width:12px;height:12px;border-radius:50%;display:inline-block}
     .drone-swatch{background:#ff7043;box-shadow:0 0 8px #ff7043;border-radius:3px;transform:rotate(45deg)}
     .actor-swatch{background:#80e0a5;box-shadow:0 0 8px #80e0a5}
-    .spot-swatch{background:rgba(36,120,220,0.55);border:1px solid #2478dc}
     .spawn-hint{margin:0 0 8px 20px;font-size:11px;color:#91b2a6;font-weight:700}
     .map-controls{display:grid;grid-template-columns:1fr 1fr 100px auto;gap:8px;padding:0 20px 12px;align-items:end}
     .map-controls label{display:flex;flex-direction:column;gap:4px}
@@ -77,11 +79,6 @@
     .failure-controls-note{grid-column:1/-1;margin:0!important;font-size:11px;color:#829b91}
     .spawn-panel{padding:14px 20px 18px;border-top:1px solid #244448}
     .spawn-panel .kicker{font-size:11px;color:#91b2a6;text-transform:uppercase;letter-spacing:.16em;font-weight:750;margin-bottom:10px}
-    .spawn-spots{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-    .spot-btn{min-height:36px;padding:0 12px;border:1px solid #345052;border-radius:8px;background:#142b2e;color:#edf6ef;font:700 11px inherit;cursor:pointer;white-space:nowrap}
-    .spot-btn:hover{border-color:#427756}
-    .spot-btn.selected{background:#2478dc;color:#fff;border-color:#2478dc}
-    .spot-btn:disabled{opacity:.45;cursor:default}
     .spawn-model-select{width:100%;min-height:40px;padding:10px 12px;border:1px solid #345052;border-radius:10px;background:#142b2e;color:#edf6ef;font:inherit;margin-bottom:10px}
     .spawn-drone-btn{width:100%;min-height:44px;border-radius:11px;background:#2478dc;color:#fff;font:700 14px inherit;cursor:pointer;border:none}
     .spawn-drone-btn:disabled{opacity:.45;cursor:default}
@@ -109,7 +106,7 @@
     <div class="layout">
       <section class="card">
         <div class="card-head"><div><div class="kicker">Map</div><h2 class="card-title">Live map</h2></div><div id="mapStatus" class="feed-status">Waiting for drones</div></div>
-        <p class="spawn-hint">Choose a GPS enabled world to set the map area and Gazebo coordinate projection. This does not reload Gazebo; select the world already running there.</p>
+        <p class="spawn-hint">Choose a GPS enabled world to set the map area and start/restart the Gazebo container with that world.</p>
         <div class="world-select-row"><label class="kicker" for="worldSelect">World</label><select id="worldSelect" aria-label="Select GPS enabled world"></select><span id="worldSelectStatus" class="world-select-status" aria-live="polite">Loading worlds…</span></div>
         <div class="map-controls">
           <label><span class="kicker">Latitude</span><input id="mapLat" type="number" step="any" placeholder="65.0121"></label>
@@ -117,24 +114,27 @@
           <label><span class="kicker">Zoom</span><input id="mapZoom" type="number" min="1" max="20" step="1" placeholder="14"></label>
           <button id="mapApply" class="map-apply-btn">Go to coordinates</button>
         </div>
-        <p class="map-controls-note">The yellow outline shows the terrain creator’s selected area. Click a spawn point to spawn; use Select to drag a box around indicators.</p>
+        <p class="map-controls-note">The yellow outline shows the terrain creator’s selected area. Click the map to probe ground Z and spawn; use Select to drag a box around indicators.</p>
         <div id="mapStage" class="map-stage">
           <div id="maplibreMap"></div>
           <button id="boxSelectButton" class="box-select-button" type="button" aria-pressed="false" title="Drag a box to select map indicators">
             <span>Select</span><span id="boxSelectCount" class="box-select-count" style="display:none"></span>
           </button>
+          <button id="mapDeleteDroneBtn" class="map-delete-button" type="button" title="Delete selected drone(s)">Delete selected</button>
           <div id="selectionBox" class="selection-box" aria-hidden="true"></div>
           <div id="busyOverlay" class="busy-overlay" style="display:none">
             <div class="busy-spinner"></div>
             <div class="busy-text" id="busyText">Spawning drone&hellip;</div>
           </div>
         </div>
-        <div class="legend"><div class="key"><span class="swatch spot-swatch"></span>Spawn points</div><div class="key"><span class="swatch drone-swatch"></span>Drones</div><div class="key"><span class="swatch actor-swatch"></span>Actors</div></div>
+        <div class="legend"><div class="key"><span class="swatch drone-swatch"></span>Drones</div><div class="key"><span class="swatch actor-swatch"></span>Actors</div></div>
         <div class="spawn-panel">
           <div class="kicker">Spawn drone</div>
-          <label class="kicker" for="spawnModel" style="display:block;margin-bottom:6px">Model (click a spawn point on the map to spawn)</label>
+          <label class="kicker" for="spawnModel" style="display:block;margin-bottom:6px">Model (click map on a building, then Spawn drone)</label>
           <select id="spawnModel" class="spawn-model-select" aria-label="Drone model"></select>
           <p id="spawnMessage" style="margin:8px 0 0;font-size:11px;color:#829b91"></p>
+          <p id="groundZMessage" style="margin:8px 0 0;font-size:11px;color:#91b2a6" aria-live="polite">Click the map to probe ground Z at that point.</p>
+          <button id="spawnAtProbeBtn" class="map-apply-btn" style="display:none;margin-top:8px">Spawn drone</button>
         </div>
       </section>
     </div>
@@ -150,7 +150,6 @@
         <select id="droneSelect" class="drone-select" aria-label="Select drone"></select>
         <div class="drone-control-buttons">
           <button id="rebootDroneBtn" class="drone-action reboot-drone">Reboot (param save)</button>
-          <button id="deleteDroneBtn" class="drone-action delete-drone">Delete drone</button>
         </div>
         <p id="droneControlMessage" class="hint" aria-live="polite">Select a drone to target its PX4 controls.</p>
         <div class="failure-controls">
@@ -192,6 +191,8 @@
     const selectionBox = document.querySelector('#selectionBox');
     const spawnModel = document.querySelector('#spawnModel');
     const spawnMessage = document.querySelector('#spawnMessage');
+    const groundZMessage = document.querySelector('#groundZMessage');
+    const spawnAtProbeBtn = document.querySelector('#spawnAtProbeBtn');
     const actorSelect = document.querySelector('#actorSelect');
     const actorCount = document.querySelector('#actorCount');
     const actorPlaceBtn = document.querySelector('#actorPlaceBtn');
@@ -201,7 +202,7 @@
     const busyText = document.querySelector('#busyText');
     const droneSelect = document.querySelector('#droneSelect');
     const rebootDroneBtn = document.querySelector('#rebootDroneBtn');
-    const deleteBtn = document.querySelector('#deleteDroneBtn');
+    const mapDeleteDroneBtn = document.querySelector('#mapDeleteDroneBtn');
     const droneControlState = document.querySelector('#droneControlState');
     const droneControlMessage = document.querySelector('#droneControlMessage');
     const failureControlMessage = document.querySelector('#failureControlMessage');
@@ -218,12 +219,10 @@
     let selectedDroneId = null;
     let selectedActorId = null;
     let actorSpawnMode = false;
-    let selectedSpotId = null;
+    let lastGroundProbe = null;
     let selectedDroneIds = new Set();
-    let selectedSpotIds = new Set();
     let droneMarkers = new Map();
     let actorMarkers = new Map();
-    let spotMarkers = new Map();
     let renderedDroneModels = [];
     let renderedSpawnableModels = [];
     let busy = false;
@@ -247,7 +246,7 @@
       busyOverlay.style.display = value ? 'flex' : 'none';
       if (text) busyText.textContent = text;
       const disabled = value;
-      deleteBtn.disabled = disabled || !selectedDroneId;
+      mapDeleteDroneBtn.disabled = disabled || selectedDroneIds.size === 0;
       rebootDroneBtn.disabled = disabled || !selectedDroneId;
       failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId);
       droneSelect.disabled = disabled;
@@ -357,14 +356,11 @@
         right: Math.max(selectionStart.x, selectionEnd.x),
         bottom: Math.max(selectionStart.y, selectionEnd.y),
       };
-      // Spawn points are actions, not selectable entities. Box selection only
       // targets live drone markers.
-      selectedSpotIds.clear();
       selectedDroneIds = new Set([...droneMarkers]
         .filter(([, marker]) => indicatorCenterInside(marker, bounds))
         .map(([id]) => id));
       selectedDroneId = selectedDroneIds.values().next().value || null;
-      selectedSpotId = null;
       const count = selectedDroneIds.size;
       boxSelectCount.textContent = count ? String(count) : '';
       boxSelectCount.style.display = count ? 'inline-block' : 'none';
@@ -402,9 +398,7 @@
         selectIndicatorsInBox();
       } else {
         selectedDroneIds.clear();
-        selectedSpotIds.clear();
         selectedDroneId = null;
-        selectedSpotId = null;
         render();
         updateWaypointLayers();
       }
@@ -485,6 +479,30 @@
       return [lon, lat];
     }
 
+    function pointInRing(lng, lat, ring) {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = Number(ring[i][0]), yi = Number(ring[i][1]);
+        const xj = Number(ring[j][0]), yj = Number(ring[j][1]);
+        const intersect = ((yi > lat) !== (yj > lat)) && (lng < (xj - xi) * (lat - yi) / ((yj - yi) || 1e-12) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    function isLngLatInMapFootprint(lngLat) {
+      const ring = state.mapFootprint?.type === 'Polygon' ? state.mapFootprint.coordinates?.[0] : null;
+      if (Array.isArray(ring) && ring.length >= 4) return pointInRing(lngLat[0], lngLat[1], ring);
+      const b = getMapBoundsLatLng();
+      if (b) {
+        const sw = b.getSouthWest ? b.getSouthWest() : b[0];
+        const ne = b.getNorthEast ? b.getNorthEast() : b[1];
+        const lng = lngLat[0], lat = lngLat[1];
+        return lng >= sw.lng && lng <= ne.lng && lat >= sw.lat && lat <= ne.lat;
+      }
+      return true;
+    }
+
     function latLonToGazebo(lngLat) {
       const b = state.mapBounds;
       const v = state.mapView || {};
@@ -553,10 +571,10 @@
       if (!map) return;
       const bounds = getMapBoundsLatLng();
       if (!bounds) return;
-      map.setMaxBounds(bounds);
       if (!mapBoundsApplied && map.isStyleLoaded()) {
+        map.setMaxBounds(null);
+        map.setMinZoom(0);
         map.fitBounds(bounds, { animate: false, padding: 0 });
-        map.setMinZoom(map.getZoom());
         mapBoundsApplied = true;
       }
       updateOutsideMask();
@@ -570,19 +588,12 @@
       return element;
     }
 
-    function makeSpotElement(selected) {
-      const color = selected ? '#80e0a5' : '#2478dc';
-      const bg = selected ? '#2478dc' : 'rgba(36,120,220,0.45)';
-      return makeMarkerElement(`<div style="width:18px;height:18px;border-radius:50%;border:2px solid ${color};background:${bg};box-shadow:0 0 10px ${selected ? '#80e0a5' : 'rgba(36,120,220,.6)'}"></div>`, '', '');
-    }
 
     function setWaypoint(lngLat) {
       waypointLngLat = lngLat;
       waypointDroneIds = [...selectedDroneIds];
       selectedDroneIds.clear();
       selectedDroneId = null;
-      selectedSpotIds.clear();
-      selectedSpotId = null;
       render();
       updateWaypointLayers();
     }
@@ -623,10 +634,6 @@
 
     function updateMarkerPositions() {
       if (!map) return;
-      for (const spot of state.mapSpots || []) {
-        const marker = spotMarkers.get(spot.id);
-        if (marker) marker.setLngLat(gazeboToLatLon(spot.x, spot.y));
-      }
       for (const drone of state.drones || []) {
         if (!drone.pose) continue;
         const marker = droneMarkers.get(drone.droneId);
@@ -673,9 +680,10 @@
         updateOutsideMask();
         map.addSource('waypoint-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addSource('ground-probe-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
         map.addLayer({ id: 'waypoint-point-circle', type: 'circle', source: 'waypoint-point', paint: { 'circle-radius': 6, 'circle-color': '#43ed86', 'circle-stroke-color': '#092318', 'circle-stroke-width': 2, 'circle-opacity': 1 } });
-        renderSpawnSpots();
+        map.addLayer({ id: 'ground-probe-circle', type: 'circle', source: 'ground-probe-point', paint: { 'circle-radius': 7, 'circle-color': '#ffcc4d', 'circle-stroke-color': '#3a2a00', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } });
         updateMarkerPositions();
         updateWaypointLayers();
       });
@@ -690,7 +698,10 @@
           }
           return;
         }
-        if (!selectedDroneIds.size) return;
+        if (!selectedDroneIds.size) {
+          void probeGroundZ([event.lngLat.lng, event.lngLat.lat]);
+          return;
+        }
         setWaypoint([event.lngLat.lng, event.lngLat.lat]);
       });
       map.on('moveend', () => {
@@ -708,7 +719,11 @@
       if (!map) return;
       const bounds = getMapBoundsLatLng();
       if (bounds) {
+        map.setMaxBounds(null);
+        map.setMinZoom(0);
         map.fitBounds(bounds, { padding: 0 });
+        mapBoundsApplied = true;
+        updateOutsideMask();
         updateMarkerPositions();
         return;
       }
@@ -720,43 +735,6 @@
       updateMarkerPositions();
     }
 
-    function renderSpawnSpots() {
-      if (!map) return;
-      const seen = new Set();
-      for (const spot of state.mapSpots || []) {
-        seen.add(spot.id);
-        let marker = spotMarkers.get(spot.id);
-        const element = makeSpotElement(selectedSpotId === spot.id || selectedSpotIds.has(spot.id));
-        element.title = `${spot.label} (click to spawn)`;
-        if (!marker) {
-          marker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(gazeboToLatLon(spot.x, spot.y)).addTo(map);
-          marker.getElement().addEventListener('click', (event) => {
-            event.stopPropagation();
-            if (boxSelectionMode) return;
-            if (actorSpawnMode) {
-              void spawnActor(spot.x, spot.y, spot.z);
-              return;
-            }
-            if (selectedDroneIds.size) {
-              setWaypoint(gazeboToLatLon(spot.x, spot.y));
-              return;
-            }
-            selectedSpotId = spot.id;
-            selectedSpotIds = new Set([spot.id]);
-            render();
-            void spawnDrone();
-          });
-          spotMarkers.set(spot.id, marker);
-        } else {
-          marker.setLngLat(gazeboToLatLon(spot.x, spot.y));
-          marker.getElement().innerHTML = element.innerHTML;
-          marker.getElement().title = element.title;
-        }
-      }
-      for (const [id, marker] of spotMarkers) {
-        if (!seen.has(id)) { marker.remove(); spotMarkers.delete(id); }
-      }
-    }
 
     function renderSpawnModels() {
       const models = state.spawnableModels || [];
@@ -774,7 +752,6 @@
     function render() {
       if (!mapInitialized) ensureMap();
       applyConfiguredBounds();
-      renderSpawnSpots();
       renderSpawnModels();
 
       const drones = state.drones || [];
@@ -856,14 +833,13 @@
       const selectedActor = actors.find(actor => actor.actorId === selectedActorId);
       if (selectedActor?.status === 'error') setText(actorMessage, selectedActor.statusError || `${selectedActor.actorId} failed to spawn.`);
       else if (selectedActor?.status === 'ready' && actorMessage.textContent.includes('being added')) setText(actorMessage, `${selectedActor.actorId} is ready in Gazebo.`);
-      for (const id of [...selectedSpotIds]) {
-        if (!spotMarkers.has(id)) selectedSpotIds.delete(id);
-      }
       if (selectedDroneId && !selectedDroneIds.has(selectedDroneId)) selectedDroneId = null;
       updateWaypointLayers();
       const selectedIndicatorCount = selectedDroneIds.size;
       boxSelectCount.textContent = selectedIndicatorCount ? String(selectedIndicatorCount) : '';
       boxSelectCount.style.display = selectedIndicatorCount ? 'inline-block' : 'none';
+      mapDeleteDroneBtn.style.display = selectedIndicatorCount ? 'inline-flex' : 'none';
+      mapDeleteDroneBtn.textContent = selectedIndicatorCount > 1 ? `Delete selected (${selectedIndicatorCount})` : 'Delete selected';
 
       const droneIds = drones.map(d => d.droneId);
       if (droneIds.length !== renderedDroneModels.length || droneIds.some((id, i) => id !== renderedDroneModels[i])) {
@@ -987,15 +963,71 @@
       });
     }
 
+    function setGroundProbePoint(lngLat) {
+      if (!map || !map.getSource('ground-probe-point')) return;
+      const features = lngLat ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat[0], lngLat[1]] }, properties: {} }] : [];
+      map.getSource('ground-probe-point').setData({ type: 'FeatureCollection', features });
+    }
+
+    async function probeGroundZ(lngLat) {
+      lastGroundProbe = null;
+      spawnAtProbeBtn.style.display = 'none';
+      setGroundProbePoint(null);
+      if (!isLngLatInMapFootprint(lngLat)) {
+        setText(groundZMessage, 'Spawn/probe point must be inside the yellow map area.');
+        return;
+      }
+      let p;
+      try {
+        p = latLonToGazebo(lngLat);
+      } catch (error) {
+        setText(groundZMessage, error.message || 'Could not convert map point to Gazebo coordinates.');
+        return;
+      }
+      setText(groundZMessage, `Probing ground Z at Gazebo (${p.x.toFixed(2)}, ${p.y.toFixed(2)})…`);
+      try {
+        const response = await fetch('/api/ground-z', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ x: p.x, y: p.y }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+        if (!result.ok) {
+          setText(groundZMessage, `No ground hit at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}). ${result.error || ''} (highest map Z: ${Number(result.highestWorldZ).toFixed(3)} m)`);
+          return;
+        }
+        lastGroundProbe = { x: p.x, y: p.y, groundZ: Number(result.groundZ), lngLat: [lngLat[0], lngLat[1]] };
+        setGroundProbePoint(lngLat);
+        spawnAtProbeBtn.style.display = '';
+        setText(groundZMessage, `Ground Z at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}): ${Number(result.groundZ).toFixed(3)} m (highest map Z: ${Number(result.highestWorldZ).toFixed(3)} m)`);
+      } catch (error) {
+        setText(groundZMessage, `Ground Z probe failed at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}): ${error.message || error}`);
+      }
+    }
+
     async function spawnDrone() {
+      setText(spawnMessage, 'Click the map on a building to probe ground Z, then use "Spawn drone".');
+    }
+
+    async function spawnDroneAtProbe() {
       if (busy) return;
-      if (!selectedSpotId) { setText(spawnMessage, 'Please select a spawn point on the map first.'); return; }
+      if (!lastGroundProbe) { setText(groundZMessage, 'Click the map on a building first to get a ground Z point.'); return; }
+      if (!isLngLatInMapFootprint(lastGroundProbe.lngLat)) {
+        setText(groundZMessage, 'Spawn point must be inside the yellow map area.');
+        return;
+      }
       const model = spawnModel.value;
       if (!model) { setText(spawnMessage, 'Select a drone model first.'); return; }
+      const spawnZ = Number(lastGroundProbe.groundZ) + 2.0;
       setBusy(true, 'Spawning drone…');
-      setText(spawnMessage, `Spawning ${model} at ${selectedSpotId}…`);
+      setText(spawnMessage, `Spawning ${model} at probed point (${lastGroundProbe.x.toFixed(2)}, ${lastGroundProbe.y.toFixed(2)}, ${spawnZ.toFixed(2)})…`);
       try {
-        const res = await fetch('/api/drones/spawn', { method: 'POST', body: JSON.stringify({ spotId: selectedSpotId, model }) });
+        const res = await fetch('/api/drones/spawn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ x: lastGroundProbe.x, y: lastGroundProbe.y, z: spawnZ, model }),
+        });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
         const droneId = result.droneId || (result.model && Number.isFinite(result.instance) ? `${result.model}_${result.instance}` : null);
@@ -1056,37 +1088,51 @@
       }
     }
 
-    async function deleteDrone() {
-      const droneId = selectedDroneId;
-      if (!droneId) return;
-      const [model, instance] = droneId.split('_');
-      if (!window.confirm(`Delete ${model} (${instance}) and stop its PX4 SITL container?`)) return;
-      setBusy(true, `Deleting ${model}…`);
-      try {
-        const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}`, { method: 'DELETE' });
-        const result = await res.json();
-        if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
-        setText(droneControlMessage, result.message || `${model} deleted.`);
-        setSelectedDrone(state.drones.find(d => d.droneId !== droneId)?.droneId || null);
-      } catch (error) {
-        setText(droneControlMessage, error.message || 'Could not delete drone.');
-      } finally {
-        setBusy(false);
+    function parseDroneId(droneId) {
+      const i = droneId.lastIndexOf('_');
+      return { model: droneId.slice(0, i), instance: droneId.slice(i + 1) };
+    }
+
+    async function deleteSelectedDrones() {
+      const droneIds = [...selectedDroneIds];
+      if (droneIds.length === 0) return;
+      const label = droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`;
+      if (!window.confirm(`Delete ${label}? This will stop PX4 SITL container(s) and remove the drone(s) from Gazebo.`)) return;
+      setBusy(true, `Deleting ${label}…`);
+      const errors = [];
+      for (const droneId of droneIds) {
+        const { model, instance } = parseDroneId(droneId);
+        try {
+          const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}`, { method: 'DELETE' });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        } catch (error) {
+          errors.push(`${droneId}: ${error.message}`);
+        }
       }
+      if (errors.length) {
+        setText(droneControlMessage, `Some deletions failed: ${errors.join('; ')}`);
+      } else {
+        setText(droneControlMessage, `${label} deleted.`);
+      }
+      selectedDroneIds.clear();
+      selectedDroneId = state.drones.find(d => !droneIds.includes(d.droneId))?.droneId || null;
+      render();
+      setBusy(false);
     }
 
     async function rebootDrone() {
       const droneId = selectedDroneId;
       if (!droneId) return;
-      const [model, instance] = droneId.split('_');
-      if (!window.confirm(`Reboot ${model} (${instance})? This runs param save, kills the PX4 container, and starts a new one with saved parameters.`)) return;
-      setBusy(true, `Rebooting ${model}…`);
-      setText(droneControlMessage, `Rebooting ${model} (param save + container restart)…`);
+      const { model, instance } = parseDroneId(droneId);
+      if (!window.confirm(`Reboot ${droneId}? This runs param save, kills the PX4 container, and starts a new one with saved parameters.`)) return;
+      setBusy(true, `Rebooting ${droneId}…`);
+      setText(droneControlMessage, `Rebooting ${droneId} (param save + container restart)…`);
       try {
         const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/reboot`, { method: 'POST' });
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
-        setText(droneControlMessage, result.message || `${model} rebooted.`);
+        setText(droneControlMessage, result.message || `${droneId} rebooted.`);
       } catch (error) {
         setText(droneControlMessage, error.message || 'Could not reboot drone.');
       } finally {
@@ -1097,9 +1143,9 @@
     async function controlFailure(sensor, value) {
       const droneId = selectedDroneId;
       if (!droneId) return;
-      const [model, instance] = droneId.split('_');
+      const { model, instance } = parseDroneId(droneId);
       const action = value === 'off' ? 'Disable' : 'Enable';
-      if (!window.confirm(`${action} the ${sensor === 'gyro' ? 'gyroscope' : 'GPS'} on ${model} (${instance})?`)) return;
+      if (!window.confirm(`${action} the ${sensor === 'gyro' ? 'gyroscope' : 'GPS'} on ${droneId}?`)) return;
       setBusy(true, `Sending failure ${sensor} ${value}…`);
       setText(failureControlMessage, `Sending "failure ${sensor} ${value}" to PX4 shell…`);
       try {
@@ -1142,7 +1188,7 @@
     worldSelect.addEventListener('change', async () => {
       if (!worldSelect.value) return;
       worldSelect.disabled = true;
-      setText(worldSelectStatus, 'Loading selected map…');
+      setText(worldSelectStatus, 'Starting Gazebo world…');
       try {
         const response = await fetch('/api/maps/select', {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1150,7 +1196,7 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Could not select map.');
-        setText(worldSelectStatus, `Map: ${result.selectedWorldName}. Make sure Gazebo is running this world.`);
+        setText(worldSelectStatus, result.message || `Gazebo started: ${result.selectedWorldName}`);
       } catch (error) {
         setText(worldSelectStatus, error.message);
         worldSelect.value = state.selectedWorldPath || '';
@@ -1167,10 +1213,11 @@
       render();
     });
     actorDeleteBtn.addEventListener('click', deleteActor);
-    deleteBtn.addEventListener('click', deleteDrone);
+    mapDeleteDroneBtn.addEventListener('click', deleteSelectedDrones);
     rebootDroneBtn.addEventListener('click', rebootDrone);
     mapApplyBtn.addEventListener('click', applyMapView);
     boxSelectButton.addEventListener('click', () => setBoxSelectionMode(!boxSelectionMode));
+    spawnAtProbeBtn.addEventListener('click', () => void spawnDroneAtProbe());
     [mapLatInput, mapLonInput, mapZoomInput].forEach(el => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyMapView(); }));
     failureButtons.forEach(b => b.addEventListener('click', () => controlFailure(b.dataset.sensor, b.dataset.state)));
 

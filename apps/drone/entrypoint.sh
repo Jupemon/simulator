@@ -88,6 +88,13 @@ MAVLINK_LOCAL_PORT="${MAVLINK_LOCAL_PORT:-18571}"
 MAVLINK_REMOTE_PORT="${MAVLINK_REMOTE_PORT:-14550}"
 MAVLINK_CMD="mavlink start -u ${MAVLINK_LOCAL_PORT} -o ${MAVLINK_REMOTE_PORT} -t ${QGC_HOST}"
 
+# Second MAVLink stream for drone-master (co-located on same host).
+# Drone-master binds its receive port and also sends heartbeats to the
+# command port so PX4 streams telemetry back alongside QGC.
+DM_MAVLINK_LOCAL_PORT="${DM_MAVLINK_LOCAL_PORT:-$((18600 + DRONE_INSTANCE * 10))}"
+DM_MAVLINK_REMOTE_PORT="${DM_MAVLINK_REMOTE_PORT:-$((14600 + DRONE_INSTANCE * 10))}"
+DM_MAVLINK_CMD="mavlink start -u ${DM_MAVLINK_LOCAL_PORT} -o ${DM_MAVLINK_REMOTE_PORT} -t 127.0.0.1"
+
 if [ -f "$RCS_FILE" ]; then
     if grep -qF "$MAVLINK_CMD" "$RCS_FILE"; then
         echo "MAVLink command already in rcS, skipping."
@@ -97,6 +104,16 @@ if [ -f "$RCS_FILE" ]; then
     else
         echo "${MAVLINK_CMD}" >> "$RCS_FILE"
         echo "Appended MAVLink command to rcS."
+    fi
+
+    if grep -qF "$DM_MAVLINK_CMD" "$RCS_FILE"; then
+        echo "Drone-master MAVLink command already in rcS, skipping."
+    elif grep -q "^boot_complete" "$RCS_FILE"; then
+        sed -i "/^boot_complete/i\\${DM_MAVLINK_CMD}" "$RCS_FILE"
+        echo "Inserted drone-master MAVLink command into rcS."
+    else
+        echo "${DM_MAVLINK_CMD}" >> "$RCS_FILE"
+        echo "Appended drone-master MAVLink command to rcS."
     fi
 
     # Patch rcS so MAV_SYS_ID honours the environment variable instead of
@@ -250,6 +267,13 @@ else
   echo "[$DRONE_NAME] Applying PX4 params: NAV_RCL_ACT=7"
   printf 'param set NAV_RCL_ACT 7\n' > "$PTY_INPUT_FIFO" || true
   sleep 1
+
+  # ---------------------------------------------------------------------------
+  # Geofence is now uploaded over the MAVLink mission protocol by drone-master
+  # via the per-drone telemetry client (MAV_MISSION_TYPE_FENCE), not through
+  # obsolete GFENCE_* PX4 parameters (which no longer exist in PX4).
+  # ---------------------------------------------------------------------------
+
   printf 'param save\n' > "$PTY_INPUT_FIFO" || true
 fi
 
