@@ -146,8 +146,6 @@
       </div>
       <div class="drone-controls">
         <div class="drone-controls-head"><div><div class="kicker">Simulation</div><div class="drone-controls-title">PX4 drones</div></div><div id="droneControlState" class="feed-status">Checking status</div></div>
-        <label class="kicker" for="droneSelect" style="display:block;margin-top:14px">Selected drone</label>
-        <select id="droneSelect" class="drone-select" aria-label="Select drone"></select>
         <div class="drone-control-buttons">
           <button id="rebootDroneBtn" class="drone-action reboot-drone">Reboot (param save)</button>
         </div>
@@ -200,7 +198,6 @@
     const actorMessage = document.querySelector('#actorMessage');
     const busyOverlay = document.querySelector('#busyOverlay');
     const busyText = document.querySelector('#busyText');
-    const droneSelect = document.querySelector('#droneSelect');
     const rebootDroneBtn = document.querySelector('#rebootDroneBtn');
     const mapDeleteDroneBtn = document.querySelector('#mapDeleteDroneBtn');
     const droneControlState = document.querySelector('#droneControlState');
@@ -218,24 +215,28 @@
     let state = { drones: [], actors: [], mapSpots: [], mapBounds: null, mapFootprint: null, spawnableModels: [], activeOperations: false, mapView: null };
     let selectedDroneId = null;
     let selectedActorId = null;
+    let selectedActorIds = new Set();
     let actorSpawnMode = false;
     let lastGroundProbe = null;
     let selectedDroneIds = new Set();
     let droneMarkers = new Map();
     let actorMarkers = new Map();
-    let renderedDroneModels = [];
     let renderedSpawnableModels = [];
     let busy = false;
     let socket;
     let map;
     let mapInitialized = false;
     let outsideMask;
+    let worldLoading = false;
+    let worldLoadingMarker = null;
     let boxSelectionMode = false;
     let activeSelectionPointer = null;
     let selectionStart = null;
     let selectionEnd = null;
     let waypointLngLat = null;
     let waypointDroneIds = [];
+    let waypointActorIds = [];
+    let actorPaths = new Map(); // actorId -> [{x,y}]
     let suppressNextMapClick = false;
     const activeTouchPointers = new Map();
     let touchGestureMoved = false;
@@ -249,7 +250,6 @@
       mapDeleteDroneBtn.disabled = disabled || selectedDroneIds.size === 0;
       rebootDroneBtn.disabled = disabled || !selectedDroneId;
       failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId);
-      droneSelect.disabled = disabled;
       spawnModel.disabled = disabled;
       actorSelect.disabled = disabled;
       actorPlaceBtn.disabled = disabled;
@@ -269,6 +269,7 @@
 
     function setSelectedActor(actorId) {
       selectedActorId = actorId || null;
+      selectedActorIds = new Set(selectedActorId ? [selectedActorId] : []);
       render();
     }
 
@@ -345,23 +346,33 @@
     }
 
     function indicatorCenterInside(marker, bounds) {
-      const point = map.project(marker.getLngLat());
+      const el = marker.getElement();
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      const stageRect = mapStage.getBoundingClientRect();
+      const point = {
+        x: rect.left - stageRect.left + rect.width / 2,
+        y: rect.top - stageRect.top + rect.height / 2,
+      };
       return point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom;
     }
 
     function selectIndicatorsInBox() {
       const bounds = {
-        left: Math.min(selectionStart.x, selectionEnd.x),
-        top: Math.min(selectionStart.y, selectionEnd.y),
-        right: Math.max(selectionStart.x, selectionEnd.x),
-        bottom: Math.max(selectionStart.y, selectionEnd.y),
+        left: Math.min(selectionStart.x, selectionStart.x, selectionEnd.x),
+        top: Math.min(selectionStart.y, selectionStart.y, selectionEnd.y),
+        right: Math.max(selectionStart.x, selectionStart.x, selectionEnd.x),
+        bottom: Math.max(selectionStart.y, selectionStart.y, selectionEnd.y),
       };
-      // targets live drone markers.
       selectedDroneIds = new Set([...droneMarkers]
         .filter(([, marker]) => indicatorCenterInside(marker, bounds))
         .map(([id]) => id));
       selectedDroneId = selectedDroneIds.values().next().value || null;
-      const count = selectedDroneIds.size;
+      selectedActorIds = new Set([...actorMarkers]
+        .filter(([, marker]) => indicatorCenterInside(marker, bounds))
+        .map(([id]) => id));
+      selectedActorId = selectedActorIds.values().next().value || null;
+      const count = selectedDroneIds.size + selectedActorIds.size;
       boxSelectCount.textContent = count ? String(count) : '';
       boxSelectCount.style.display = count ? 'inline-block' : 'none';
       render();
@@ -399,6 +410,8 @@
       } else {
         selectedDroneIds.clear();
         selectedDroneId = null;
+        selectedActorIds.clear();
+        selectedActorId = null;
         render();
         updateWaypointLayers();
       }
@@ -531,6 +544,39 @@
 
     let mapBoundsApplied = false;
 
+    function updateWorldLoadingLabel() {
+      if (!map) return;
+      const shouldShow = worldLoading;
+      const ring = state.mapFootprint?.type === 'Polygon' ? state.mapFootprint.coordinates?.[0] : null;
+      if (!shouldShow || !Array.isArray(ring) || ring.length < 3) {
+        if (worldLoadingMarker) { worldLoadingMarker.remove(); worldLoadingMarker = null; }
+        return;
+      }
+      let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity;
+      for (const point of ring) {
+        const lon = Number(point?.[0]);
+        const lat = Number(point?.[1]);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        if (lon < minLon) minLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lon > maxLon) maxLon = lon;
+        if (lat > maxLat) maxLat = lat;
+      }
+      if (!Number.isFinite(minLon)) {
+        if (worldLoadingMarker) { worldLoadingMarker.remove(); worldLoadingMarker = null; }
+        return;
+      }
+      const center = [(minLon + maxLon) / 2, (minLat + maxLat) / 2];
+      if (!worldLoadingMarker) {
+        const el = document.createElement('div');
+        el.textContent = 'loading area...';
+        el.style.cssText = 'padding:8px 14px;border-radius:999px;background:rgba(18,32,34,.82);border:1px solid rgba(255,227,107,.65);color:#ffe36b;font:700 13px/1.2 system-ui,sans-serif;letter-spacing:.03em;text-transform:lowercase;pointer-events:none;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.28);';
+        worldLoadingMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(center).addTo(map);
+      } else {
+        worldLoadingMarker.setLngLat(center);
+      }
+    }
+
     function updateOutsideMask() {
       if (!map || !map.isStyleLoaded()) return;
       const bounds = getMapBoundsLatLng();
@@ -565,6 +611,7 @@
       } else {
         map.getSource('world-footprint').setData(footprintData);
       }
+      updateWorldLoadingLabel();
     }
 
     function applyConfiguredBounds() {
@@ -592,26 +639,115 @@
     function setWaypoint(lngLat) {
       waypointLngLat = lngLat;
       waypointDroneIds = [...selectedDroneIds];
+      waypointActorIds = [...selectedActorIds];
       selectedDroneIds.clear();
       selectedDroneId = null;
+      selectedActorIds.clear();
+      selectedActorId = null;
+      actorPaths.clear();
       render();
       updateWaypointLayers();
+      try {
+        const gz = latLonToGazebo([lngLat[0], lngLat[1]]);
+        console.log('[waypoint] green dot created', { lng: lngLat[0], lat: lngLat[1], gazebo: { x: gz.x, y: gz.y } });
+      } catch (error) {
+        console.log('[waypoint] green dot created', { lng: lngLat[0], lat: lngLat[1], error: error.message });
+      }
+      for (const actorId of waypointActorIds) {
+        void planAndMoveActor(actorId, lngLat);
+      }
+    }
+
+    function ensureWaypointLayers() {
+      if (!map || !map.isStyleLoaded()) return false;
+      if (!map.getSource('waypoint-point')) {
+        map.addSource('waypoint-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      }
+      if (!map.getSource('waypoint-routes')) {
+        map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      }
+      if (!map.getLayer('waypoint-route-lines')) {
+        map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
+      }
+      if (!map.getLayer('waypoint-point-circle')) {
+        map.addLayer({ id: 'waypoint-point-circle', type: 'circle', source: 'waypoint-point', paint: { 'circle-radius': 6, 'circle-color': '#43ed86', 'circle-stroke-color': '#092318', 'circle-stroke-width': 2, 'circle-opacity': 1 } });
+      }
+      try { map.moveLayer('waypoint-route-lines'); } catch {}
+      try { map.moveLayer('waypoint-point-circle'); } catch {}
+      return true;
     }
 
     function updateWaypointLayers() {
-      if (!map || !map.isStyleLoaded() || !map.getSource('waypoint-point')) return;
+      if (!map) return;
+      if (!map.isStyleLoaded()) {
+        map.once('load', () => updateWaypointLayers());
+        return;
+      }
+      if (!ensureWaypointLayers()) return;
       const waypoint = waypointLngLat;
       map.getSource('waypoint-point').setData({
         type: 'FeatureCollection',
         features: waypoint ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: waypoint }, properties: {} }] : [],
       });
       const drones = state.drones || [];
-      const routes = waypoint ? waypointDroneIds.flatMap((droneId) => {
-        const drone = drones.find((candidate) => candidate.droneId === droneId);
-        if (!drone?.pose) return [];
-        return [{ type: 'Feature', geometry: { type: 'LineString', coordinates: [gazeboToLatLon(drone.pose.x, drone.pose.y), waypoint] }, properties: { droneId } }];
-      }) : [];
+      const actors = state.actors || [];
+      const routes = [];
+      if (waypoint) {
+        for (const droneId of waypointDroneIds) {
+          const drone = drones.find((candidate) => candidate.droneId === droneId);
+          if (!drone?.pose) continue;
+          routes.push({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: [gazeboToLatLon(drone.pose.x, drone.pose.y), waypoint] },
+            properties: { kind: 'drone', id: droneId },
+          });
+        }
+        for (const actorId of waypointActorIds) {
+          const actor = actors.find((candidate) => candidate.actorId === actorId);
+          if (!actor?.pose) continue;
+          const path = actorPaths.get(actorId);
+          const coordinates = Array.isArray(path) && path.length >= 2
+            ? path.map((p) => gazeboToLatLon(p.x, p.y))
+            : [gazeboToLatLon(actor.pose.x, actor.pose.y), waypoint];
+          routes.push({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates },
+            properties: { kind: 'actor', id: actorId },
+          });
+        }
+      }
       map.getSource('waypoint-routes').setData({ type: 'FeatureCollection', features: routes });
+      const repaint = () => { try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {} };
+      repaint();
+      requestAnimationFrame(repaint);
+      setTimeout(repaint, 60);
+      setTimeout(repaint, 250);
+      // Force a render in case MapLibre has paused its render loop.
+      requestAnimationFrame(() => { try { map.resize(); repaint(); } catch {} });
+    }
+
+    async function planAndMoveActor(actorId, lngLat) {
+      try {
+        const target = latLonToGazebo([lngLat[0], lngLat[1]]);
+        console.log('[actorMove] planning', { actorId, lng: lngLat[0], lat: lngLat[1], target });
+        setText(actorMessage, `Planning path for ${actorId}…`);
+        const res = await fetch(`/api/actors/${encodeURIComponent(actorId)}/move`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ x: target.x, y: target.y }),
+        });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || `Move failed (${res.status})`);
+        console.log('[actorMove] response', result);
+        if (Array.isArray(result.path) && result.path.length >= 2) {
+          actorPaths.set(actorId, result.path);
+          updateWaypointLayers();
+        }
+        setText(actorMessage, `${actorId} moving to (${target.x.toFixed(1)}, ${target.y.toFixed(1)})`);
+      } catch (error) {
+        console.error('[actorMove] failed', error);
+        setText(actorMessage, error.message || `Could not move ${actorId}.`);
+      }
     }
 
     function makeDroneElement(drone, selected) {
@@ -674,7 +810,6 @@
         attributionControl: false
       });
       map.addControl(new maplibregl.NavigationControl(), 'top-right');
-      map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
       map.on('load', () => {
         applyConfiguredBounds();
         updateOutsideMask();
@@ -698,7 +833,7 @@
           }
           return;
         }
-        if (!selectedDroneIds.size) {
+        if (!selectedDroneIds.size && !selectedActorIds.size) {
           void probeGroundZ([event.lngLat.lng, event.lngLat.lat]);
           return;
         }
@@ -792,7 +927,7 @@
         const latlng = gazeboToLatLon(actor.pose.x, actor.pose.y);
         let marker = actorMarkers.get(actor.actorId);
         if (!marker) {
-          const element = makeActorElement(actor, actor.actorId === selectedActorId);
+          const element = makeActorElement(actor, selectedActorIds.has(actor.actorId));
           marker = new maplibregl.Marker({ element, anchor: 'bottom' }).setLngLat(latlng).addTo(map);
           element.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -802,7 +937,7 @@
           actorMarkers.set(actor.actorId, marker);
         } else {
           marker.setLngLat(latlng);
-          const element = makeActorElement(actor, actor.actorId === selectedActorId);
+          const element = makeActorElement(actor, selectedActorIds.has(actor.actorId));
           marker.getElement().innerHTML = element.innerHTML;
           marker.getElement().title = element.title;
         }
@@ -812,10 +947,28 @@
           marker.remove();
           actorMarkers.delete(id);
           if (selectedActorId === id) selectedActorId = null;
+          selectedActorIds.delete(id);
         }
       }
-      if (selectedActorId && !actors.some(actor => actor.actorId === selectedActorId)) selectedActorId = null;
-      if (actorSelect.options.length !== actors.length || actors.some((actor, i) => actorSelect.options[i]?.value !== actor.actorId || actorSelect.options[i]?.textContent !== `${actor.actorId} · ${actor.status}`)) {
+      for (const id of [...selectedActorIds]) {
+        if (!actors.some(actor => actor.actorId === id)) selectedActorIds.delete(id);
+      }
+      if (selectedActorId && !selectedActorIds.has(selectedActorId)) {
+        selectedActorIds.add(selectedActorId);
+      }
+      if (!selectedActorId && selectedActorIds.size) selectedActorId = selectedActorIds.values().next().value;
+      if (!selectedActorId && actors.length) {
+        selectedActorId = actors[0].actorId;
+        selectedActorIds = new Set([selectedActorId]);
+      }
+      if (actors.length === 0) {
+        if (actorSelect.options.length !== 1 || actorSelect.options[0]?.value !== '') {
+          const option = document.createElement('option');
+          option.value = '';
+          option.textContent = 'No actors';
+          actorSelect.replaceChildren(option);
+        }
+      } else if (actorSelect.options.length !== actors.length || actors.some((actor, i) => actorSelect.options[i]?.value !== actor.actorId || actorSelect.options[i]?.textContent !== `${actor.actorId} · ${actor.status}`)) {
         actorSelect.replaceChildren(...actors.map(actor => {
           const option = document.createElement('option');
           option.value = actor.actorId;
@@ -835,26 +988,11 @@
       else if (selectedActor?.status === 'ready' && actorMessage.textContent.includes('being added')) setText(actorMessage, `${selectedActor.actorId} is ready in Gazebo.`);
       if (selectedDroneId && !selectedDroneIds.has(selectedDroneId)) selectedDroneId = null;
       updateWaypointLayers();
-      const selectedIndicatorCount = selectedDroneIds.size;
+      const selectedIndicatorCount = selectedDroneIds.size + selectedActorIds.size;
       boxSelectCount.textContent = selectedIndicatorCount ? String(selectedIndicatorCount) : '';
       boxSelectCount.style.display = selectedIndicatorCount ? 'inline-block' : 'none';
       mapDeleteDroneBtn.style.display = selectedIndicatorCount ? 'inline-flex' : 'none';
       mapDeleteDroneBtn.textContent = selectedIndicatorCount > 1 ? `Delete selected (${selectedIndicatorCount})` : 'Delete selected';
-
-      const droneIds = drones.map(d => d.droneId);
-      if (droneIds.length !== renderedDroneModels.length || droneIds.some((id, i) => id !== renderedDroneModels[i])) {
-        renderedDroneModels = droneIds;
-        droneSelect.replaceChildren(...droneIds.map(droneId => {
-          const drone = drones.find(d => d.droneId === droneId);
-          const o = document.createElement('option');
-          o.value = droneId;
-          o.textContent = `${drone.model} (${drone.instance})`;
-          o.selected = droneId === selectedDroneId;
-          return o;
-        }));
-      } else if (droneSelect.value !== (selectedDroneId || '')) {
-        droneSelect.value = selectedDroneId || '';
-      }
 
       const selected = drones.find(d => d.droneId === selectedDroneId);
       setText(droneControlState, !selected ? 'No drones'
@@ -1095,9 +1233,14 @@
 
     async function deleteSelectedDrones() {
       const droneIds = [...selectedDroneIds];
-      if (droneIds.length === 0) return;
-      const label = droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`;
-      if (!window.confirm(`Delete ${label}? This will stop PX4 SITL container(s) and remove the drone(s) from Gazebo.`)) return;
+      const actorIds = [...selectedActorIds];
+      if (droneIds.length === 0 && actorIds.length === 0) return;
+      const parts = [];
+      if (droneIds.length) parts.push(droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`);
+      if (actorIds.length) parts.push(actorIds.length === 1 ? actorIds[0] : `${actorIds.length} actors`);
+      const label = parts.join(' and ');
+      const detail = droneIds.length ? ' This will stop PX4 SITL container(s) and remove selected drone(s) from Gazebo.' : '';
+      if (!window.confirm(`Delete ${label}?${detail}`)) return;
       setBusy(true, `Deleting ${label}…`);
       const errors = [];
       for (const droneId of droneIds) {
@@ -1110,13 +1253,22 @@
           errors.push(`${droneId}: ${error.message}`);
         }
       }
-      if (errors.length) {
-        setText(droneControlMessage, `Some deletions failed: ${errors.join('; ')}`);
-      } else {
-        setText(droneControlMessage, `${label} deleted.`);
+      for (const actorId of actorIds) {
+        try {
+          const res = await fetch(`/api/actors/${encodeURIComponent(actorId)}`, { method: 'DELETE' });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        } catch (error) {
+          errors.push(`${actorId}: ${error.message}`);
+        }
       }
+      const msg = errors.length ? `Some deletions failed: ${errors.join('; ')}` : `${label} deleted.`;
+      setText(droneControlMessage, msg);
+      setText(actorMessage, msg);
       selectedDroneIds.clear();
       selectedDroneId = state.drones.find(d => !droneIds.includes(d.droneId))?.droneId || null;
+      selectedActorIds.clear();
+      selectedActorId = state.actors.find(a => !actorIds.includes(a.actorId))?.actorId || null;
       render();
       setBusy(false);
     }
@@ -1188,6 +1340,8 @@
     worldSelect.addEventListener('change', async () => {
       if (!worldSelect.value) return;
       worldSelect.disabled = true;
+      worldLoading = true;
+      updateWorldLoadingLabel();
       setText(worldSelectStatus, 'Starting Gazebo world…');
       try {
         const response = await fetch('/api/maps/select', {
@@ -1201,11 +1355,12 @@
         setText(worldSelectStatus, error.message);
         worldSelect.value = state.selectedWorldPath || '';
       } finally {
+        worldLoading = false;
+        updateWorldLoadingLabel();
         worldSelect.disabled = !(state.availableWorlds || []).length;
       }
     });
 
-    droneSelect.addEventListener('change', () => setSelectedDrone(droneSelect.value || null));
     actorSelect.addEventListener('change', () => setSelectedActor(actorSelect.value || null));
     actorPlaceBtn.addEventListener('click', () => {
       actorSpawnMode = !actorSpawnMode;

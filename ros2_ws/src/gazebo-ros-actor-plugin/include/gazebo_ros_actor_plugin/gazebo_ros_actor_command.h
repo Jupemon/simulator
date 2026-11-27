@@ -25,6 +25,8 @@
 #include <gz/sim/components/Actor.hh>
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/Pose.hh>
+#include <gz/sim/components/RaycastData.hh>
+#include <gz/sim/components/World.hh>
 #include <gz/msgs/pose.pb.h>
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/msgs/twist.pb.h>
@@ -54,6 +56,8 @@ class GazeboRosActorCommand :
    void PublishPose(const gz::sim::UpdateInfo &_info,
                     gz::sim::EntityComponentManager &_ecm);
    void ChooseNewTarget();
+   void UpdateGroundFollowing(gz::sim::EntityComponentManager &_ecm,
+                              gz::math::Pose3d &_newPose);
 
    gz::transport::Node node_;
    gz::transport::Node::Publisher posePublisher_;
@@ -79,6 +83,14 @@ class GazeboRosActorCommand :
    std::mutex mutex_;
    bool pathCompletedLogged_;
    bool hasReceivedInitialPath_;
+
+   bool groundFollow_;
+   double groundRayHeight_;
+   double groundRayDepth_;
+   double groundOffset_;
+   double maxGroundStep_;
+   gz::sim::Entity worldEntity_;
+   bool raycastReady_;
 };
 
 } // namespace gazebo_ros_actor_plugin

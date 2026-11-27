@@ -203,6 +203,7 @@ KEEPALIVE_PID=$!
 # 5. Start video_text_overlay app (only if the drone model has a camera)
 # ---------------------------------------------------------------------------
 VIDEO_PID=""
+VIDEO_CONTROLS_PID=""
 if [ "$has_camera" = true ]; then
   echo "[$DRONE_NAME] Model $DRONE_MODEL has camera; starting video_text_overlay (in=$VIDEO_INPUT_PORT -> ${QGC_HOST}:${VIDEO_OUTPUT_PORT})"
   python3 /opt/simulator/apps/drone/video_text_overlay.py \
@@ -213,8 +214,24 @@ if [ "$has_camera" = true ]; then
     --status-port $((VIDEO_INPUT_PORT + 1000)) \
     &
   VIDEO_PID=$!
+
+  # Advertise the camera/video stream to QGC via MAVLink camera component.
+  # Same MAV_SYS_ID as PX4, different component ID, so QGC associates the
+  # stream with this drone.
+  STREAM_NAME="${DRONE_GAZEBO_MODEL_NAME:-${DRONE_NAME}}"
+  STREAM_URI="udp://0.0.0.0:${VIDEO_OUTPUT_PORT}"
+  echo "[$DRONE_NAME] Starting video_controls (sysid=${MAV_SYS_ID}, stream=${STREAM_NAME}, uri=${STREAM_URI})"
+  python3 /opt/simulator/apps/drone/video_controls.py \
+    --sys-id "$MAV_SYS_ID" \
+    --qgc-host "$QGC_HOST" \
+    --qgc-port "${MAVLINK_REMOTE_PORT}" \
+    --stream-name "$STREAM_NAME" \
+    --stream-uri "$STREAM_URI" \
+    --drone-id "$DRONE_NAME" \
+    &
+  VIDEO_CONTROLS_PID=$!
 else
-  echo "[$DRONE_NAME] Model $DRONE_MODEL has no camera; skipping video_text_overlay"
+  echo "[$DRONE_NAME] Model $DRONE_MODEL has no camera; skipping video_text_overlay and video_controls"
 fi
 
 # ---------------------------------------------------------------------------
@@ -309,6 +326,9 @@ cleanup() {
     kill ${RELAY_PID:-} ${KEEPALIVE_PID:-} ${PX4_PID:-} 2>/dev/null || true
     if [ -n "$VIDEO_PID" ]; then
       kill "$VIDEO_PID" 2>/dev/null || true
+    fi
+    if [ -n "$VIDEO_CONTROLS_PID" ]; then
+      kill "$VIDEO_CONTROLS_PID" 2>/dev/null || true
     fi
 
     rm -f "$PTY_INPUT_FIFO" 2>/dev/null || true

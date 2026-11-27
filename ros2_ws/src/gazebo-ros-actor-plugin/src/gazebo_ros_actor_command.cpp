@@ -16,7 +16,14 @@ GazeboRosActorCommand::GazeboRosActorCommand()
     angTolerance_(GZ_DTOR(5)),
     defaultRotation_(M_PI/2),
     pathCompletedLogged_(false),
-    hasReceivedInitialPath_(false) {
+    hasReceivedInitialPath_(false),
+    groundFollow_(true),
+    groundRayHeight_(50.0),
+    groundRayDepth_(100.0),
+    groundOffset_(0.0),
+    maxGroundStep_(0.0),
+    worldEntity_(gz::sim::kNullEntity),
+    raycastReady_(false) {
 }
 
 void GazeboRosActorCommand::Configure(
@@ -64,6 +71,40 @@ void GazeboRosActorCommand::Configure(
   }
   if (_sdf->HasElement("default_rotation")) {
     this->defaultRotation_ = _sdf->Get<double>("default_rotation");
+  }
+  if (_sdf->HasElement("ground_follow")) {
+    this->groundFollow_ = _sdf->Get<bool>("ground_follow");
+  }
+  if (_sdf->HasElement("ground_ray_height")) {
+    this->groundRayHeight_ = _sdf->Get<double>("ground_ray_height");
+  }
+  if (_sdf->HasElement("ground_ray_depth")) {
+    this->groundRayDepth_ = _sdf->Get<double>("ground_ray_depth");
+  }
+  if (_sdf->HasElement("ground_offset")) {
+    this->groundOffset_ = _sdf->Get<double>("ground_offset");
+  }
+  if (_sdf->HasElement("max_ground_step")) {
+    this->maxGroundStep_ = _sdf->Get<double>("max_ground_step");
+  }
+
+  this->worldEntity_ = gz::sim::worldEntity(_ecm);
+  if (this->groundFollow_) {
+    auto raycastComp = _ecm.Component<gz::sim::components::RaycastData>(this->actorEntity_);
+    if (nullptr == raycastComp) {
+      gz::sim::components::RaycastDataInfo raycastInfo;
+      raycastInfo.rays.push_back({gz::math::Vector3d(0, 0, this->groundRayHeight_),
+                                  gz::math::Vector3d(0, 0, -this->groundRayDepth_)});
+      gz::sim::components::RaycastResultInfo emptyResult;
+      emptyResult.fraction = -1.0;
+      raycastInfo.results.push_back(emptyResult);
+      _ecm.CreateComponent(this->actorEntity_,
+                           gz::sim::components::RaycastData(raycastInfo));
+    }
+    this->raycastReady_ = true;
+    gzmsg << "Ground following enabled for actor, ray height="
+          << this->groundRayHeight_ << " depth=" << this->groundRayDepth_
+          << " offset=" << this->groundOffset_ << std::endl;
   }
 
   std::string animationName;
@@ -193,6 +234,68 @@ void GazeboRosActorCommand::PathCallback(const gz::msgs::Pose_V &msg) {
   }
 }
 
+void GazeboRosActorCommand::UpdateGroundFollowing(
+    gz::sim::EntityComponentManager &_ecm,
+    gz::math::Pose3d &_newPose) {
+  if (!this->groundFollow_ || !this->raycastReady_) return;
+
+  auto raycastComp = _ecm.Component<gz::sim::components::RaycastData>(this->actorEntity_);
+  if (!raycastComp) return;
+
+  auto &raycastData = raycastComp->Data();
+
+  // Read previous raycast result (physics fills it after PreUpdate).
+  if (raycastData.results.size() == raycastData.rays.size() && !raycastData.results.empty()) {
+    const auto &result = raycastData.results[0];
+    if (result.fraction >= 0.0 && result.fraction <= 1.0) {
+      const gz::sim::Actor actor(this->actorEntity_);
+      const auto actorOrigin = actor.Pose(_ecm);
+      if (actorOrigin) {
+        // Ray and result are in entity frame.
+        const auto worldHit = actorOrigin->Rot() * result.point + actorOrigin->Pos();
+        const double targetWorldZ = worldHit.Z() + this->groundOffset_;
+
+        // world = Pose * TrajectoryPose => solve TrajectoryPose.Z for desired world Z.
+        const auto R = actorOrigin->Rot();
+        const double x = _newPose.Pos().X();
+        const double y = _newPose.Pos().Y();
+        const double rotatedXYz = (R * gz::math::Vector3d(x, y, 0)).Z();
+        const double rzz = (R * gz::math::Vector3d(0, 0, 1)).Z();
+        if (std::abs(rzz) > 1e-6) {
+          double trajZ = (targetWorldZ - actorOrigin->Pos().Z() - rotatedXYz) / rzz;
+          if (this->maxGroundStep_ > 0.0) {
+            const double currentZ = _newPose.Pos().Z();
+            const double dz = trajZ - currentZ;
+            if (dz > this->maxGroundStep_) trajZ = currentZ + this->maxGroundStep_;
+            if (dz < -this->maxGroundStep_) trajZ = currentZ - this->maxGroundStep_;
+          }
+          _newPose.Pos().Z(trajZ);
+        }
+      }
+    }
+  }
+
+  // Keep a downward ray in entity frame for the next physics update.
+  if (raycastData.rays.empty()) {
+    raycastData.rays.push_back({gz::math::Vector3d(0, 0, this->groundRayHeight_),
+                                gz::math::Vector3d(0, 0, -this->groundRayDepth_)});
+    gz::sim::components::RaycastResultInfo emptyResult;
+    emptyResult.fraction = -1.0;
+    raycastData.results.push_back(emptyResult);
+  } else {
+    raycastData.rays[0].start = gz::math::Vector3d(0, 0, this->groundRayHeight_);
+    raycastData.rays[0].end = gz::math::Vector3d(0, 0, -this->groundRayDepth_);
+    if (raycastData.results.empty()) {
+      gz::sim::components::RaycastResultInfo emptyResult;
+      emptyResult.fraction = -1.0;
+      raycastData.results.push_back(emptyResult);
+    }
+  }
+  _ecm.SetChanged(this->actorEntity_,
+                  gz::sim::components::RaycastData::typeId,
+                  gz::sim::ComponentState::OneTimeChange);
+}
+
 void GazeboRosActorCommand::PublishPose(
     const gz::sim::UpdateInfo &_info,
     gz::sim::EntityComponentManager &_ecm) {
@@ -272,6 +375,7 @@ void GazeboRosActorCommand::PreUpdate(
     if (snapToFirstWaypoint) {
       newPose.Pos().X(this->targetPose_.X());
       newPose.Pos().Y(this->targetPose_.Y());
+      this->UpdateGroundFollowing(_ecm, newPose);
       *trajPoseComp = gz::sim::components::TrajectoryPose(newPose);
       _ecm.SetChanged(
         this->actorEntity_,
@@ -344,6 +448,8 @@ void GazeboRosActorCommand::PreUpdate(
       this->targetVel_ = gz::math::Pose3d::Zero;
     }
   }
+
+  this->UpdateGroundFollowing(_ecm, newPose);
 
   *trajPoseComp = gz::sim::components::TrajectoryPose(newPose);
 

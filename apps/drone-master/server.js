@@ -1,10 +1,11 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { readFile, readdir } from 'node:fs/promises';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFileSync, readdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { startGazeboWorldContainer } from './gazebo.js';
@@ -489,12 +490,27 @@ class PtyBridge {
 }
 
 /**
- * Send a single command line into the PX4 shell via the container's command FIFO.
- * entrypoint-px4.sh creates /tmp/px4_cmd_in and PX4 reads from it.
+ * Send a single command line into the PX4 shell via the drone's TCP command relay.
+ * The relay listens on TCP_COMMAND_PORT (9999 + instance*10) inside the drone
+ * container and forwards commands to PX4's PTY FIFO.
  */
-async function sendPx4Command(containerName, command) {
-  const safe = String(command).replaceAll("'", "'\\''");
-  await runDocker(['exec', containerName, 'sh', '-c', `echo '${safe}' > /tmp/px4_cmd_in`]);
+async function sendPx4Command(containerName, command, instance) {
+  const tcpCommandPort = 9999 + Number(instance) * 10;
+  const payload = String(command).endsWith('\n') ? String(command) : `${String(command)}\n`;
+  await new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: tcpCommandPort }, () => {
+      socket.end(payload, 'utf8');
+    });
+    const timeout = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`Timed out sending PX4 command to ${containerName} on 127.0.0.1:${tcpCommandPort}`));
+    }, 3000);
+    socket.on('close', () => { clearTimeout(timeout); resolve(); });
+    socket.on('error', (error) => {
+      clearTimeout(timeout);
+      reject(new Error(`Failed to send PX4 command to ${containerName} on 127.0.0.1:${tcpCommandPort}: ${error.message}`));
+    });
+  });
 }
 
 
@@ -630,33 +646,60 @@ async function uploadGeofenceForDrone(droneId, telemetry, spawnX, spawnY, spawnZ
   }
 }
 
-function readDronePose(droneId) {
-  const cmd = `${GZ_ENV} && ${GZ_BIN} model -m ${shellQuote(droneId)} --pose`;
-  return runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd]).then((stdout) => {
+async function readDronePose(droneId) {
+  const modelCmd = `${GZ_ENV} && ${GZ_BIN} model -m ${shellQuote(droneId)} --pose`;
+  try {
+    const stdout = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', modelCmd]);
     const output = stdout.trim();
-    if (!output) throw new Error(`gz model --pose returned empty output for ${droneId}`);
-    if (/No model named/i.test(output)) {
-      throw new Error(`Gazebo has no model named ${droneId}`);
+    if (output && !/No model named/i.test(output)) {
+      const nameMatch = output.match(/-\s*Name:\s*(\S+)/i);
+      const poseMatch = output.match(/Pose\s*\[[^\]]+\]\s*\[[^\]]+\]\s*:\s*\[([^\]]+)\]\s*\[([^\]]+)\]/i);
+      if (nameMatch && nameMatch[1] === droneId && poseMatch) {
+        const xyz = poseMatch[1].trim().split(/[|\s]+/).map(Number);
+        const rpy = poseMatch[2].trim().split(/[|\s]+/).map(Number);
+        if (xyz.length === 3 && rpy.length === 3 && [...xyz, ...rpy].every(Number.isFinite)) {
+          return {
+            x: xyz[0], y: xyz[1], z: xyz[2],
+            heading: (90 - rpy[2] * 180 / Math.PI + 360) % 360,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
     }
+  } catch {
+    // Fall through to topic-based pose lookup.
+  }
 
-    const nameMatch = output.match(/-\s*Name:\s*(\S+)/i);
-    if (!nameMatch || nameMatch[1] !== droneId) {
-      throw new Error(`gz model --pose did not confirm model ${droneId}: ${output}`);
-    }
-
-    const poseMatch = output.match(/Pose\s*\[[^\]]+\]\s*\[[^\]]+\]\s*:\s*\[([^\]]+)\]\s*\[([^\]]+)\]/i);
-    if (!poseMatch) throw new Error(`Could not parse gz model --pose coordinates for ${droneId}: ${output}`);
-    const xyz = poseMatch[1].trim().split(/[|\s]+/).map(Number);
-    const rpy = poseMatch[2].trim().split(/[|\s]+/).map(Number);
-    if (xyz.length !== 3 || rpy.length !== 3 || ![...xyz, ...rpy].every(Number.isFinite)) {
-      throw new Error(`gz model --pose returned invalid coordinates for ${droneId}: ${output}`);
-    }
-    return {
-      x: xyz[0], y: xyz[1], z: xyz[2],
-      heading: (90 - rpy[2] * 180 / Math.PI + 360) % 360,
-      updatedAt: new Date().toISOString(),
-    };
-  });
+  // Fallback for actors: read pose published by GazeboRosActorCommand plugin.
+  const topic = `/actor/${droneId}/pose`;
+  const topicCmd = `${GZ_ENV} && timeout 2s ${GZ_BIN} topic -t ${shellQuote(topic)} -m gz.msgs.Pose -e -n 1 2>/dev/null`;
+  const topicOut = (await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', topicCmd])).trim();
+  const num = (label) => {
+    const m = topicOut.match(new RegExp(`${label}\\s*:\\s*([-+]?\\d*\\.?\\d+(?:[eE][-+]?\\d+)?)`));
+    return m ? Number(m[1]) : NaN;
+  };
+  const x = num('x'); const y = num('y'); const z = num('z');
+  const qx = num('x',); // orientation handled below
+  // Parse orientation block more carefully
+  const ox = (topicOut.match(/orientation[\s\S]*?x\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
+  const oy = (topicOut.match(/orientation[\s\S]*?y\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
+  const oz = (topicOut.match(/orientation[\s\S]*?z\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
+  const ow = (topicOut.match(/orientation[\s\S]*?w\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
+  if (![x, y, z].every(Number.isFinite)) {
+    throw new Error(`Could not read pose for ${droneId} via model or actor topic`);
+  }
+  let yaw = 0;
+  if ([ox, oy, oz, ow].every((v) => v !== undefined && Number.isFinite(Number(v)))) {
+    const qxx = Number(ox), qyy = Number(oy), qzz = Number(oz), qww = Number(ow);
+    const sinyCosp = 2 * (qww * qzz + qxx * qyy);
+    const cosyCosp = 1 - 2 * (qyy * qyy + qzz * qzz);
+    yaw = Math.atan2(sinyCosp, cosyCosp);
+  }
+  return {
+    x, y, z,
+    heading: (90 - yaw * 180 / Math.PI + 360) % 360,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 function applyPushedPoses() {
@@ -668,6 +711,13 @@ function applyPushedPoses() {
     const telemetry = telemetryClients.get(entry.droneId);
     if (telemetry && telemetry.connected) continue;
     const pose = latestPoses.get(entry.droneId);
+    if (!pose) continue;
+    entry.pose = { ...pose };
+    changed = true;
+  }
+  for (const entry of actors.values()) {
+    if (entry.status === 'stopping') continue;
+    const pose = latestPoses.get(entry.actorId);
     if (!pose) continue;
     entry.pose = { ...pose };
     changed = true;
@@ -707,6 +757,21 @@ function logDronePositions(now = Date.now()) {
       const longitude = config.mapSwLon + tx * (config.mapNeLon - config.mapSwLon);
       console.log(`[dronePosition] ${identity} Gazebo=(${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)}) m GPS=(${latitude.toFixed(7)}, ${longitude.toFixed(7)})`);
     }
+  }
+}
+
+function logActorPositions(now = Date.now()) {
+  for (const entry of actors.values()) {
+    const lastLoggedAt = lastDronePositionLogAt.get(entry.actorId) || 0;
+    if (now - lastLoggedAt < 2000) continue;
+    const pose = latestPoses.get(entry.actorId);
+    const updatedAt = pose?.updatedAt ? Date.parse(pose.updatedAt) : NaN;
+    const poseIsFresh = pose && Number.isFinite(updatedAt) && now - updatedAt <= 10000;
+    if (!poseIsFresh) continue;
+    lastDronePositionLogAt.set(entry.actorId, now);
+    const gps = gazeboToGps(pose.x, pose.y);
+    const gpsText = gps ? `GPS=(${gps.lat.toFixed(7)}, ${gps.lon.toFixed(7)})` : 'GPS=(unavailable)';
+    console.log(`[actorPosition] actor=${entry.actorId} model=${entry.model} Gazebo=(${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)}) m ${gpsText} hdg=${Number(pose.heading || 0).toFixed(1)}°`);
   }
 }
 
@@ -793,6 +858,103 @@ function actorControlSnapshot() {
   return [...actors.values()].map(actorSnapshot);
 }
 
+function findActorPath(start, goal) {
+  const minX = config.mapMinX, maxX = config.mapMaxX, minY = config.mapMinY, maxY = config.mapMaxY;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const s = { x: clamp(start.x, minX, maxX), y: clamp(start.y, minY, maxY) };
+  const g = { x: clamp(goal.x, minX, maxX), y: clamp(goal.y, minY, maxY) };
+  const resolution = 5;
+  const cols = Math.max(1, Math.ceil((maxX - minX) / resolution)) + 1;
+  const rows = Math.max(1, Math.ceil((maxY - minY) / resolution)) + 1;
+  const toCell = (p) => ({
+    cx: clamp(Math.round((p.x - minX) / resolution), 0, cols - 1),
+    cy: clamp(Math.round((p.y - minY) / resolution), 0, rows - 1),
+  });
+  const fromCell = (cx, cy) => ({ x: minX + cx * resolution, y: minY + cy * resolution });
+  const startCell = toCell(s);
+  const goalCell = toCell(g);
+  const key = (cx, cy) => cy * cols + cx;
+  const dirs = [
+    [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+    [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
+  ];
+  const open = [];
+  const came = new Map();
+  const gScore = new Map();
+  const fScore = new Map();
+  const h = (cx, cy) => Math.hypot(cx - goalCell.cx, cy - goalCell.cy);
+  const startK = key(startCell.cx, startCell.cy);
+  gScore.set(startK, 0);
+  fScore.set(startK, h(startCell.cx, startCell.cy));
+  open.push({ cx: startCell.cx, cy: startCell.cy, f: fScore.get(startK) });
+
+  const popBest = () => {
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) if (open[i].f < open[bestIdx].f) bestIdx = i;
+    return open.splice(bestIdx, 1)[0];
+  };
+
+  const closed = new Set();
+  let found = false;
+  let iterations = 0;
+  const maxIterations = cols * rows * 4;
+  while (open.length && iterations++ < maxIterations) {
+    const cur = popBest();
+    const ck = key(cur.cx, cur.cy);
+    if (closed.has(ck)) continue;
+    if (cur.cx === goalCell.cx && cur.cy === goalCell.cy) { found = true; break; }
+    closed.add(ck);
+    for (const [dx, dy, cost] of dirs) {
+      const nx = cur.cx + dx;
+      const ny = cur.cy + dy;
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      const nk = key(nx, ny);
+      if (closed.has(nk)) continue;
+      const tentative = (gScore.get(ck) ?? Infinity) + cost;
+      if (tentative < (gScore.get(nk) ?? Infinity)) {
+        came.set(nk, ck);
+        gScore.set(nk, tentative);
+        const nf = tentative + h(nx, ny);
+        fScore.set(nk, nf);
+        open.push({ cx: nx, cy: ny, f: nf });
+      }
+    }
+  }
+
+  const path = [];
+  if (found) {
+    let ck = key(goalCell.cx, goalCell.cy);
+    while (ck !== undefined) {
+      const cx = ck % cols;
+      const cy = Math.floor(ck / cols);
+      path.push(fromCell(cx, cy));
+      const prev = came.get(ck);
+      if (prev === undefined) break;
+      ck = prev;
+    }
+    path.reverse();
+  } else {
+    path.push(s, g);
+  }
+
+  // Ensure exact start/goal and remove redundant points
+  if (path.length === 0) path.push(s, g);
+  path[0] = { x: s.x, y: s.y };
+  path[path.length - 1] = { x: g.x, y: g.y };
+  const simplified = [path[0]];
+  for (let i = 1; i < path.length - 1; i++) {
+    const prev = simplified[simplified.length - 1];
+    const cur = path[i];
+    const next = path[i + 1];
+    const ax = cur.x - prev.x, ay = cur.y - prev.y;
+    const bx = next.x - cur.x, by = next.y - cur.y;
+    const cross = ax * by - ay * bx;
+    if (Math.abs(cross) > 1e-6) simplified.push(cur);
+  }
+  simplified.push(path[path.length - 1]);
+  return simplified.map((p) => ({ x: Number(p.x.toFixed(3)), y: Number(p.y.toFixed(3)) }));
+}
+
 function beginSpawnActor(x, y, z = 0) {
   const pose = { x: Number(x), y: Number(y), z: Number(z) };
   if (!Object.values(pose).every(Number.isFinite)) {
@@ -806,7 +968,8 @@ function beginSpawnActor(x, y, z = 0) {
   const entry = {
     actorId,
     model: 'DoctorFemaleWalk',
-    pose: { ...pose, heading: 0 },
+    pose: null,
+    spawnPose: { ...pose },
     status: 'spawning',
     statusError: null,
   };
@@ -816,6 +979,13 @@ function beginSpawnActor(x, y, z = 0) {
   const operation = (async () => {
     try {
       await runGazeboActorSpawn(actorId, pose.x, pose.y, pose.z);
+      try {
+        entry.pose = await readDronePose(actorId);
+      } catch {
+        // Fallback to spawn pose so the actor is selectable on the map while
+        // polling waits for the first Gazebo pose update.
+        entry.pose = { ...entry.spawnPose, heading: 0, updatedAt: new Date().toISOString() };
+      }
       entry.status = 'ready';
       broadcastDashboard();
       console.log(`[spawnActor] Created ${actorId} at (${pose.x}, ${pose.y}, ${pose.z})`);
@@ -1101,27 +1271,113 @@ async function runGazeboSpawn(modelName, model, x, y, z) {
 }
 
 async function runGazeboActorSpawn(actorId, x, y, z) {
-  const actorSdf = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf';
-  const request = `sdf_filename: ${JSON.stringify(actorSdf)}, name: ${JSON.stringify(actorId)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
-  const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${shellQuote(request)}`;
-  return new Promise((resolve, reject) => {
-    const child = spawn('bash', ['-lc', cmd], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
+  const baseActorSdfPath = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf';
+  const baseSdf = readFileSync(baseActorSdfPath, 'utf8');
+  const pathTopic = `/actor/${actorId}/cmd_path`;
+  const poseTopic = `/actor/${actorId}/pose`;
+  const pluginXml = `
+      <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
+        <follow_mode>path</follow_mode>
+        <path_topic>${pathTopic}</path_topic>
+        <pose_topic>${poseTopic}</pose_topic>
+        <linear_velocity>1.2</linear_velocity>
+        <animation_factor>4.0</animation_factor>
+        <linear_tolerance>0.1</linear_tolerance>
+        <angular_tolerance>0.0872</angular_tolerance>
+        <angular_velocity>2.5</angular_velocity>
+        <default_rotation>1.57</default_rotation>
+        <ground_follow>true</ground_follow>
+        <ground_ray_height>50.0</ground_ray_height>
+        <ground_ray_depth>100.0</ground_ray_depth>
+        <ground_offset>0.0</ground_offset>
+      </plugin>`;
+
+  const spawnViaSdf = async (sdfContent, label) => {
+    const tmpSdfPath = `/var/log/oulu-simulation/actor_spawn_${actorId}_${label}.sdf`;
+    writeFileSync(tmpSdfPath, sdfContent, 'utf8');
+    const request = `sdf_filename: ${JSON.stringify(tmpSdfPath)}, name: ${JSON.stringify(actorId)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
+    const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${shellQuote(request)}`;
+    return new Promise((resolve, reject) => {
+      const child = spawn('bash', ['-lc', cmd], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+      child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+      child.once('error', reject);
+      child.once('close', (code) => {
+        if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo actor creation exited with code ${code}. stdout=${stdout.trim()}`));
+        if (!/data:\s*true/i.test(stdout)) {
+          return reject(new Error(`Gazebo did not confirm actor creation: ${stdout.trim() || stderr.trim() || 'empty response'}`));
+        }
+        console.log(`[runGazeboActorSpawn] ${actorId} (${label}) create response: ${stdout.trim()}`);
+        resolve({ stdout: stdout.trim(), tmpSdfPath });
+      });
     });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
-    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
-    child.once('error', reject);
-    child.once('close', (code) => {
-      if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo actor creation exited with code ${code}`));
-      if (!/data:\s*true/i.test(stdout)) {
-        return reject(new Error(`Gazebo did not confirm actor creation: ${stdout.trim() || stderr.trim() || 'empty response'}`));
-      }
-      resolve(stdout.trim());
-    });
-  });
+  };
+
+  let actorSdf = baseSdf.replace(/<actor\s+name="[^"]*"/, `<actor name="${actorId}"`);
+  actorSdf = actorSdf.replace(/<pose>[^<]*<\/pose>/, `<pose>${x} ${y} ${z} 0 0 0</pose>`);
+  if (!actorSdf.includes('</actor>')) {
+    throw new Error(`Actor SDF missing </actor>: ${baseActorSdfPath}`);
+  }
+  const withPlugin = actorSdf.replace('</actor>', `${pluginXml}\n    </actor>`);
+  const verify = async (label) => {
+    try {
+      const pose = await readDronePose(actorId);
+      console.log(`[runGazeboActorSpawn] Verified ${actorId} (${label}) in Gazebo at (${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)})`);
+      return true;
+    } catch (error) {
+      console.warn(`[runGazeboActorSpawn] Could not verify ${actorId} (${label}) via gz model --pose: ${error.message}`);
+      return false;
+    }
+  };
+
+  try {
+    const result = await spawnViaSdf(withPlugin, 'plugin');
+    console.log(`[runGazeboActorSpawn] Created ${actorId} with path plugin`);
+    await verify('plugin');
+    return result.stdout;
+  } catch (error) {
+    console.warn(`[runGazeboActorSpawn] Plugin spawn failed for ${actorId}, retrying without plugin: ${error.message}`);
+    const result = await spawnViaSdf(actorSdf, 'plain');
+    console.log(`[runGazeboActorSpawn] Created ${actorId} without path plugin`);
+    await verify('plain');
+    return result.stdout;
+  }
+}
+
+async function publishActorPath(actorId, pathPoints) {
+  const pathTopic = `/actor/${actorId}/cmd_path`;
+  const poseParts = pathPoints.map((p) => {
+    const x = Number(p.x);
+    const y = Number(p.y);
+    const z = Number(p.z ?? 0);
+    return `pose { position { x: ${x} y: ${y} z: ${z} } orientation { x: 0 y: 0 z: 0 w: 1 } }`;
+  }).join(' ');
+  const msg = poseParts;
+  const cmd = `${GZ_ENV} && timeout 10s ${GZ_BIN} topic -t ${shellQuote(pathTopic)} -m gz.msgs.Pose_V -p ${shellQuote(msg)}`;
+  const stdout = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd]);
+  console.log(`[publishActorPath] ${actorId} -> ${pathTopic} (${pathPoints.length} pts) ${stdout.trim()}`);
+}
+
+async function moveActorToPoint(actorId, targetX, targetY) {
+  const entry = actors.get(actorId);
+  if (!entry) throw new Error(`Actor ${actorId} is not registered.`);
+  if (entry.status !== 'ready') throw new Error(`Actor ${actorId} is not ready (status=${entry.status}).`);
+  if (!isInsideMapBounds(targetX, targetY)) throw new Error('Target point is outside the map bounds.');
+
+  const start = { x: Number(entry.pose?.x ?? 0), y: Number(entry.pose?.y ?? 0) };
+  const goal = { x: Number(targetX), y: Number(targetY) };
+  const path = findActorPath(start, goal);
+  if (path.length < 2) throw new Error('Could not compute a path for the actor.');
+  entry.target = { x: goal.x, y: goal.y };
+  entry.path = path;
+  await publishActorPath(actorId, path);
+  broadcastDashboard();
+  return { actorId, target: entry.target, path };
 }
 
 /**
@@ -1145,7 +1401,7 @@ async function rebootDrone(model, instance = 0) {
   try {
     // 1. Save parameters
     console.log(`[rebootDrone] Sending 'param save' to ${droneId}`);
-    await sendPx4Command(entry.containerName, 'param save');
+    await sendPx4Command(entry.containerName, 'param save', entry.instance);
     // Give PX4 a moment to write the param file
     await new Promise((resolve) => setTimeout(resolve, 2000));
 
@@ -1257,7 +1513,7 @@ async function setSensorFailure(model, instance, sensor, state) {
 
   try {
     console.log(`[setSensorFailure] Sending 'failure ${sensor} ${state}' to container ${entry.containerName}`);
-    await sendPx4Command(entry.containerName, `failure ${sensor} ${state}`);
+    await sendPx4Command(entry.containerName, `failure ${sensor} ${state}`, entry.instance);
     entry.commandStatus = 'ok';
     broadcastDashboard();
 
@@ -1399,21 +1655,24 @@ async function pollDronePose() {
   if (dronePollRunning) return;
   dronePollRunning = true;
   try {
-    const poseEntries = [...drones.values()].filter((entry) => entry.status !== 'stopping');
-    await Promise.all(poseEntries.map(async (entry) => {
+    const poseEntries = [
+      ...[...drones.values()].filter((entry) => entry.status !== 'stopping').map((entry) => entry.droneId),
+      ...[...actors.values()].filter((entry) => entry.status !== 'stopping').map((entry) => entry.actorId),
+    ];
+    await Promise.all(poseEntries.map(async (entityId) => {
       try {
-        const pose = await readDronePose(entry.droneId);
-        latestPoses.set(entry.droneId, pose);
-        lastDronePoseQueryErrors.delete(entry.droneId);
+        const pose = await readDronePose(entityId);
+        latestPoses.set(entityId, pose);
+        lastDronePoseQueryErrors.delete(entityId);
       } catch (error) {
-        lastDronePoseQueryErrors.set(entry.droneId, error.message);
-        // Keep the last known pose (or confirmed spawn position) if the model
-        // is temporarily unavailable while Gazebo starts or shuts down.
+        lastDronePoseQueryErrors.set(entityId, error.message);
+        // Keep the last known pose if the entity is temporarily unavailable.
       }
     }));
     applyPushedPoses();
     const now = Date.now();
     logDronePositions(now);
+    logActorPositions(now);
   } finally {
     dronePollRunning = false;
     broadcastDashboard();
@@ -1750,6 +2009,28 @@ const handler = (req, res) => {
         });
       } catch (error) {
         console.error(`[HTTP] POST /api/actors/spawn: error: ${error.message}`);
+        if (!res.headersSent) sendJson(res, 400, { error: error.message, actors: actorControlSnapshot() });
+      }
+    })();
+    return;
+  }
+
+  // --- Actor movement ---
+  const actorMoveReq = /^\/api\/actors\/([^/]+)\/move$/.exec(url.pathname);
+  if (actorMoveReq && req.method === 'POST') {
+    void (async () => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body || '{}');
+      const actorId = decodeURIComponent(actorMoveReq[1]);
+      const x = Number(payload.x);
+      const y = Number(payload.y);
+      try {
+        const result = await moveActorToPoint(actorId, x, y);
+        console.log(`[HTTP] POST /api/actors/${actorId}/move -> (${x}, ${y}), path=${result.path?.length || 0} points`);
+        sendJson(res, 200, { ...result, actors: actorControlSnapshot() });
+      } catch (error) {
+        console.error(`[HTTP] POST /api/actors/${actorId}/move: ${error.message}`);
         if (!res.headersSent) sendJson(res, 400, { error: error.message, actors: actorControlSnapshot() });
       }
     })();
