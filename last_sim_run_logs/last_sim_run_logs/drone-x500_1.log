@@ -1,106 +1,0 @@
-[x500_1] PX4 Gazebo config: model=x500 model_name=x500_1 world=default instance=1 mav_sys_id=2 pose=5,20,30,0,0,0
-[x500_1] Waiting for Gazebo to be ready...
-[x500_1] Gazebo is ready.
-Appended MAVLink command to rcS.
-[x500_1] Patched MAV_SYS_ID in rcS (MAV_SYS_ID=2)
-[x500_1] Model x500 has no camera; skipping video_text_overlay
-[x500_1] Crash monitor disabled via CRASH_MONITOR_ENABLED=false
-[x500_1] Starting PX4 SITL in PTY: gz_x500 at pose 5,20,30,0,0,0
-PX4 command relay listening on port 10009
-[1/5] Generating git version header
-[1/2] cd /opt/PX4-Autopilot/build/px4_sitl_default/src/modules/simulation/gz_bridge && /usr/bin/cmake -E env PX4_SIM_MODEL=gz_x500 GZ_IP=127.0.0.1 /opt/PX4-Autopilot/build/px4_sitl_default/bin/px4
-
-______  __   __    ___ 
-| ___ \ \ \ / /   /   |
-| |_/ /  \ V /   / /| |
-|  __/   /   \  / /_| |
-| |     / /^\ \ \___  |
-\_|     \/   \/     |_/
-
-px4 starting.
-
-[0mINFO  [37m[px4] [0mstartup script: /bin/sh etc/init.d-posix/rcS 0[0m
-INFO  [init] found model autostart file as SYS_AUTOSTART=4001
-[0mINFO  [37m[param] [0mselected parameter default file fs/parameters.bson[0m
-[0mINFO  [37m[param] [0mselected parameter backup file fs/parameters_backup.bson[0m
-[0m  SYS_AUTOCONFIG: [0m[0mcurr: 0[0m[0m -> new: 1
-[0m[0m  MAV_SYS_ID: [0m[0mcurr: 1[0m[0m -> new: 2
-[0m[0m  SYS_AUTOSTART: [0m[0mcurr: 0[0m[0m -> new: 4001
-[0m[0mINFO  [37m[dataman] [0mdata manager file './fs/dataman' size is 1208528 bytes[0m
-INFO  [init] Gazebo simulator 8.15.0
-INFO  [init] Standalone PX4 launch, waiting for Gazebo
-INFO  [init] Gazebo world is ready
-INFO  [init] PX4_GZ_MODEL_NAME set, PX4 will attach to existing model
-[0mINFO  [37m[gz_bridge] [0mworld: default, model: x500_1[0m
-[0mINFO  [37m[lockstep_scheduler] [0msetting initial absolute time to 119235000 us[0m
-[0mINFO  [37m[commander] [0mLED: open /dev/led0 failed (22)[0m
-[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: system power unavailable[0m
-[33mWARN  [37m[health_and_arming_checks] [33mPreflight Fail: No connection to the GCS[0m
-[0mINFO  [37m[vision_target_estimator] [0mVTE for static target init[0m
-[0mINFO  [37m[tone_alarm] [0mhome set[0m
-[0mINFO  [37m[uxrce_dds_client] [0minit UDP agent IP:127.0.0.1, port:8888[0m
-[0mINFO  [37m[mavlink] [0mmode: Normal, data rate: 4000000 B/s on udp port 18570 remote port 14550[0m
-[0mINFO  [37m[mavlink] [0mmode: Onboard, data rate: 4000000 B/s on udp port 14580 remote port 14540[0m
-[0mINFO  [37m[mavlink] [0mmode: Onboard, data rate: 4000 B/s on udp port 14280 remote port 14030[0m
-[0mINFO  [37m[mavlink] [0mmode: Gimbal, data rate: 400000 B/s on udp port 13030 remote port 13280[0m
-[0mINFO  [37m[logger] [0mlogger started (mode=all)[0m
-[0mINFO  [37m[logger] [0mMax log file size: 1024 MiB[0m
-[0mINFO  [37m[logger] [0mStart file log (type: full)[0m
-[0mINFO  [37m[logger] [0m[logger] ./fs/log/2026-11-17/13_51_39.ulg	[0m
-[0mINFO  [37m[logger] [0mOpened full log file: ./fs/log/2026-11-17/13_51_39.ulg[0m
-[0mINFO  [37m[mavlink] [0mMAVLink only on localhost (set param MAV_{i}_BROADCAST = 1 to enable network)[0m
-[0mINFO  [37m[mavlink] [0mMAVLink only on localhost (set param MAV_{i}_BROADCAST = 1 to enable network)[0m
-[0mINFO  [37m[mavlink] [0mmode: Normal, data rate: 2880 B/s on udp port 18581 remote port 14550[0m
-[0mINFO  [37m[px4] [0mStartup script returned successfully[0m
-pxh> [0mINFO  [37m[commander] [0m[32mReady for takeoff![0m[0m
-[x500_1] PX4 ready for takeoff detected.
-[x500_1] Applying PX4 params: NAV_RCL_ACT=7
-[2Kpxh> p[2Kpxh> pa[2Kpxh> par[2Kpxh> para[2Kpxh> param[2Kpxh> param [2Kpxh> param s[2Kpxh> param se[2Kpxh> param set[2Kpxh> param set [2Kpxh> param set N[2Kpxh> param set NA[2Kpxh> param set NAV[2Kpxh> param set NAV_[2Kpxh> param set NAV_R[2Kpxh> param set NAV_RC[2Kpxh> param set NAV_RCL[2Kpxh> param set NAV_RCL_[2Kpxh> param set NAV_RCL_A[2Kpxh> param set NAV_RCL_AC[2Kpxh> param set NAV_RCL_ACT[2Kpxh> param set NAV_RCL_ACT [2Kpxh> param set NAV_RCL_ACT 7
-[0m  NAV_RCL_ACT: [0m[0mcurr: 2[0m[0m -> new: 7
-[0mpxh> [2Kpxh> p[2Kpxh> pa[2Kpxh> par[2Kpxh> para[2Kpxh> param[2Kpxh> param [2Kpxh> param s[2Kpxh> param sa[2Kpxh> param sav[2Kpxh> param save
-pxh> [0mINFO  [37m[commander] [0mArmed by external command	[0m
-[0mINFO  [37m[tone_alarm] [0marming warning[0m
-[0mINFO  [37m[commander] [0mTakeoff detected	[0m
-[x500_1] Exiting (status 143); cleaning up...
-Print information about models.
-
-                                                                        
-  gz model [options]                                                   
-                                                                        
-Available Options:                                                      
-  --list                     Get a list of the available models.        
-  -m [--model] arg           Select the model to be shown.              
-  -p [--pose]                Print the pose of the model.               
-  -l [--link]  arg           Select a link to show its properties.      
-                             If no arg is passed all links are printed  
-                             Requires the -m option                     
-                                                                        
-                             E.g. to get information about the          
-                             caster link in the diff_drive world, run:  
-                             gz model -m vehicle_blue -l caster        
-                                                                        
-  -s [--sensor]  arg         Select a sensor to show its properties.    
-                             If no arg is passed all sensors are printed
-                             Requires the -m and -l options             
-                                                                        
-                             E.g. to get information about the          
-                             imu sensor in the sensors world, run:      
-                             gz model -m sensors_box -l link -s imu    
-                                                                        
-  -j [--joint] arg           Select a joint to show its properties.     
-                             If no arg is passed all joints are printed 
-                             Requires the -m option                     
-                                                                        
-                             E.g. to get information about the          
-                             caster_wheel joint in the diff_drive       
-                             world, run:                                
-                             gz model -m vehicle_blue -j caster_wheel  
-
-  -h [--help]                Print this help message.
-                                                    
-  --force-version <VERSION>  Use a specific library version.
-                                                    
-  --versions                 Show the available versions.
-[x500_1] Requested Gazebo model removal: x500_1
-
-Session terminated, killing shell...[x500_1] Cleanup complete.

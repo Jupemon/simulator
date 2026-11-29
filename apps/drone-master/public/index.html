@@ -237,6 +237,9 @@
     let waypointDroneIds = [];
     let waypointActorIds = [];
     let actorPaths = new Map(); // actorId -> [{x,y}]
+    let waypointRepaintFrame = null;
+    let waypointMarker = null;
+    let actorWaypointMarkers = new Map(); // actorId -> Marker
     let suppressNextMapClick = false;
     const activeTouchPointers = new Map();
     let touchGestureMoved = false;
@@ -637,14 +640,23 @@
 
 
     function setWaypoint(lngLat) {
-      waypointLngLat = lngLat;
-      waypointDroneIds = [...selectedDroneIds];
-      waypointActorIds = [...selectedActorIds];
+      const droneIds = [...selectedDroneIds];
+      const actorIds = [...selectedActorIds];
       selectedDroneIds.clear();
       selectedDroneId = null;
       selectedActorIds.clear();
       selectedActorId = null;
       actorPaths.clear();
+
+      // Drone waypoint is client-side; actor waypoint/path come from walker container via server.
+      if (droneIds.length > 0) {
+        waypointLngLat = lngLat;
+        waypointDroneIds = droneIds;
+      } else {
+        waypointLngLat = null;
+        waypointDroneIds = [];
+      }
+
       render();
       updateWaypointLayers();
       try {
@@ -653,29 +665,25 @@
       } catch (error) {
         console.log('[waypoint] green dot created', { lng: lngLat[0], lat: lngLat[1], error: error.message });
       }
-      for (const actorId of waypointActorIds) {
+      for (const actorId of actorIds) {
         void planAndMoveActor(actorId, lngLat);
       }
     }
 
     function ensureWaypointLayers() {
       if (!map || !map.isStyleLoaded()) return false;
-      if (!map.getSource('waypoint-point')) {
-        map.addSource('waypoint-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      }
       if (!map.getSource('waypoint-routes')) {
         map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       }
       if (!map.getLayer('waypoint-route-lines')) {
         map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
       }
-      if (!map.getLayer('waypoint-point-circle')) {
-        map.addLayer({ id: 'waypoint-point-circle', type: 'circle', source: 'waypoint-point', paint: { 'circle-radius': 6, 'circle-color': '#43ed86', 'circle-stroke-color': '#092318', 'circle-stroke-width': 2, 'circle-opacity': 1 } });
-      }
       try { map.moveLayer('waypoint-route-lines'); } catch {}
-      try { map.moveLayer('waypoint-point-circle'); } catch {}
       return true;
     }
+
+
+
 
     function updateWaypointLayers() {
       if (!map) return;
@@ -685,13 +693,25 @@
       }
       if (!ensureWaypointLayers()) return;
       const waypoint = waypointLngLat;
-      map.getSource('waypoint-point').setData({
-        type: 'FeatureCollection',
-        features: waypoint ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: waypoint }, properties: {} }] : [],
-      });
+      if (waypoint) {
+        if (!waypointMarker) {
+          const el = document.createElement('div');
+          el.style.cssText = 'width:12px;height:12px;border-radius:50%;background:#43ed86;border:2px solid #092318;box-shadow:0 0 0 1px rgba(9,35,24,.35);pointer-events:none;';
+          waypointMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(waypoint).addTo(map);
+        } else {
+          waypointMarker.setLngLat(waypoint);
+          if (!waypointMarker.getElement().isConnected) waypointMarker.addTo(map);
+        }
+      } else if (waypointMarker) {
+        waypointMarker.remove();
+        waypointMarker = null;
+      }
+
       const drones = state.drones || [];
       const actors = state.actors || [];
       const routes = [];
+
+      // Drone waypoint routes (client-side waypoint)
       if (waypoint) {
         for (const droneId of waypointDroneIds) {
           const drone = drones.find((candidate) => candidate.droneId === droneId);
@@ -702,30 +722,68 @@
             properties: { kind: 'drone', id: droneId },
           });
         }
-        for (const actorId of waypointActorIds) {
-          const actor = actors.find((candidate) => candidate.actorId === actorId);
-          if (!actor?.pose) continue;
-          const path = actorPaths.get(actorId);
-          const coordinates = Array.isArray(path) && path.length >= 2
-            ? path.map((p) => gazeboToLatLon(p.x, p.y))
-            : [gazeboToLatLon(actor.pose.x, actor.pose.y), waypoint];
-          routes.push({
-            type: 'Feature',
-            geometry: { type: 'LineString', coordinates },
-            properties: { kind: 'actor', id: actorId },
-          });
+      }
+
+      // Actor routes/targets come from server (walker container) state.
+      const seenActorTargets = new Set();
+      for (const actor of actors) {
+        const target = actor.target;
+        if (target && Number.isFinite(Number(target.x)) && Number.isFinite(Number(target.y))) {
+          seenActorTargets.add(actor.actorId);
+          const targetLngLat = gazeboToLatLon(Number(target.x), Number(target.y));
+          let marker = actorWaypointMarkers.get(actor.actorId);
+          if (!marker) {
+            const el = document.createElement('div');
+            el.style.cssText = 'width:12px;height:12px;border-radius:50%;background:#43ed86;border:2px solid #092318;box-shadow:0 0 0 1px rgba(9,35,24,.35);pointer-events:none;';
+            marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(targetLngLat).addTo(map);
+            actorWaypointMarkers.set(actor.actorId, marker);
+          } else {
+            marker.setLngLat(targetLngLat);
+            if (!marker.getElement().isConnected) marker.addTo(map);
+          }
+          if (actor.pose && Array.isArray(actor.path) && actor.path.length >= 2) {
+            routes.push({
+              type: 'Feature',
+              geometry: { type: 'LineString', coordinates: actor.path.map((p) => gazeboToLatLon(Number(p.x), Number(p.y))) },
+              properties: { kind: 'actor', id: actor.actorId },
+            });
+          } else if (actor.pose) {
+            routes.push({
+              type: 'Feature',
+              geometry: { type: 'LineString', coordinates: [gazeboToLatLon(actor.pose.x, actor.pose.y), targetLngLat] },
+              properties: { kind: 'actor', id: actor.actorId },
+            });
+          }
         }
       }
+      for (const [actorId, marker] of actorWaypointMarkers) {
+        if (!seenActorTargets.has(actorId)) { marker.remove(); actorWaypointMarkers.delete(actorId); }
+      }
+
       map.getSource('waypoint-routes').setData({ type: 'FeatureCollection', features: routes });
       const repaint = () => { try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {} };
       repaint();
       requestAnimationFrame(repaint);
       setTimeout(repaint, 60);
       setTimeout(repaint, 250);
-      // Force a render in case MapLibre has paused its render loop.
-      requestAnimationFrame(() => { try { map.resize(); repaint(); } catch {} });
+      const shouldLoop = !!waypointLngLat || seenActorTargets.size > 0;
+      if (waypointRepaintFrame) { cancelAnimationFrame(waypointRepaintFrame); waypointRepaintFrame = null; }
+      if (shouldLoop) {
+        const loop = () => {
+          if (!map) { waypointRepaintFrame = null; return; }
+          const hasActorTargets = (state.actors || []).some((a) => a.target && Number.isFinite(Number(a.target.x)));
+          if (!waypointLngLat && !hasActorTargets) { waypointRepaintFrame = null; return; }
+          repaint();
+          waypointRepaintFrame = requestAnimationFrame(loop);
+        };
+        waypointRepaintFrame = requestAnimationFrame(loop);
+      }
     }
 
+
+
+
+    
     async function planAndMoveActor(actorId, lngLat) {
       try {
         const target = latLonToGazebo([lngLat[0], lngLat[1]]);
@@ -739,10 +797,8 @@
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Move failed (${res.status})`);
         console.log('[actorMove] response', result);
-        if (Array.isArray(result.path) && result.path.length >= 2) {
-          actorPaths.set(actorId, result.path);
-          updateWaypointLayers();
-        }
+        // Server/walker container is authoritative; dashboard will refresh path/target.
+        updateWaypointLayers();
         setText(actorMessage, `${actorId} moving to (${target.x.toFixed(1)}, ${target.y.toFixed(1)})`);
       } catch (error) {
         console.error('[actorMove] failed', error);
@@ -813,17 +869,24 @@
       map.on('load', () => {
         applyConfiguredBounds();
         updateOutsideMask();
-        map.addSource('waypoint-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addSource('ground-probe-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
-        map.addLayer({ id: 'waypoint-point-circle', type: 'circle', source: 'waypoint-point', paint: { 'circle-radius': 6, 'circle-color': '#43ed86', 'circle-stroke-color': '#092318', 'circle-stroke-width': 2, 'circle-opacity': 1 } });
         map.addLayer({ id: 'ground-probe-circle', type: 'circle', source: 'ground-probe-point', paint: { 'circle-radius': 7, 'circle-color': '#ffcc4d', 'circle-stroke-color': '#3a2a00', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } });
         updateMarkerPositions();
         updateWaypointLayers();
       });
       map.on('click', (event) => {
         if (boxSelectionMode || Date.now() < suppressWaypointUntil || activeTouchPointers.size || event.originalEvent?.target?.closest?.('.map-marker')) return;
+        const clickLngLat = [event.lngLat.lng, event.lngLat.lat];
+        try {
+          const gz = latLonToGazebo(clickLngLat);
+          void fetch('/api/map-click', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ lat: clickLngLat[1], lon: clickLngLat[0], x: gz.x, y: gz.y }),
+          }).catch(() => {});
+        } catch {}
         if (actorSpawnMode) {
           try {
             const p = latLonToGazebo([event.lngLat.lng, event.lngLat.lat]);
@@ -957,10 +1020,6 @@
         selectedActorIds.add(selectedActorId);
       }
       if (!selectedActorId && selectedActorIds.size) selectedActorId = selectedActorIds.values().next().value;
-      if (!selectedActorId && actors.length) {
-        selectedActorId = actors[0].actorId;
-        selectedActorIds = new Set([selectedActorId]);
-      }
       if (actors.length === 0) {
         if (actorSelect.options.length !== 1 || actorSelect.options[0]?.value !== '') {
           const option = document.createElement('option');
@@ -976,8 +1035,15 @@
           option.selected = actor.actorId === selectedActorId;
           return option;
         }));
-      } else if (actorSelect.value !== (selectedActorId || '')) {
-        actorSelect.value = selectedActorId || '';
+      } else {
+        const desired = selectedActorId || '';
+        if (actorSelect.value !== desired) {
+          if (desired === '') {
+            actorSelect.selectedIndex = -1;
+          } else if ([...actorSelect.options].some((o) => o.value === desired)) {
+            actorSelect.value = desired;
+          }
+        }
       }
       actorDeleteBtn.disabled = busy || !selectedActorId || actors.find(a => a.actorId === selectedActorId)?.status === 'spawning';
       setText(actorCount, `${actors.length} actor${actors.length === 1 ? '' : 's'}`);
@@ -1105,6 +1171,8 @@
       if (!map || !map.getSource('ground-probe-point')) return;
       const features = lngLat ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat[0], lngLat[1]] }, properties: {} }] : [];
       map.getSource('ground-probe-point').setData({ type: 'FeatureCollection', features });
+      try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {}
+      requestAnimationFrame(() => { try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {} });
     }
 
     async function probeGroundZ(lngLat) {

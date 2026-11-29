@@ -60,6 +60,27 @@ if [ -n "$DRONE_CONTAINERS" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 2b. Stop walker containers spawned via the Docker API
+#     (containers named like simulator-walker-<instance>)
+# ---------------------------------------------------------------------------
+echo "Stopping walker containers spawned via API..."
+WALKER_CONTAINERS="$(
+    docker ps --filter "name=simulator-walker-" --format "{{.Names}}" 2>/dev/null | awk 'NF && !seen[$0]++'
+)"
+
+if [ -n "$WALKER_CONTAINERS" ]; then
+    while IFS= read -r name; do
+        [ -z "$name" ] && continue
+        echo "  Stopping $name..."
+        if docker stop "$name" >/dev/null 2>&1; then
+            add_stopped_container "$name"
+        else
+            add_stopped_container "$name"
+        fi
+    done <<< "$WALKER_CONTAINERS"
+fi
+
+# ---------------------------------------------------------------------------
 # 3. Stop Gazebo containers started by the terrain generator
 #    (identified by the Docker label set by /start-gazebo-world)
 # ---------------------------------------------------------------------------
@@ -135,11 +156,13 @@ echo ""
 echo "  View stopped containers:"
 echo "    docker ps -a --filter 'name=simulator-'"
 echo "    docker ps -a --filter 'name=-drone-'"
+echo "    docker ps -a --filter 'name=simulator-walker-'"
 echo ""
 echo "  View logs from stopped containers:"
 echo "    docker logs <container-name>"
 echo "    Example:  docker logs simulator-drone-master-1"
 echo "    Example:  docker logs simulator-drone-0"
+echo "    Example:  docker logs simulator-walker-0"
 echo ""
 echo "  Or view compose service logs:"
 echo "    docker compose logs drone-master"

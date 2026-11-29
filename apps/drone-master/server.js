@@ -49,6 +49,8 @@ const config = {
   dronePollMs: Number(process.env.DRONE_POLL_MS || 1000),
   qgcHost: process.env.QGC_HOST || '127.0.0.1',
   Image: process.env.DRONE_IMAGE || 'simulator-drone',
+  walkerImage: process.env.WALKER_IMAGE || process.env.DRONE_IMAGE || 'simulator-drone',
+  walkerBasePort: Number(process.env.WALKER_BASE_PORT || 8090),
 };
 
 function xmlValue(xml, tag, fallback = null) {
@@ -591,6 +593,48 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
   return containerName;
 }
 
+async function startWalkerContainer(instance, actorId, x, y, z) {
+  const containerName = `simulator-walker-${instance}`;
+  const walkerPort = config.walkerBasePort + instance;
+  if (!path.isAbsolute(config.lastSimRunLogsHostDir)) {
+    throw new Error('LAST_SIM_RUN_LOG_HOST_DIR must be an absolute host path so walker logs can be saved.');
+  }
+  if (await containerExists(containerName)) {
+    await stopAndRemoveContainer(containerName);
+  }
+  const env = [
+    '-e', `WALKER_ACTOR_ID=${actorId}`,
+    '-e', `WALKER_PORT=${walkerPort}`,
+    '-e', `WALKER_SPAWN_X=${x}`,
+    '-e', `WALKER_SPAWN_Y=${y}`,
+    '-e', `WALKER_SPAWN_Z=${z}`,
+    '-e', `GZ_PARTITION=${process.env.GZ_PARTITION || 'oulu-simulation'}`,
+    '-e', `GZ_WORLD=${config.world}`,
+    '-e', `MAP_ORIGIN_LAT=${config.mapOriginLat ?? ''}`,
+    '-e', `MAP_ORIGIN_LON=${config.mapOriginLon ?? ''}`,
+    '-e', `MAP_ELEVATION=${config.mapElevation ?? 0}`,
+    '-e', `MAP_HEADING=${config.mapHeading ?? 0}`,
+    '-e', `MAP_MIN_X=${config.mapMinX}`,
+    '-e', `MAP_MAX_X=${config.mapMaxX}`,
+    '-e', `MAP_MIN_Y=${config.mapMinY}`,
+    '-e', `MAP_MAX_Y=${config.mapMaxY}`,
+    '-e', `OSRM_URL=${process.env.OSRM_URL || 'https://router.project-osrm.org'}`,
+    '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
+  ];
+  await runDocker([
+    'run', '-d',
+    '--entrypoint', '/opt/simulator/apps/walker/entrypoint.sh',
+    '--name', containerName,
+    '--network', 'host',
+    '-v', `${config.lastSimRunLogsHostDir}:/var/log/last_sim_run_logs:rw`,
+    '-v', `${config.simulatorLogsHostPath || path.resolve('./logs')}:/var/log/oulu-simulation:rw`,
+    ...env,
+    config.walkerImage,
+  ]);
+  console.log(`[startWalkerContainer] Started ${containerName} for ${actorId} on port ${walkerPort}`);
+  return { containerName, walkerPort };
+}
+
 /**
  * Upload the map-boundary geofence polygon to a drone's PX4 via MAVLink.
  * The polygon is the Gazebo map rectangle projected to WGS84 lat/lon using
@@ -851,6 +895,8 @@ function actorSnapshot(entry) {
     pose: entry.pose,
     status: entry.status,
     statusError: entry.statusError,
+    path: Array.isArray(entry.path) ? entry.path : [],
+    target: entry.target || null,
   };
 }
 
@@ -964,7 +1010,8 @@ function beginSpawnActor(x, y, z = 0) {
     throw new Error('Actor position is outside the configured Gazebo map bounds.');
   }
 
-  const actorId = `walker_${nextActorInstance++}`;
+  const instance = nextActorInstance++;
+  const actorId = `walker_${instance}`;
   const entry = {
     actorId,
     model: 'DoctorFemaleWalk',
@@ -972,23 +1019,39 @@ function beginSpawnActor(x, y, z = 0) {
     spawnPose: { ...pose },
     status: 'spawning',
     statusError: null,
+    walkerInstance: instance,
+    walkerPort: config.walkerBasePort + instance,
+    walkerContainerName: `simulator-walker-${instance}`,
+    path: [],
+    target: null,
   };
   actors.set(actorId, entry);
   broadcastDashboard();
 
   const operation = (async () => {
     try {
-      await runGazeboActorSpawn(actorId, pose.x, pose.y, pose.z);
-      try {
-        entry.pose = await readDronePose(actorId);
-      } catch {
-        // Fallback to spawn pose so the actor is selectable on the map while
-        // polling waits for the first Gazebo pose update.
-        entry.pose = { ...entry.spawnPose, heading: 0, updatedAt: new Date().toISOString() };
+      await startWalkerContainer(instance, actorId, pose.x, pose.y, pose.z);
+      // Wait for walker service to become ready
+      const deadline = Date.now() + 120000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        try {
+          const res = await fetch(`http://127.0.0.1:${entry.walkerPort}/state`, { signal: AbortSignal.timeout(2000) });
+          if (res.ok) {
+            const st = await res.json();
+            if (st.pose) entry.pose = st.pose;
+            if (st.status === 'ready') { ready = true; entry.status = 'ready'; break; }
+            if (st.status === 'error') throw new Error(st.statusError || 'Walker failed to start');
+          }
+        } catch (e) {
+          if (String(e?.message || '').includes('Walker failed')) throw e;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
       }
-      entry.status = 'ready';
+      if (!ready) throw new Error('Walker service did not become ready in time');
+      if (!entry.pose) entry.pose = { ...entry.spawnPose, heading: 0, updatedAt: new Date().toISOString() };
       broadcastDashboard();
-      console.log(`[spawnActor] Created ${actorId} at (${pose.x}, ${pose.y}, ${pose.z})`);
+      console.log(`[spawnActor] Walker ${actorId} ready at (${pose.x}, ${pose.y}, ${pose.z})`);
     } catch (error) {
       entry.status = 'error';
       entry.statusError = error.message;
@@ -1005,7 +1068,10 @@ async function deleteActor(actorId) {
   const entry = actors.get(actorId);
   if (!entry) throw new Error(`Actor ${actorId} is not registered.`);
   if (entry.status === 'spawning') throw new Error(`Actor ${actorId} is still spawning.`);
-  await runGazeboRemove(actorId, 8); // gz.msgs.Entity.Type.ACTOR
+  if (entry.walkerContainerName) {
+    try { await stopAndRemoveContainer(entry.walkerContainerName); } catch (e) { console.warn(`[deleteActor] Failed to remove walker container ${entry.walkerContainerName}: ${e.message}`); }
+  }
+  try { await runGazeboRemove(actorId, 8); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo actor ${actorId}: ${e.message}`); }
   actors.delete(actorId);
   broadcastDashboard();
   console.log(`[deleteActor] Removed ${actorId}`);
@@ -1295,7 +1361,9 @@ async function runGazeboActorSpawn(actorId, x, y, z) {
   const spawnViaSdf = async (sdfContent, label) => {
     const tmpSdfPath = `/var/log/oulu-simulation/actor_spawn_${actorId}_${label}.sdf`;
     writeFileSync(tmpSdfPath, sdfContent, 'utf8');
-    const request = `sdf_filename: ${JSON.stringify(tmpSdfPath)}, name: ${JSON.stringify(actorId)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
+    // Pose is embedded in the SDF. Do not also pass it in EntityFactory request:
+    // for actors, Gazebo can apply both, causing doubled world position.
+    const request = `sdf_filename: ${JSON.stringify(tmpSdfPath)}, name: ${JSON.stringify(actorId)}`;
     const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${shellQuote(request)}`;
     return new Promise((resolve, reject) => {
       const child = spawn('bash', ['-lc', cmd], {
@@ -1369,8 +1437,27 @@ async function moveActorToPoint(actorId, targetX, targetY) {
   if (entry.status !== 'ready') throw new Error(`Actor ${actorId} is not ready (status=${entry.status}).`);
   if (!isInsideMapBounds(targetX, targetY)) throw new Error('Target point is outside the map bounds.');
 
-  const start = { x: Number(entry.pose?.x ?? 0), y: Number(entry.pose?.y ?? 0) };
   const goal = { x: Number(targetX), y: Number(targetY) };
+  const gps = gazeboToGps(goal.x, goal.y);
+  const body = { x: goal.x, y: goal.y, lat: gps?.lat, lon: gps?.lon };
+
+  if (entry.walkerPort) {
+    const res = await fetch(`http://127.0.0.1:${entry.walkerPort}/move`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.error || `Walker move failed (${res.status})`);
+    entry.target = result.target || goal;
+    entry.path = Array.isArray(result.path) ? result.path : [];
+    broadcastDashboard();
+    return { actorId, target: entry.target, path: entry.path };
+  }
+
+  // Legacy fallback
+  const start = { x: Number(entry.pose?.x ?? 0), y: Number(entry.pose?.y ?? 0) };
   const path = findActorPath(start, goal);
   if (path.length < 2) throw new Error('Could not compute a path for the actor.');
   entry.target = { x: goal.x, y: goal.y };
@@ -1655,18 +1742,36 @@ async function pollDronePose() {
   if (dronePollRunning) return;
   dronePollRunning = true;
   try {
-    const poseEntries = [
-      ...[...drones.values()].filter((entry) => entry.status !== 'stopping').map((entry) => entry.droneId),
-      ...[...actors.values()].filter((entry) => entry.status !== 'stopping').map((entry) => entry.actorId),
-    ];
-    await Promise.all(poseEntries.map(async (entityId) => {
+    const droneEntries = [...drones.values()].filter((entry) => entry.status !== 'stopping').map((entry) => entry.droneId);
+    await Promise.all(droneEntries.map(async (entityId) => {
       try {
         const pose = await readDronePose(entityId);
         latestPoses.set(entityId, pose);
         lastDronePoseQueryErrors.delete(entityId);
       } catch (error) {
         lastDronePoseQueryErrors.set(entityId, error.message);
-        // Keep the last known pose if the entity is temporarily unavailable.
+      }
+    }));
+    await Promise.all([...actors.values()].filter((entry) => entry.status !== 'stopping').map(async (entry) => {
+      try {
+        if (entry.walkerPort) {
+          const res = await fetch(`http://127.0.0.1:${entry.walkerPort}/state`, { signal: AbortSignal.timeout(2000) });
+          if (res.ok) {
+            const st = await res.json();
+            if (st.pose) { entry.pose = st.pose; latestPoses.set(entry.actorId, st.pose); }
+            if (Array.isArray(st.path)) entry.path = st.path;
+            if (st.target !== undefined) entry.target = st.target;
+            if (st.status === 'ready' || st.status === 'spawning' || st.status === 'error') entry.status = st.status;
+            if (st.statusError !== undefined) entry.statusError = st.statusError;
+            lastDronePoseQueryErrors.delete(entry.actorId);
+          }
+        } else {
+          const pose = await readDronePose(entry.actorId);
+          latestPoses.set(entry.actorId, pose);
+          lastDronePoseQueryErrors.delete(entry.actorId);
+        }
+      } catch (error) {
+        lastDronePoseQueryErrors.set(entry.actorId, error.message);
       }
     }));
     applyPushedPoses();
@@ -1992,6 +2097,29 @@ const handler = (req, res) => {
   }
 
   // --- Actor spawning ---
+  if (url.pathname === '/api/map-click' && req.method === 'POST') {
+    void (async () => {
+      try {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const payload = JSON.parse(body || '{}');
+        const lat = Number(payload.lat);
+        const lon = Number(payload.lon);
+        const x = Number(payload.x);
+        const y = Number(payload.y);
+        const latText = Number.isFinite(lat) ? lat.toFixed(7) : 'n/a';
+        const lonText = Number.isFinite(lon) ? lon.toFixed(7) : 'n/a';
+        const xText = Number.isFinite(x) ? x.toFixed(2) : 'n/a';
+        const yText = Number.isFinite(y) ? y.toFixed(2) : 'n/a';
+        console.log(`[mapClick] lat=${latText} lon=${lonText} gazebo=(${xText}, ${yText})`);
+        sendJson(res, 200, { ok: true });
+      } catch (error) {
+        if (!res.headersSent) sendJson(res, 400, { error: error.message });
+      }
+    })();
+    return;
+  }
+
   if (url.pathname === '/api/actors/spawn' && req.method === 'POST') {
     void (async () => {
       let body = '';

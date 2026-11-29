@@ -73,6 +73,28 @@ services:
       - "${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}:/var/log/last_sim_run_logs:rw"
     restart: unless-stopped
 
+  walker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/apps/walker/entrypoint.sh"]
+    environment:
+      - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
+      - GZ_WORLD=${GZ_WORLD:-default}
+      - WALKER_ACTOR_ID=${WALKER_ACTOR_ID:-walker_0}
+      - WALKER_PORT=${WALKER_PORT:-8090}
+      - WALKER_SPAWN_X=${WALKER_SPAWN_X:-0}
+      - WALKER_SPAWN_Y=${WALKER_SPAWN_Y:-0}
+      - WALKER_SPAWN_Z=${WALKER_SPAWN_Z:-0}
+      - OSRM_URL=${OSRM_URL:-https://router.project-osrm.org}
+    stdin_open: true
+    tty: true
+    network_mode: host
+    volumes:
+      - "${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}:/var/log/last_sim_run_logs:rw"
+      - ./logs:/var/log/oulu-simulation
+    restart: unless-stopped
+
   # location-emitter:
   #   build:
   #     context: .
