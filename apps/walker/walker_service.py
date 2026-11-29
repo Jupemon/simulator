@@ -109,6 +109,7 @@ def spawn_actor():
     plugin_xml = f'''
       <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
         <follow_mode>path</follow_mode>
+        <vel_topic>/actor/{ACTOR_ID}/cmd_vel</vel_topic>
         <path_topic>/actor/{ACTOR_ID}/cmd_path</path_topic>
         <pose_topic>/actor/{ACTOR_ID}/pose</pose_topic>
         <linear_velocity>1.2</linear_velocity>
@@ -141,13 +142,20 @@ def spawn_actor():
     log(f'spawned actor in Gazebo at ({SPAWN_X}, {SPAWN_Y}, {SPAWN_Z})')
 
 
+last_pose_read_error = None
+
+
 def read_pose():
+    global last_pose_read_error
     topic = f'/actor/{ACTOR_ID}/pose'
-    cmd = f'timeout 2s {GZ_BIN} topic -t {shlex.quote(topic)} -m gz.msgs.Pose -e -n 1 2>/dev/null'
+    cmd = f'timeout 2s {GZ_BIN} topic -t {shlex.quote(topic)} -m gz.msgs.Pose -e -n 1'
     proc = run_cmd(cmd, timeout=5)
     out = proc.stdout
     if not out:
+        err = (proc.stderr or '').strip()
+        last_pose_read_error = err or f'no output (exit {proc.returncode})'
         return None
+    last_pose_read_error = None
     def num(label):
         import re
         m = re.search(label + r'\s*:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)', out)
@@ -155,8 +163,12 @@ def read_pose():
     x = num(r'\bx')
     y = num(r'\by')
     z = num(r'\bz')
-    if x is None or y is None or z is None:
+    if x is None or y is None:
+        snippet = ' '.join(out.strip().split())[:200]
+        last_pose_read_error = f'unparseable pose output: {snippet}'
         return None
+    if z is None:
+        z = 0.0
     import re
     ow = re.search(r'orientation[\s\S]*?\bw\s*:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)', out)
     ox = re.search(r'orientation[\s\S]*?\bx\s*:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)', out)
@@ -325,14 +337,49 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def pose_loop():
+    last_pose_log = 0.0
+    last_wait_log = 0.0
+    ever_seen_pose = False
     while True:
         try:
             pose = read_pose()
+            now = time.time()
             if pose:
+                reached_target = None
                 with state_lock:
                     state['pose'] = pose
-                    if state['status'] == 'starting':
+                    was_status = state['status']
+                    if state['status'] in ('starting', 'spawning', 'error'):
+                        if state['status'] == 'error':
+                            log(f'pose received while status=error ({state.get("statusError")}); marking actor ready')
                         state['status'] = 'ready'
+                        state['statusError'] = None
+                    target = state.get('target')
+                    if target and state.get('status') == 'ready':
+                        dx = pose['x'] - float(target.get('x', pose['x']))
+                        dy = pose['y'] - float(target.get('y', pose['y']))
+                        if dx * dx + dy * dy <= 0.5 * 0.5:
+                            reached_target = target
+                            state['target'] = None
+                            state['waypoint'] = None
+                            state['path'] = []
+                if reached_target is not None:
+                    log(f'reached target ({reached_target.get("x")}, {reached_target.get("y")}); cleared waypoint/path')
+                if not ever_seen_pose:
+                    log(f'first pose received: x={pose["x"]:.2f} y={pose["y"]:.2f} z={pose["z"]:.2f} heading={pose["heading"]:.1f}')
+                    ever_seen_pose = True
+                    last_pose_log = now
+                elif now - last_pose_log >= 30:
+                    log(f'pose ok: x={pose["x"]:.2f} y={pose["y"]:.2f} z={pose["z"]:.2f} status={state.get("status")}')
+                    last_pose_log = now
+            else:
+                if not ever_seen_pose and now - last_wait_log >= 10:
+                    with state_lock:
+                        st = state.get('status')
+                    err = last_pose_read_error
+                    err_text = f', last_error={err}' if err else ''
+                    log(f'waiting for actor pose on /actor/{ACTOR_ID}/pose (GZ_PARTITION={GZ_PARTITION}, status={st}{err_text})')
+                    last_wait_log = now
         except Exception as e:
             log(f'pose poll error: {e}')
         time.sleep(1.0)

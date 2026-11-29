@@ -742,9 +742,13 @@
             if (!marker.getElement().isConnected) marker.addTo(map);
           }
           if (actor.pose && Array.isArray(actor.path) && actor.path.length >= 2) {
+            const coords = actor.path.map((p) => gazeboToLatLon(Number(p.x), Number(p.y)));
+            // Keep the rendered route anchored to the actor's current position so
+            // it doesn't appear to trail back to the original spawn/start point.
+            coords[0] = gazeboToLatLon(actor.pose.x, actor.pose.y);
             routes.push({
               type: 'Feature',
-              geometry: { type: 'LineString', coordinates: actor.path.map((p) => gazeboToLatLon(Number(p.x), Number(p.y))) },
+              geometry: { type: 'LineString', coordinates: coords },
               properties: { kind: 'actor', id: actor.actorId },
             });
           } else if (actor.pose) {
@@ -797,8 +801,8 @@
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || `Move failed (${res.status})`);
         console.log('[actorMove] response', result);
-        // Server/walker container is authoritative; dashboard will refresh path/target.
-        updateWaypointLayers();
+        // Actor container/walker service is authoritative for target/path.
+        // Drone Master UI only renders what arrives via dashboard state.
         setText(actorMessage, `${actorId} moving to (${target.x.toFixed(1)}, ${target.y.toFixed(1)})`);
       } catch (error) {
         console.error('[actorMove] failed', error);
@@ -1167,8 +1171,24 @@
       });
     }
 
+    function ensureGroundProbeLayer() {
+      if (!map || !map.isStyleLoaded()) return false;
+      if (!map.getSource('ground-probe-point')) {
+        map.addSource('ground-probe-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      }
+      if (!map.getLayer('ground-probe-circle')) {
+        map.addLayer({ id: 'ground-probe-circle', type: 'circle', source: 'ground-probe-point', paint: { 'circle-radius': 7, 'circle-color': '#ffcc4d', 'circle-stroke-color': '#3a2a00', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } });
+      }
+      try { map.moveLayer('ground-probe-circle'); } catch {}
+      return true;
+    }
+
     function setGroundProbePoint(lngLat) {
-      if (!map || !map.getSource('ground-probe-point')) return;
+      if (!map) return;
+      if (!ensureGroundProbeLayer()) {
+        map.once('load', () => setGroundProbePoint(lngLat));
+        return;
+      }
       const features = lngLat ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat[0], lngLat[1]] }, properties: {} }] : [];
       map.getSource('ground-probe-point').setData({ type: 'FeatureCollection', features });
       try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {}

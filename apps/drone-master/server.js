@@ -354,13 +354,17 @@ async function containerExists(name) {
 async function stopAndRemoveContainer(name) {
   try {
     await runDocker(['stop', '-t', '5', name]);
-  } catch {
-    // Already stopped or not running.
+  } catch (error) {
+    if (!/No such container|is not running/i.test(error.message || '')) {
+      console.warn(`[stopAndRemoveContainer] stop ${name}: ${error.message}`);
+    }
   }
   try {
     await runDocker(['rm', '-f', name]);
-  } catch {
-    // Already removed.
+  } catch (error) {
+    if (!/No such container|already in progress|removal of container/i.test(error.message || '')) {
+      console.warn(`[stopAndRemoveContainer] rm ${name}: ${error.message}`);
+    }
   }
 }
 
@@ -723,15 +727,14 @@ async function readDronePose(droneId) {
     return m ? Number(m[1]) : NaN;
   };
   const x = num('x'); const y = num('y'); const z = num('z');
-  const qx = num('x',); // orientation handled below
-  // Parse orientation block more carefully
   const ox = (topicOut.match(/orientation[\s\S]*?x\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
   const oy = (topicOut.match(/orientation[\s\S]*?y\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
   const oz = (topicOut.match(/orientation[\s\S]*?z\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
   const ow = (topicOut.match(/orientation[\s\S]*?w\s*:\s*([-+]?[\d.eE+-]+)/) || [])[1];
-  if (![x, y, z].every(Number.isFinite)) {
+  if (![x, y].every(Number.isFinite)) {
     throw new Error(`Could not read pose for ${droneId} via model or actor topic`);
   }
+  const zVal = Number.isFinite(z) ? z : 0;
   let yaw = 0;
   if ([ox, oy, oz, ow].every((v) => v !== undefined && Number.isFinite(Number(v)))) {
     const qxx = Number(ox), qyy = Number(oy), qzz = Number(oz), qww = Number(ow);
@@ -740,7 +743,7 @@ async function readDronePose(droneId) {
     yaw = Math.atan2(sinyCosp, cosyCosp);
   }
   return {
-    x, y, z,
+    x, y, z: zVal,
     heading: (90 - yaw * 180 / Math.PI + 360) % 360,
     updatedAt: new Date().toISOString(),
   };
@@ -1068,10 +1071,14 @@ async function deleteActor(actorId) {
   const entry = actors.get(actorId);
   if (!entry) throw new Error(`Actor ${actorId} is not registered.`);
   if (entry.status === 'spawning') throw new Error(`Actor ${actorId} is still spawning.`);
+  entry.status = 'stopping';
+  broadcastDashboard();
   if (entry.walkerContainerName) {
     try { await stopAndRemoveContainer(entry.walkerContainerName); } catch (e) { console.warn(`[deleteActor] Failed to remove walker container ${entry.walkerContainerName}: ${e.message}`); }
   }
   try { await runGazeboRemove(actorId, 8); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo actor ${actorId}: ${e.message}`); }
+  latestPoses.delete(actorId);
+  lastDronePositionLogAt.delete(actorId);
   actors.delete(actorId);
   broadcastDashboard();
   console.log(`[deleteActor] Removed ${actorId}`);
@@ -1344,6 +1351,7 @@ async function runGazeboActorSpawn(actorId, x, y, z) {
   const pluginXml = `
       <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
         <follow_mode>path</follow_mode>
+        <vel_topic>/actor/${actorId}/cmd_vel</vel_topic>
         <path_topic>${pathTopic}</path_topic>
         <pose_topic>${poseTopic}</pose_topic>
         <linear_velocity>1.2</linear_velocity>
@@ -1755,15 +1763,34 @@ async function pollDronePose() {
     await Promise.all([...actors.values()].filter((entry) => entry.status !== 'stopping').map(async (entry) => {
       try {
         if (entry.walkerPort) {
-          const res = await fetch(`http://127.0.0.1:${entry.walkerPort}/state`, { signal: AbortSignal.timeout(2000) });
-          if (res.ok) {
-            const st = await res.json();
-            if (st.pose) { entry.pose = st.pose; latestPoses.set(entry.actorId, st.pose); }
-            if (Array.isArray(st.path)) entry.path = st.path;
-            if (st.target !== undefined) entry.target = st.target;
-            if (st.status === 'ready' || st.status === 'spawning' || st.status === 'error') entry.status = st.status;
-            if (st.statusError !== undefined) entry.statusError = st.statusError;
+          let walkerState = null;
+          try {
+            const res = await fetch(`http://127.0.0.1:${entry.walkerPort}/state`, { signal: AbortSignal.timeout(2000) });
+            if (res.ok) walkerState = await res.json();
+          } catch (error) {
+            lastDronePoseQueryErrors.set(entry.actorId, error.message);
+          }
+
+          if (walkerState) {
+            if (walkerState.pose) { entry.pose = walkerState.pose; latestPoses.set(entry.actorId, walkerState.pose); }
+            if (Array.isArray(walkerState.path)) entry.path = walkerState.path;
+            if (walkerState.target !== undefined) entry.target = walkerState.target;
+            if (['ready', 'spawning', 'starting', 'error'].includes(walkerState.status)) entry.status = walkerState.status;
+            if (walkerState.statusError !== undefined) entry.statusError = walkerState.statusError;
             lastDronePoseQueryErrors.delete(entry.actorId);
+          }
+
+          // Walker may be slow/unreachable while the actor already exists in Gazebo.
+          // Fall back to direct Gazebo pose so the UI can still show the actor.
+          if (!entry.pose) {
+            try {
+              const pose = await readDronePose(entry.actorId);
+              latestPoses.set(entry.actorId, pose);
+              entry.pose = pose;
+              lastDronePoseQueryErrors.delete(entry.actorId);
+            } catch (error) {
+              if (!walkerState) lastDronePoseQueryErrors.set(entry.actorId, error.message);
+            }
           }
         } else {
           const pose = await readDronePose(entry.actorId);
@@ -1819,12 +1846,14 @@ async function reapStoppedDroneContainers() {
         containerState = null;
       }
       if (containerState?.Running) continue;
+      const status = String(containerState?.Status || '').toLowerCase();
+      if (containerState && ['created', 'starting', 'restarting', 'paused', 'removing'].includes(status)) continue;
 
       const exitCode = containerState?.ExitCode;
       const reason = containerState?.OOMKilled
         ? `PX4 container ${entry.containerName} was OOM-killed (exit ${exitCode})`
         : containerState
-          ? `PX4 container ${entry.containerName} exited (exit ${exitCode})${containerState.Error ? `: ${containerState.Error}` : ''}`
+          ? `PX4 container ${entry.containerName} ${status || 'stopped'} (exit ${exitCode})${containerState.Error ? `: ${containerState.Error}` : ''}`
           : `PX4 container ${entry.containerName} disappeared`;
       entry.status = 'error';
       entry.statusError = reason;
@@ -1847,9 +1876,59 @@ async function reapStoppedDroneContainers() {
   }
 }
 
+let actorContainerMonitorRunning = false;
+async function reapStoppedActorContainers() {
+  if (actorContainerMonitorRunning) return;
+  actorContainerMonitorRunning = true;
+  try {
+    for (const entry of actors.values()) {
+      if (!entry.walkerContainerName || ['stopping', 'error'].includes(entry.status)) continue;
+      let containerState;
+      try {
+        containerState = JSON.parse(await runDocker([
+          'inspect', '--format', '{{json .State}}', entry.walkerContainerName,
+        ]));
+      } catch (error) {
+        if (!/No such container|No such object/i.test(error.message)) continue;
+        containerState = null;
+      }
+      if (containerState?.Running) continue;
+      const status = String(containerState?.Status || '').toLowerCase();
+      if (containerState && ['created', 'starting', 'restarting', 'paused', 'removing'].includes(status)) continue;
+
+      const exitCode = containerState?.ExitCode;
+      const reason = containerState?.OOMKilled
+        ? `Walker container ${entry.walkerContainerName} was OOM-killed (exit ${exitCode})`
+        : containerState
+          ? `Walker container ${entry.walkerContainerName} ${status || 'stopped'} (exit ${exitCode})${containerState.Error ? `: ${containerState.Error}` : ''}`
+          : `Walker container ${entry.walkerContainerName} disappeared`;
+      entry.status = 'error';
+      entry.statusError = reason;
+      entry.path = [];
+      entry.target = null;
+      try {
+        await runGazeboRemove(entry.actorId, 8);
+        entry.pose = null;
+        console.warn(`[reapStoppedActorContainers] Removed ${entry.actorId} from Gazebo after ${reason}`);
+      } catch (error) {
+        entry.statusError += `; Gazebo actor cleanup failed: ${error.message}`;
+        console.error(`[reapStoppedActorContainers] Could not remove ${entry.actorId}: ${error.message}`);
+      }
+      latestPoses.delete(entry.actorId);
+      lastDronePositionLogAt.delete(entry.actorId);
+      broadcastDashboard();
+    }
+  } finally {
+    actorContainerMonitorRunning = false;
+  }
+}
+
 const dronePollTimer = setInterval(() => { void pollDronePose(); }, config.dronePollMs);
 const gazeboDroneCountTimer = setInterval(() => { void refreshGazeboDroneCount(); }, 5000);
-const droneContainerMonitorTimer = setInterval(() => { void reapStoppedDroneContainers(); }, 3000);
+const droneContainerMonitorTimer = setInterval(() => {
+  void reapStoppedDroneContainers();
+  void reapStoppedActorContainers();
+}, 3000);
 
 // ---------------------------------------------------------------------------
 // WebSocket broadcast
