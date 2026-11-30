@@ -642,6 +642,7 @@
     function setWaypoint(lngLat) {
       const droneIds = [...selectedDroneIds];
       const actorIds = [...selectedActorIds];
+
       selectedDroneIds.clear();
       selectedDroneId = null;
       selectedActorIds.clear();
@@ -649,22 +650,15 @@
       actorPaths.clear();
 
       // Drone waypoint is client-side; actor waypoint/path come from walker container via server.
+      // Only update the shared drone waypoint when drones are part of this click,
+      // so actor-only moves don't clear an existing drone destination.
       if (droneIds.length > 0) {
         waypointLngLat = lngLat;
         waypointDroneIds = droneIds;
-      } else {
-        waypointLngLat = null;
-        waypointDroneIds = [];
       }
 
       render();
       updateWaypointLayers();
-      try {
-        const gz = latLonToGazebo([lngLat[0], lngLat[1]]);
-        console.log('[waypoint] green dot created', { lng: lngLat[0], lat: lngLat[1], gazebo: { x: gz.x, y: gz.y } });
-      } catch (error) {
-        console.log('[waypoint] green dot created', { lng: lngLat[0], lat: lngLat[1], error: error.message });
-      }
       for (const actorId of actorIds) {
         void planAndMoveActor(actorId, lngLat);
       }
@@ -672,12 +666,23 @@
 
     function ensureWaypointLayers() {
       if (!map || !map.isStyleLoaded()) return false;
+      if (!map.getSource('camera-cones')) {
+        map.addSource('camera-cones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      }
+      if (!map.getLayer('camera-cone-fill')) {
+        map.addLayer({ id: 'camera-cone-fill', type: 'fill', source: 'camera-cones', paint: { 'fill-color': '#4fd1ff', 'fill-opacity': 0.18 } });
+      }
+      if (!map.getLayer('camera-cone-outline')) {
+        map.addLayer({ id: 'camera-cone-outline', type: 'line', source: 'camera-cones', paint: { 'line-color': '#4fd1ff', 'line-width': 1.5, 'line-opacity': 0.7 } });
+      }
       if (!map.getSource('waypoint-routes')) {
         map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       }
       if (!map.getLayer('waypoint-route-lines')) {
         map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
       }
+      try { map.moveLayer('camera-cone-fill'); } catch {}
+      try { map.moveLayer('camera-cone-outline'); } catch {}
       try { map.moveLayer('waypoint-route-lines'); } catch {}
       return true;
     }
@@ -685,31 +690,99 @@
 
 
 
+    function buildCameraConeFeature(drone) {
+      const pose = drone?.pose;
+      const cam = drone?.camera;
+      if (!pose || !cam || !Number.isFinite(Number(pose.x)) || !Number.isFinite(Number(pose.y))) return null;
+      const x = Number(pose.x);
+      const y = Number(pose.y);
+      const z = Number.isFinite(Number(pose.z)) ? Number(pose.z) : 0;
+      const hfov = Number(cam.hfovRad);
+      const maxRange = Number(cam.rangeM);
+      const mountPitchDeg = Number(cam.mountPitchDeg || 0);
+      const headingDeg = Number.isFinite(Number(cam.heading)) ? Number(cam.heading) : Number(pose.heading || 0);
+      if (!Number.isFinite(hfov) || hfov <= 0 || !Number.isFinite(maxRange) || maxRange <= 0) return null;
+
+      const toRad = (deg) => deg * Math.PI / 180;
+      const dirPoint = (originX, originY, heading, dist) => {
+        const a = toRad(heading);
+        return gazeboToLatLon(originX + dist * Math.sin(a), originY + dist * Math.cos(a));
+      };
+
+      // Nadir/down camera: show ground footprint as a circle.
+      if (Math.abs(mountPitchDeg) >= 80) {
+        const alt = Math.max(0.5, z);
+        const radius = Math.min(maxRange, alt * Math.tan(hfov / 2));
+        const steps = 32;
+        const ring = [];
+        for (let i = 0; i <= steps; i++) {
+          const bearing = (i / steps) * 360;
+          const a = toRad(bearing);
+          ring.push(gazeboToLatLon(x + radius * Math.sin(a), y + radius * Math.cos(a)));
+        }
+        return { type: 'Feature', properties: { droneId: drone.droneId, kind: 'down' }, geometry: { type: 'Polygon', coordinates: [ring] } };
+      }
+
+      // Forward/angled camera: show a top-down wedge.
+      const halfDeg = (hfov * 180 / Math.PI) / 2;
+      const steps = 24;
+      const ring = [gazeboToLatLon(x, y)];
+      for (let i = 0; i <= steps; i++) {
+        const bearing = headingDeg - halfDeg + (i / steps) * (halfDeg * 2);
+        ring.push(dirPoint(x, y, bearing, maxRange));
+      }
+      ring.push(gazeboToLatLon(x, y));
+      return { type: 'Feature', properties: { droneId: drone.droneId, kind: 'forward' }, geometry: { type: 'Polygon', coordinates: [ring] } };
+    }
+
     function updateWaypointLayers() {
       if (!map) return;
-      if (!map.isStyleLoaded()) {
-        map.once('load', () => updateWaypointLayers());
-        return;
-      }
-      if (!ensureWaypointLayers()) return;
+
+      // HTML waypoint marker is a DOM overlay - it does not depend on the
+      // MapLibre style being loaded, so handle it first for immediate feedback.
       const waypoint = waypointLngLat;
       if (waypoint) {
         if (!waypointMarker) {
           const el = document.createElement('div');
           el.style.cssText = 'width:12px;height:12px;border-radius:50%;background:#43ed86;border:2px solid #092318;box-shadow:0 0 0 1px rgba(9,35,24,.35);pointer-events:none;';
-          waypointMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(waypoint).addTo(map);
+          waypointMarker = new maplibregl.Marker({
+            element: el,
+            anchor: 'center'
+          })
+            .setLngLat(waypoint)
+            .addTo(map);
         } else {
           waypointMarker.setLngLat(waypoint);
-          if (!waypointMarker.getElement().isConnected) waypointMarker.addTo(map);
+
+          if (!waypointMarker.getElement().isConnected) {
+            waypointMarker.addTo(map);
+          }
         }
       } else if (waypointMarker) {
         waypointMarker.remove();
         waypointMarker = null;
       }
+      try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {}
+
+      // GeoJSON sources/layers need the style loaded to be created, but
+      // existing sources can be updated even while isStyleLoaded() is false
+      // (e.g. during raster tile loads). Skipping updates on that condition
+      // leaves lines/cones stale until a pan/zoom triggers another render.
+      if (map.isStyleLoaded()) {
+        if (!ensureWaypointLayers()) return;
+      } else if (!map.getSource('camera-cones') || !map.getSource('waypoint-routes')) {
+        return;
+      }
 
       const drones = state.drones || [];
       const actors = state.actors || [];
       const routes = [];
+      const cameraCones = [];
+      for (const drone of drones) {
+        if (!drone.camera || !drone.pose) continue;
+        const feat = buildCameraConeFeature(drone);
+        if (feat) cameraCones.push(feat);
+      }
 
       // Drone waypoint routes (client-side waypoint)
       if (waypoint) {
@@ -764,19 +837,33 @@
         if (!seenActorTargets.has(actorId)) { marker.remove(); actorWaypointMarkers.delete(actorId); }
       }
 
+      if (map.getSource('camera-cones')) {
+        map.getSource('camera-cones').setData({ type: 'FeatureCollection', features: cameraCones });
+      }
       map.getSource('waypoint-routes').setData({ type: 'FeatureCollection', features: routes });
-      const repaint = () => { try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {} };
+      const hasCameraCones = cameraCones.length > 0;
+      const shouldRepaint = !!waypointLngLat || seenActorTargets.size > 0 || hasCameraCones;
+      if (waypointRepaintFrame) { cancelAnimationFrame(waypointRepaintFrame); waypointRepaintFrame = null; }
+      try { map.repaint = shouldRepaint; } catch {}
+      const repaint = () => {
+        try {
+          if (typeof map.triggerRepaint === 'function') map.triggerRepaint();
+        } catch {}
+      };
       repaint();
       requestAnimationFrame(repaint);
       setTimeout(repaint, 60);
       setTimeout(repaint, 250);
-      const shouldLoop = !!waypointLngLat || seenActorTargets.size > 0;
-      if (waypointRepaintFrame) { cancelAnimationFrame(waypointRepaintFrame); waypointRepaintFrame = null; }
-      if (shouldLoop) {
+      if (shouldRepaint) {
         const loop = () => {
           if (!map) { waypointRepaintFrame = null; return; }
           const hasActorTargets = (state.actors || []).some((a) => a.target && Number.isFinite(Number(a.target.x)));
-          if (!waypointLngLat && !hasActorTargets) { waypointRepaintFrame = null; return; }
+          const hasCameraOverlay = (state.drones || []).some((d) => d.camera && d.pose);
+          if (!waypointLngLat && !hasActorTargets && !hasCameraOverlay) {
+            waypointRepaintFrame = null;
+            try { map.repaint = false; } catch {}
+            return;
+          }
           repaint();
           waypointRepaintFrame = requestAnimationFrame(loop);
         };
@@ -873,12 +960,26 @@
       map.on('load', () => {
         applyConfiguredBounds();
         updateOutsideMask();
+        map.addSource('camera-cones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addSource('waypoint-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
         map.addSource('ground-probe-point', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({ id: 'camera-cone-fill', type: 'fill', source: 'camera-cones', paint: { 'fill-color': '#4fd1ff', 'fill-opacity': 0.18 } });
+        map.addLayer({ id: 'camera-cone-outline', type: 'line', source: 'camera-cones', paint: { 'line-color': '#4fd1ff', 'line-width': 1.5, 'line-opacity': 0.7 } });
         map.addLayer({ id: 'waypoint-route-lines', type: 'line', source: 'waypoint-routes', paint: { 'line-color': '#43ed86', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': 0.95 } });
         map.addLayer({ id: 'ground-probe-circle', type: 'circle', source: 'ground-probe-point', paint: { 'circle-radius': 7, 'circle-color': '#ffcc4d', 'circle-stroke-color': '#3a2a00', 'circle-stroke-width': 2, 'circle-opacity': 0.95 } });
         updateMarkerPositions();
         updateWaypointLayers();
+      });
+      // If the style was unavailable during earlier updates, refresh GeoJSON
+      // overlays when it becomes ready. Registered once to avoid duplicates.
+      map.on('style.load', () => {
+        updateWaypointLayers();
+      });
+      // GeoJSON source updates are async; force a repaint when route/cone data arrives.
+      map.on('sourcedata', (e) => {
+        if (e.sourceId === 'waypoint-routes' || e.sourceId === 'camera-cones') {
+          try { if (typeof map.triggerRepaint === 'function') map.triggerRepaint(); } catch {}
+        }
       });
       map.on('click', (event) => {
         if (boxSelectionMode || Date.now() < suppressWaypointUntil || activeTouchPointers.size || event.originalEvent?.target?.closest?.('.map-marker')) return;

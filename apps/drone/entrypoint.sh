@@ -320,6 +320,15 @@ cleanup() {
       echo "[$DRONE_NAME] gz CLI not found; could not remove Gazebo model ${DRONE_GAZEBO_MODEL_NAME}"
     fi
 
+    if [ -n "${DRONE_MASTER_URL:-}" ]; then
+      local dm_url="${DRONE_MASTER_URL%/}/api/drones/${DRONE_MODEL}/${DRONE_INSTANCE}?source=entrypoint"
+      if curl -ksS --max-time 5 -X DELETE "$dm_url" >/dev/null 2>&1; then
+        echo "[$DRONE_NAME] Deregistered from drone master"
+      else
+        echo "[$DRONE_NAME] WARNING: Failed to deregister from drone master at $dm_url"
+      fi
+    fi
+
     if [ -n "$CRASH_PID" ]; then
       kill "$CRASH_PID" 2>/dev/null || true
     fi

@@ -280,6 +280,13 @@ const spawnableDroneModels = [
   'x500_vision',
 ];
 
+// Camera metadata for map visualization (top-down view cone).
+// hfov/range come from the mono_cam sensor override; mount pitch/yaw are relative to base_link.
+const CAMERA_MODEL_CONFIG = {
+  x500_mono_cam: { hfovRad: 1.74, rangeM: 100, mountPitchDeg: 0, mountYawDeg: 0 },
+  x500_mono_cam_down: { hfovRad: 1.74, rangeM: 100, mountPitchDeg: 90, mountYawDeg: 0 },
+};
+
 // ---------------------------------------------------------------------------
 // Clickable spawn spots on the map (Gazebo world coordinates, meters).
 // ---------------------------------------------------------------------------
@@ -590,6 +597,7 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
     '-e', `MAVLINK_LOCAL_PORT=${mavlinkLocalPort}`,
     '-e', `QGC_HOST=${config.qgcHost}`,
     '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
+    '-e', `DRONE_MASTER_URL=${config.sslKeyPath && config.sslCertPath ? 'https' : 'http'}://127.0.0.1:${config.port}`,
     config.Image,
   ]);
 
@@ -624,6 +632,7 @@ async function startWalkerContainer(instance, actorId, x, y, z) {
     '-e', `MAP_MAX_Y=${config.mapMaxY}`,
     '-e', `OSRM_URL=${process.env.OSRM_URL || 'https://router.project-osrm.org'}`,
     '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
+    '-e', `DRONE_MASTER_URL=${config.sslKeyPath && config.sslCertPath ? 'https' : 'http'}://127.0.0.1:${config.port}`,
   ];
   await runDocker([
     'run', '-d',
@@ -872,6 +881,16 @@ async function waitForPx4Ready(containerName, droneId, deadlineMs) {
 // ---------------------------------------------------------------------------
 
 function droneEntrySnapshot(entry) {
+  const cameraCfg = CAMERA_MODEL_CONFIG[entry.model];
+  const camera = cameraCfg ? {
+    hfovRad: cameraCfg.hfovRad,
+    rangeM: cameraCfg.rangeM,
+    mountPitchDeg: cameraCfg.mountPitchDeg,
+    mountYawDeg: cameraCfg.mountYawDeg,
+    heading: entry.pose && Number.isFinite(Number(entry.pose.heading))
+      ? (Number(entry.pose.heading) + cameraCfg.mountYawDeg + 360) % 360
+      : null,
+  } : null;
   return {
     model: entry.model,
     instance: entry.instance,
@@ -883,6 +902,7 @@ function droneEntrySnapshot(entry) {
     px4Ready: entry.px4Ready,
     lastCommand: entry.lastCommand,
     commandStatus: entry.commandStatus,
+    camera,
   };
 }
 
@@ -1067,21 +1087,27 @@ function beginSpawnActor(x, y, z = 0) {
   return { actorId, entry, operation };
 }
 
-async function deleteActor(actorId) {
+async function deleteActor(actorId, opts = {}) {
   const entry = actors.get(actorId);
-  if (!entry) throw new Error(`Actor ${actorId} is not registered.`);
-  if (entry.status === 'spawning') throw new Error(`Actor ${actorId} is still spawning.`);
+  const deregisterOnly = opts.deregisterOnly === true;
+  if (!entry) {
+    if (deregisterOnly) return { actorId, alreadyGone: true };
+    throw new Error(`Actor ${actorId} is not registered.`);
+  }
+  if (entry.status === 'spawning' && !deregisterOnly) throw new Error(`Actor ${actorId} is still spawning.`);
   entry.status = 'stopping';
   broadcastDashboard();
-  if (entry.walkerContainerName) {
-    try { await stopAndRemoveContainer(entry.walkerContainerName); } catch (e) { console.warn(`[deleteActor] Failed to remove walker container ${entry.walkerContainerName}: ${e.message}`); }
+  if (!deregisterOnly) {
+    if (entry.walkerContainerName) {
+      try { await stopAndRemoveContainer(entry.walkerContainerName); } catch (e) { console.warn(`[deleteActor] Failed to remove walker container ${entry.walkerContainerName}: ${e.message}`); }
+    }
+    try { await runGazeboRemove(actorId, 8); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo actor ${actorId}: ${e.message}`); }
   }
-  try { await runGazeboRemove(actorId, 8); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo actor ${actorId}: ${e.message}`); }
   latestPoses.delete(actorId);
   lastDronePositionLogAt.delete(actorId);
   actors.delete(actorId);
   broadcastDashboard();
-  console.log(`[deleteActor] Removed ${actorId}`);
+  console.log(`[deleteActor] ${deregisterOnly ? 'Deregistered' : 'Removed'} ${actorId}`);
   return { actorId };
 }
 
@@ -1257,11 +1283,15 @@ async function spawnDrone(spotId, model) {
   return await operation;
 }
 
-async function deleteDrone(model, instance = 0) {
+async function deleteDrone(model, instance = 0, opts = {}) {
   const droneId = `${model}_${instance}`;
-  console.log(`[deleteDrone] Deleting ${droneId}`);
+  const deregisterOnly = opts.deregisterOnly === true;
+  console.log(`[deleteDrone] ${deregisterOnly ? 'Deregistering' : 'Deleting'} ${droneId}`);
   const entry = [...drones.values()].find((e) => e.droneId === droneId);
-  if (!entry) throw new Error(`Drone ${droneId} is not registered.`);
+  if (!entry) {
+    if (deregisterOnly) return { model, instance, alreadyGone: true };
+    throw new Error(`Drone ${droneId} is not registered.`);
+  }
   entry.status = 'stopping';
   broadcastDashboard();
 
@@ -1275,21 +1305,25 @@ async function deleteDrone(model, instance = 0) {
     telemetryClients.delete(droneId);
   }
 
-  if (entry.containerName) {
-    console.log(`[deleteDrone] Stopping and removing container ${entry.containerName}`);
-    await stopAndRemoveContainer(entry.containerName);
-  }
+  if (!deregisterOnly) {
+    if (entry.containerName) {
+      console.log(`[deleteDrone] Stopping and removing container ${entry.containerName}`);
+      await stopAndRemoveContainer(entry.containerName);
+    }
 
-  try {
-    await runGazeboRemove(droneId);
-  } catch (error) {
-    console.error(`[deleteDrone] Failed to remove Gazebo model ${droneId}: ${error.message}`);
+    try {
+      await runGazeboRemove(droneId);
+    } catch (error) {
+      console.error(`[deleteDrone] Failed to remove Gazebo model ${droneId}: ${error.message}`);
+    }
   }
 
   drones.delete(droneId);
+  latestPoses.delete(droneId);
+  lastDronePositionLogAt.delete(droneId);
   await refreshGazeboDroneCount();
   broadcastDashboard();
-  console.log(`[deleteDrone] ${droneId} deleted successfully`);
+  console.log(`[deleteDrone] ${droneId} ${deregisterOnly ? 'deregistered' : 'deleted'} successfully`);
   return { model, instance };
 }
 
@@ -2248,7 +2282,8 @@ const handler = (req, res) => {
   const actorDeleteReq = /^\/api\/actors\/([^/]+)$/.exec(url.pathname);
   if (actorDeleteReq && req.method === 'DELETE') {
     const actorId = decodeURIComponent(actorDeleteReq[1]);
-    void deleteActor(actorId)
+    const deregisterOnly = url.searchParams.get('source') === 'entrypoint';
+    void deleteActor(actorId, { deregisterOnly })
       .then((result) => sendJson(res, 200, { ...result, actors: actorControlSnapshot() }))
       .catch((error) => sendJson(res, 500, { error: error.message, actors: actorControlSnapshot() }));
     return;
@@ -2259,8 +2294,9 @@ const handler = (req, res) => {
   if (deleteReq && req.method === 'DELETE') {
     const model = decodeURIComponent(deleteReq[1]);
     const instance = Number(deleteReq[2]);
-    console.log(`[HTTP] DELETE /api/drones/${model}/${instance}`);
-    const operation = deleteDrone(model, instance);
+    const deregisterOnly = url.searchParams.get('source') === 'entrypoint';
+    console.log(`[HTTP] DELETE /api/drones/${model}/${instance}${deregisterOnly ? ' (entrypoint deregister)' : ''}`);
+    const operation = deleteDrone(model, instance, { deregisterOnly });
     void operation
       .then((result) => {
         console.log(`[HTTP] DELETE /api/drones/${model}/${instance}: success`);
