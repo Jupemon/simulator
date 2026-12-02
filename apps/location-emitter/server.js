@@ -1,5 +1,4 @@
-import http from 'node:http';
-import https from 'node:https';
+import { createWebServer } from '../common/ssl.js';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -797,13 +796,12 @@ const handler = (req, res) => {
     res.end('UI unavailable');
   });
 };
-let server;
-if (process.env.SSL_KEY_PATH && process.env.SSL_CERT_PATH) {
-  const [key, cert] = await Promise.all([readFile(process.env.SSL_KEY_PATH), readFile(process.env.SSL_CERT_PATH)]);
-  server = https.createServer({ key, cert }, handler);
-} else {
-  server = http.createServer(handler);
-}
+const { server, protocol } = await createWebServer({
+  keyPath: process.env.SSL_KEY_PATH,
+  certPath: process.env.SSL_CERT_PATH,
+  handler,
+  name: 'location-emitter',
+});
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (socket) => {
@@ -1017,7 +1015,7 @@ async function pollDronePose() {
   }
 }
 
-const protocol = process.env.SSL_KEY_PATH && process.env.SSL_CERT_PATH ? 'https' : 'http';
+// protocol determined during server creation
 try {
   await discoverExistingDrones();
 } catch (error) {

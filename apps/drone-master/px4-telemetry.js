@@ -46,9 +46,11 @@ export class Px4Telemetry {
     this.heartbeatReceived = false;
     this.position = null; // { lat, lon, alt, relativeAlt, hdg, ... }
     this.homePosition = null; // { lat, lon, alt, ... }
+    this.targetPosition = null; // { lat, lon, alt, coordinateFrame, typeMask }
     this.buffer = Buffer.alloc(0);
 
     this.onPosition = null;   // (position) => void
+    this.onTargetPosition = null; // (targetPosition|null) => void
     this.onConnect = null;    // () => void
     this.onDisconnect = null; // () => void
     this.onLog = null;        // (msg) => void
@@ -156,6 +158,17 @@ export class Px4Telemetry {
               this.heartbeatReceived = true;
               this.connected = true;
               this._log(`MAVLink link up (sys ${frame.sysId}, comp ${frame.compId})`);
+              // Request target position updates so the UI can show where the drone is heading.
+              this._send(
+                mavlink.MAV_MSG_ID.COMMAND_LONG,
+                mavlink.buildCommandLong(
+                  this.targetSystemId,
+                  this.targetComponentId,
+                  mavlink.MAV_CMD.SET_MESSAGE_INTERVAL,
+                  0,
+                  [mavlink.MAV_MSG_ID.POSITION_TARGET_GLOBAL_INT, 1000000, 0, 0, 0, 0, 0]
+                )
+              );
               if (this.onConnect) this.onConnect();
             }
             break;
@@ -164,6 +177,33 @@ export class Px4Telemetry {
             this.position = mavlink.parseGlobalPositionInt(frame.payload);
             if (this.onPosition) this.onPosition(this.position);
             break;
+
+          case mavlink.MAV_MSG_ID.POSITION_TARGET_GLOBAL_INT: {
+            const target = mavlink.parsePositionTargetGlobalInt(frame.payload);
+            // type_mask bits: 1=x(lat) ignore, 2=y(lon) ignore, 4=z(alt) ignore
+            const hasLatLon = target && !(target.typeMask & 1) && !(target.typeMask & 2)
+              && Number.isFinite(target.lat) && Number.isFinite(target.lon)
+              && !(target.lat === 0 && target.lon === 0);
+            const nextTarget = hasLatLon ? {
+              lat: target.lat,
+              lon: target.lon,
+              alt: (target.typeMask & 4) ? null : target.alt,
+              coordinateFrame: target.coordinateFrame,
+              typeMask: target.typeMask,
+            } : null;
+            const prev = this.targetPosition;
+            const changed = (!prev && nextTarget)
+              || (prev && !nextTarget)
+              || (prev && nextTarget && (prev.lat !== nextTarget.lat || prev.lon !== nextTarget.lon || prev.alt !== nextTarget.alt));
+            this.targetPosition = nextTarget;
+            if (changed) {
+              this._log(nextTarget
+                ? `target position: lat=${nextTarget.lat.toFixed(7)} lon=${nextTarget.lon.toFixed(7)} alt=${nextTarget.alt ?? 'n/a'}`
+                : 'target position cleared');
+              if (this.onTargetPosition) this.onTargetPosition(this.targetPosition);
+            }
+            break;
+          }
 
           case mavlink.MAV_MSG_ID.HOME_POSITION:
             this.homePosition = mavlink.parseHomePosition(frame.payload);
@@ -204,6 +244,72 @@ export class Px4Telemetry {
       mavlink.buildParamSet(this.targetSystemId, this.targetComponentId, paramId, value)
     );
     this._log(`PARAM_SET ${paramId}=${value}`);
+  }
+
+  /**
+   * Command the drone to fly to a global position.
+   * Uses MAV_CMD_DO_REPOSITION via COMMAND_INT.
+   */
+  goto(lat, lon, alt = 30) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      throw new Error('lat and lon must be finite numbers');
+    }
+    const safeAlt = Number.isFinite(alt) ? alt : 30;
+    this._send(
+      mavlink.MAV_MSG_ID.COMMAND_INT,
+      mavlink.buildCommandInt(
+        this.targetSystemId,
+        this.targetComponentId,
+        3, // MAV_FRAME_GLOBAL_RELATIVE_ALT
+        mavlink.MAV_CMD.DO_REPOSITION,
+        0,
+        0,
+        [-1, 1, 0, NaN], // speed=-1 default, bitmask=1(switch to guided/loiter as needed), radius=0, yaw=NaN
+        Math.round(lat * 1e7),
+        Math.round(lon * 1e7),
+        safeAlt
+      )
+    );
+    this._log(`goto lat=${lat.toFixed(7)} lon=${lon.toFixed(7)} alt=${safeAlt}`);
+  }
+
+  /**
+   * Arm the drone via MAV_CMD_COMPONENT_ARM_DISARM.
+   */
+  arm() {
+    this._send(
+      mavlink.MAV_MSG_ID.COMMAND_LONG,
+      mavlink.buildCommandLong(this.targetSystemId, this.targetComponentId, mavlink.MAV_CMD.COMPONENT_ARM_DISARM, 0, [1, 0, 0, 0, 0, 0, 0])
+    );
+    this._log('arm command sent');
+  }
+
+  /**
+   * Command takeoff via MAV_CMD_NAV_TAKEOFF. Arms first for convenience.
+   * @param {number} alt - takeoff altitude in meters (relative)
+   */
+  takeoff(alt = 10) {
+    const safeAlt = Number.isFinite(alt) ? alt : 10;
+    this.arm();
+    // Give PX4 a moment to process arm before takeoff command.
+    setTimeout(() => {
+      this._send(
+        mavlink.MAV_MSG_ID.COMMAND_LONG,
+        mavlink.buildCommandLong(this.targetSystemId, this.targetComponentId, mavlink.MAV_CMD.NAV_TAKEOFF, 0, [0, 0, 0, NaN, NaN, NaN, safeAlt])
+      );
+      this._log(`takeoff command sent alt=${safeAlt}`);
+    }, 500);
+  }
+
+  /**
+   * Command land via MAV_CMD_NAV_LAND.
+   */
+  land() {
+    this._send(
+      mavlink.MAV_MSG_ID.COMMAND_LONG,
+      mavlink.buildCommandLong(this.targetSystemId, this.targetComponentId, mavlink.MAV_CMD.NAV_LAND, 0, [0, 0, 0, NaN, 0, 0, 0])
+    );
+    this._log('land command sent');
   }
 
   /**

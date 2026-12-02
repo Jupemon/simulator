@@ -38,7 +38,7 @@ services:
   #     dockerfile: Dockerfile
   #   entrypoint: ["/opt/simulator/entrypoint-px4.sh"]
   #   environment:
-  #     - QGC_HOST=${QGC_HOST}
+  #     - QGC_HOST=${QGC_HOST:-127.0.0.1}
   #     - PX4_GZ_MODEL_POSE=5,20,30,0,0,0
   #   network_mode: host
   #   depends_on:
@@ -63,7 +63,7 @@ services:
       - VIDEO_INPUT_PORT=5600
       - VIDEO_OUTPUT_PORT=5600
       - TCP_COMMAND_PORT=9999
-      - QGC_HOST=${QGC_HOST}
+      - QGC_HOST=${QGC_HOST:-127.0.0.1}
     stdin_open: true
     tty: true
     network_mode: host
@@ -101,7 +101,7 @@ services:
   #     dockerfile: Dockerfile
   #   entrypoint: ["/opt/simulator/entrypoint-location-emitter.sh"]
   #   environment:
-  #     - QGC_HOST=${QGC_HOST}
+  #     - QGC_HOST=${QGC_HOST:-127.0.0.1}
   #     - VIDEO_ENABLED=false
   #     - PORT=8080
   #     - SSL_KEY_PATH=${SSL_KEY_PATH:-}
@@ -118,7 +118,7 @@ services:
       dockerfile: Dockerfile
     entrypoint: ["/opt/simulator/apps/drone-master/entrypoint.sh"]
     environment:
-      - QGC_HOST=${QGC_HOST}
+      - QGC_HOST=${QGC_HOST:-127.0.0.1}
       - PORT=8081
       - SSL_KEY_PATH=${SSL_KEY_PATH:-}
       - SSL_CERT_PATH=${SSL_CERT_PATH:-}
@@ -143,8 +143,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./logs:/var/log/oulu-simulation
       - ./assets:/opt/simulator/assets:ro
-      - ./lan-key.pem:/home/juho/simulator/lan-key.pem:ro
-      - ./lan-cert.pem:/home/juho/simulator/lan-cert.pem:ro
+      - ./certs:/opt/simulator/certs:ro
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
     restart: unless-stopped
 
@@ -154,7 +153,7 @@ services:
   #     dockerfile: Dockerfile
   #   entrypoint: ["/opt/simulator/entrypoint-camera-overlay.sh"]
   #   environment:
-  #     - QGC_HOST=${QGC_HOST}
+  #     - QGC_HOST=${QGC_HOST:-127.0.0.1}
   #   stdin_open: true
   #   tty: true
   #   network_mode: host
@@ -213,7 +212,7 @@ services:
   #     dockerfile: Dockerfile
   #   entrypoint: ["/opt/simulator/entrypoint-monitor.sh"]
   #   environment:
-  #     - QGC_HOST=${QGC_HOST}
+  #     - QGC_HOST=${QGC_HOST:-127.0.0.1}
   #   stdin_open: true
   #   tty: true
   #   network_mode: host

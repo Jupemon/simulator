@@ -55,7 +55,10 @@ const MAV_MSG_ID = {
   MISSION_COUNT: 44,
   MISSION_ACK: 47,
   MISSION_REQUEST_INT: 51,
+  COMMAND_INT: 75,
+  COMMAND_LONG: 76,
   MISSION_ITEM_INT: 73,
+  POSITION_TARGET_GLOBAL_INT: 87,
   HOME_POSITION: 242,
 };
 
@@ -76,6 +79,9 @@ const CRC_EXTRA = {
   47: 153, // MISSION_ACK
   51: 196, // MISSION_REQUEST_INT
   73: 38,  // MISSION_ITEM_INT
+  75: 158, // COMMAND_INT
+  76: 152, // COMMAND_LONG
+  87: 150, // POSITION_TARGET_GLOBAL_INT
   242: 104, // HOME_POSITION
 };
 
@@ -320,6 +326,38 @@ function buildMissionRequestList(targetSystem, targetComponent, missionType) {
   return p;
 }
 
+function buildCommandLong(targetSystem, targetComponent, command, confirmation, params) {
+  const p = Buffer.allocUnsafe(33);
+  for (let i = 0; i < 7; i++) {
+    const v = params[i];
+    p.writeFloatLE(typeof v === 'number' ? v : 0, i * 4);
+  }
+  p.writeUInt16LE(command, 28);
+  p[30] = targetSystem & 0xff;
+  p[31] = targetComponent & 0xff;
+  p[32] = confirmation & 0xff;
+  return p;
+}
+
+function buildCommandInt(targetSystem, targetComponent, frame, command, current, autocontinue, params, x, y, z) {
+  const p = Buffer.allocUnsafe(35);
+  // Wire order: param1-4(f32), x(i32), y(i32), z(f32), command(u16), target_system(u8), target_component(u8), frame(u8), current(u8), autocontinue(u8)
+  for (let i = 0; i < 4; i++) {
+    const v = params[i];
+    p.writeFloatLE(typeof v === 'number' ? v : 0, i * 4);
+  }
+  p.writeInt32LE(Math.round(x), 16);
+  p.writeInt32LE(Math.round(y), 20);
+  p.writeFloatLE(z, 24);
+  p.writeUInt16LE(command, 28);
+  p[30] = targetSystem & 0xff;
+  p[31] = targetComponent & 0xff;
+  p[32] = frame & 0xff;
+  p[33] = current & 0xff;
+  p[34] = autocontinue & 0xff;
+  return p;
+}
+
 // ---------------------------------------------------------------------------
 // Message parsers
 // ---------------------------------------------------------------------------
@@ -398,12 +436,31 @@ function parseMissionRequestInt(payload) {
   };
 }
 
+function parsePositionTargetGlobalInt(payload) {
+  if (payload.length < 51) return null;
+  // Wire order: time_boot_ms(u32), lat_int(i32), lon_int(i32), alt(f32), vx(f32), vy(f32), vz(f32),
+  // afx(f32), afy(f32), afz(f32), yaw(f32), yaw_rate(f32), type_mask(u16), coordinate_frame(u8)
+  return {
+    timeBootMs: payload.readUInt32LE(0),
+    lat: payload.readInt32LE(4) / 1e7,
+    lon: payload.readInt32LE(8) / 1e7,
+    alt: payload.readFloatLE(12),
+    typeMask: payload.readUInt16LE(48),
+    coordinateFrame: payload[50],
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Command IDs (MAVLink common / PX4 extensions)
 // ---------------------------------------------------------------------------
 const MAV_CMD = {
+  NAV_TAKEOFF: 22,
+  NAV_LAND: 21,
+  COMPONENT_ARM_DISARM: 400,
   NAV_FENCE_POLYGON_VERTEX_INCLUSION: 5001,
   NAV_FENCE_POLYGON_VERTEX_EXCLUSION: 5002,
+  DO_REPOSITION: 192,
+  SET_MESSAGE_INTERVAL: 511,
 };
 
 export {
@@ -424,9 +481,12 @@ export {
   buildMissionItem,
   buildMissionItemInt,
   buildMissionRequestList,
+  buildCommandLong,
+  buildCommandInt,
   parseGlobalPositionInt,
   parseHomePosition,
   parseParamValue,
   parseMissionAck,
   parseMissionRequestInt,
+  parsePositionTargetGlobalInt,
 };

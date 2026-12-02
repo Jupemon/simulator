@@ -20,7 +20,7 @@ Open `http://localhost:8080` for the dashboard. On interactive startup, the
 launcher asks whether QGroundControl is on the simulation computer. Answer
 `y` to send MAVLink and video to that computer, or `n` and enter the other
 computer's IP/hostname (default: `192.168.1.205`). For a non-interactive run,
-set `QGC_HOST` to the desired target; it defaults to `host.docker.internal`.
+set `QGC_HOST` to the desired target; it defaults to `127.0.0.1` (localhost, the same computer running the simulation).
 
 ```bash
 QGC_HOST=192.168.1.20 start_simulation
@@ -49,11 +49,13 @@ and the tile provider use that name to find the running Gazebo world. Recreate
 any already-running drone containers too, so they receive the matching world
 name. To restore the default, unset both variables and recreate the services.
 
-The location emitter uses HTTP by default. Phone location APIs generally
-require HTTPS outside localhost. To provide a trusted certificate, set
-`SSL_KEY_PATH` and `SSL_CERT_PATH` to readable files on the host before
-starting; the launcher mounts them read-only and does not include them in the
-image or share folder.
+Web services use HTTPS when both `SSL_KEY_PATH` and `SSL_CERT_PATH` are set to
+readable certificate and key files inside the container. If either variable is
+empty, or the configured files cannot be read, the services fall back to HTTP
+and log a warning. For local HTTPS, place certificate files in `./certs/` (the
+directory is mounted read-only at `/opt/simulator/certs` when present) and set
+`SSL_KEY_PATH` and `SSL_CERT_PATH` to the corresponding container paths. Do not
+commit certificate or key files to Git.
 
 ## Map tile provider
 

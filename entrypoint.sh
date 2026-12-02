@@ -10,7 +10,7 @@ readonly ros_setup=/opt/ros/jazzy/setup.bash
 readonly workspace_setup="$simulator_dir/ros2_ws/install/setup.bash"
 readonly gz_setup="$px4_root/build/px4_sitl_default/rootfs/gz_env.sh"
 readonly actor_share="$simulator_dir/ros2_ws/install/share/gazebo_ros_actor_plugin"
-readonly qgc_host="${QGC_HOST:-host.docker.internal}"
+readonly qgc_host="${QGC_HOST:-127.0.0.1}"
 
 [[ "$session" =~ ^[A-Za-z0-9_-]+$ ]] || {
     echo "OULU_SIMULATION_SESSION may contain only letters, numbers, underscores, and hyphens."
@@ -72,7 +72,8 @@ wait_for_gazebo() {
 
 wait_for_location_emitter() {
     local attempt health_url=http://127.0.0.1:8080/health
-    if [ -n "${SSL_KEY_PATH:-}" ] && [ -n "${SSL_CERT_PATH:-}" ]; then
+    if [ -n "${SSL_KEY_PATH:-}" ] && [ -n "${SSL_CERT_PATH:-}" ] \
+        && [ -r "${SSL_KEY_PATH}" ] && [ -r "${SSL_CERT_PATH}" ]; then
         health_url=https://127.0.0.1:8080/health
     fi
     echo "Waiting for location emitter..."
@@ -167,7 +168,8 @@ start_window monitor "$simulator_dir/apps/monitor" "$monitor_script"
 tmux select-window -t "$session:0"
 echo "Simulation is running in Docker tmux session $session."
 protocol=http
-if [ -n "${SSL_KEY_PATH:-}" ] && [ -n "${SSL_CERT_PATH:-}" ]; then
+if [ -n "${SSL_KEY_PATH:-}" ] && [ -n "${SSL_CERT_PATH:-}" ] \
+    && [ -r "${SSL_KEY_PATH}" ] && [ -r "${SSL_CERT_PATH}" ]; then
     protocol=https
 fi
 echo "Web dashboard: $protocol://localhost:8080"

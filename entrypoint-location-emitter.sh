@@ -13,4 +13,6 @@ exec env \
   VIDEO_ENABLED=false \
   VIDEO_FORWARD_TARGETS=off \
   PORT=8080 \
+  SSL_KEY_PATH=${SSL_KEY_PATH:-} \
+  SSL_CERT_PATH=${SSL_CERT_PATH:-} \
   node server.js

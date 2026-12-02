@@ -1,5 +1,4 @@
-import http from 'node:http';
-import https from 'node:https';
+import { createWebServer } from '../common/ssl.js';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +51,8 @@ const config = {
   walkerImage: process.env.WALKER_IMAGE || process.env.DRONE_IMAGE || 'simulator-drone',
   walkerBasePort: Number(process.env.WALKER_BASE_PORT || 8090),
 };
+
+let protocol = 'http';
 
 function xmlValue(xml, tag, fallback = null) {
   const match = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i').exec(xml);
@@ -250,14 +251,18 @@ function listGeoreferencedWorlds() {
 
 const availableWorlds = listGeoreferencedWorlds();
 const requestedWorld = config.worldSdf && path.resolve(config.worldSdf);
-const selectedInitialWorld = availableWorlds.find((world) => path.resolve(config.assetsDir, world.path) === requestedWorld)
-  || availableWorlds[0];
+const selectedInitialWorld = requestedWorld
+  ? (availableWorlds.find((world) => path.resolve(config.assetsDir, world.path) === requestedWorld) || null)
+  : null;
 let selectedWorldPath = selectedInitialWorld?.path || '';
 if (selectedInitialWorld) {
   config.worldSdf = path.join(config.assetsDir, selectedInitialWorld.path);
   config.world = selectedInitialWorld.name;
+} else {
+  config.worldSdf = '';
+  config.world = '';
 }
-let worldHasGeographicTerrain = configureMapFromWorld();
+let worldHasGeographicTerrain = selectedInitialWorld ? configureMapFromWorld() : false;
 
 // Full path to the gz CLI (available in the drone-master container image)
 const GZ_BIN = process.env.GZ_BIN || '/opt/ros/jazzy/opt/gz_tools_vendor/bin/gz';
@@ -308,7 +313,7 @@ function createMapSpots() {
   { id: 'center', label: 'Area Center', x: (config.mapMinX + config.mapMaxX) / 2, y: (config.mapMinY + config.mapMaxY) / 2, z: 10 },
   ] : fallbackMapSpots;
 }
-let mapSpots = createMapSpots();
+let mapSpots = selectedWorldPath ? createMapSpots() : [];
 
 // ---------------------------------------------------------------------------
 // In-memory drone registry.
@@ -537,9 +542,9 @@ async function sendPx4Command(containerName, command, instance) {
 function checkDroneContainers() {
 }
 
-async function startPx4Container(instance, model, x, y, z, droneId) {
+async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0) {
   const containerName = `simulator-drone-${instance}`;
-  const pose = `${x},${y},${z},0,0,0`;
+  const pose = `${x},${y},${z},0,0,${yawRad}`;
 
   if (!path.isAbsolute(config.lastSimRunLogsHostDir)) {
     throw new Error('LAST_SIM_RUN_LOG_HOST_DIR must be an absolute host path so spawned PX4 logs can be saved.');
@@ -597,7 +602,7 @@ async function startPx4Container(instance, model, x, y, z, droneId) {
     '-e', `MAVLINK_LOCAL_PORT=${mavlinkLocalPort}`,
     '-e', `QGC_HOST=${config.qgcHost}`,
     '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
-    '-e', `DRONE_MASTER_URL=${config.sslKeyPath && config.sslCertPath ? 'https' : 'http'}://127.0.0.1:${config.port}`,
+    '-e', `DRONE_MASTER_URL=${protocol}://127.0.0.1:${config.port}`,
     config.Image,
   ]);
 
@@ -632,7 +637,7 @@ async function startWalkerContainer(instance, actorId, x, y, z) {
     '-e', `MAP_MAX_Y=${config.mapMaxY}`,
     '-e', `OSRM_URL=${process.env.OSRM_URL || 'https://router.project-osrm.org'}`,
     '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
-    '-e', `DRONE_MASTER_URL=${config.sslKeyPath && config.sslCertPath ? 'https' : 'http'}://127.0.0.1:${config.port}`,
+    '-e', `DRONE_MASTER_URL=${protocol}://127.0.0.1:${config.port}`,
   ];
   await runDocker([
     'run', '-d',
@@ -858,6 +863,11 @@ async function waitForPx4Ready(containerName, droneId, deadlineMs) {
   let lastError;
   let loggedWaiting = false;
   while (Date.now() < deadline) {
+    const entry = drones.get(droneId);
+    if (entry?.telemetryConnected) {
+      console.log(`[waitForPx4Ready] ${droneId}: Drone-master telemetry connected; not blocking on PX4 "ready for takeoff" log.`);
+      return;
+    }
     try {
       const content = await runDocker(['exec', containerName, 'cat', logFile]);
       if (/ready for takeoff/i.test(content)) {
@@ -872,6 +882,11 @@ async function waitForPx4Ready(containerName, droneId, deadlineMs) {
       lastError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const entry = drones.get(droneId);
+  if (entry?.telemetryConnected) {
+    console.log(`[waitForPx4Ready] ${droneId}: Timed out waiting for PX4 log, but telemetry is connected; continuing.`);
+    return;
   }
   throw new Error(`PX4 did not become ready for takeoff within ${deadlineMs / 1000} seconds${lastError ? `: ${lastError.message}` : ''}.`);
 }
@@ -900,8 +915,10 @@ function droneEntrySnapshot(entry) {
     statusError: entry.statusError,
     containerName: entry.containerName,
     px4Ready: entry.px4Ready,
+    telemetryConnected: Boolean(entry.telemetryConnected),
     lastCommand: entry.lastCommand,
     commandStatus: entry.commandStatus,
+    target: entry.target || null,
     camera,
   };
 }
@@ -1154,8 +1171,10 @@ function beginSpawnDrone(opts, modelArg) {
     statusError: null,
     containerName: null,
     px4Ready: false,
+    telemetryConnected: false,
     lastCommand: null,
     commandStatus: null,
+    target: null,
     videoStatusPort: 6600 + instance,
     lastLine: null,
   };
@@ -1165,15 +1184,21 @@ function beginSpawnDrone(opts, modelArg) {
 
   const operation = (async () => {
     try {
-      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${x},${y},${z})`);
-      await runGazeboSpawn(droneId, model, x, y, z);
+      const mapCenterX = (config.mapMinX + config.mapMaxX) / 2;
+      const mapCenterY = (config.mapMinY + config.mapMaxY) / 2;
+      const dx = mapCenterX - x;
+      const dy = mapCenterY - y;
+      const headingToCenter = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360; // 0=N/+Y, 90=E/+X
+      const yawRad = Math.atan2(dy, dx); // Gazebo ENU yaw, 0=+X
+      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${x},${y},${z}) facing map center (${mapCenterX.toFixed(2)},${mapCenterY.toFixed(2)}) heading=${headingToCenter.toFixed(1)}°`);
+      await runGazeboSpawn(droneId, model, x, y, z, yawRad);
       entry.gazeboSpawned = true;
-      entry.pose = { x, y, z, heading: 0, updatedAt: null };
+      entry.pose = { x, y, z, heading: headingToCenter, updatedAt: null };
       await refreshGazeboDroneCount();
       broadcastDashboard();
       console.log(`[spawnDrone] Map marker for ${droneId} initialized at Gazebo spawn pose (${x},${y},${z}); awaiting live pose updates`);
       console.log(`[spawnDrone] Starting PX4 container for ${droneId}`);
-      const containerName = await startPx4Container(instance, model, x, y, z, droneId);
+      const containerName = await startPx4Container(instance, model, x, y, z, droneId, yawRad);
       entry.containerName = containerName;
       console.log(`[spawnDrone] Container ${containerName} started for ${droneId}`);
       entry.status = 'starting';
@@ -1195,28 +1220,10 @@ function beginSpawnDrone(opts, modelArg) {
       bridge.start();
       console.log(`[spawnDrone] PTY bridge started for ${droneId}, watching ${config.logDir}/px4_pty_${droneId}.log`);
 
-      // PX4_GZ_STANDALONE makes PX4 attach to the existing model. Keep the
-      // spawn operation pending until Gazebo reports the entity and PX4 is ready.
-      console.log(`[spawnDrone] Waiting for Gazebo pose and PX4 ready-for-takeoff for ${droneId}...`);
-      const [pose] = await Promise.all([
-        waitForDronePose(droneId, 180000),
-        // Readiness is determined from the PTY output file written by the
-        // drone entrypoint. The live tail bridge is only for streaming console
-        // output and can miss a line if it attaches during file creation.
-        waitForPx4Ready(containerName, droneId, 370000),
-      ]);
-      entry.pose = pose;
-      entry.px4Ready = true;
-      entry.status = 'ready';
-      console.log(`[spawnDrone] Gazebo pose for ${droneId}: x=${entry.pose.x}, y=${entry.pose.y}, z=${entry.pose.z}`);
-      broadcastDashboard();
-
       // ---------------------------------------------------------------------------
-      // Establish MAVLink telemetry connection to this drone's PX4 instance.
-      // PX4 streams telemetry to QGC_HOST:14550 (via -o in rcS). To receive
-      // telemetry simultaneously without conflicting with QGC, we bind our own
-      // receive port and send HEARTBEATs to PX4's drone-master MAVLink instance
-      // (-u, 18600+instance*10, -o 14600+instance*10, -t 127.0.0.1).
+      // Establish MAVLink telemetry connection early so drone-master can send
+      // commands (goto, etc.) as soon as PX4's MAVLink stream is up, without
+      // waiting for the full "ready for takeoff" console message.
       // ---------------------------------------------------------------------------
       const telemetry = new Px4Telemetry({
         droneId,
@@ -1234,13 +1241,35 @@ function beginSpawnDrone(opts, modelArg) {
           lat: pos.lat,
           lon: pos.lon,
           alt: pos.alt,
+          relativeAlt: pos.relativeAlt,
           heading: pos.hdg,
           updatedAt: new Date().toISOString(),
         };
       };
+      telemetry.onTargetPosition = (target) => {
+        if (!target) {
+          entry.target = null;
+          return;
+        }
+        const local = gpsToGazebo(target.lat, target.lon);
+        if (!local) {
+          entry.target = null;
+          return;
+        }
+        entry.target = {
+          x: local.x,
+          y: local.y,
+          lat: target.lat,
+          lon: target.lon,
+          alt: target.alt,
+        };
+      };
       telemetry.onConnect = () => {
+        entry.telemetryConnected = true;
+        if (entry.status === 'starting') entry.status = 'ready';
         console.log(`[spawnDrone] MAVLink telemetry connected for ${droneId}`);
         void uploadGeofenceForDrone(droneId, telemetry, x, y, z);
+        broadcastDashboard();
       };
       telemetry.onLog = (msg) => console.log(msg);
       try {
@@ -1248,6 +1277,22 @@ function beginSpawnDrone(opts, modelArg) {
       } catch (err) {
         console.error(`[spawnDrone] Failed to start MAVLink telemetry for ${droneId}: ${err.message}`);
       }
+
+      // PX4_GZ_STANDALONE makes PX4 attach to the existing model. Keep the
+      // spawn operation pending until Gazebo reports the entity and PX4 is ready.
+      console.log(`[spawnDrone] Waiting for Gazebo pose and PX4 ready-for-takeoff for ${droneId}...`);
+      const [pose] = await Promise.all([
+        waitForDronePose(droneId, 180000),
+        // Readiness is determined from the PTY output file written by the
+        // drone entrypoint. The live tail bridge is only for streaming console
+        // output and can miss a line if it attaches during file creation.
+        waitForPx4Ready(containerName, droneId, 370000),
+      ]);
+      entry.pose = pose;
+      entry.px4Ready = true;
+      entry.status = 'ready';
+      console.log(`[spawnDrone] Gazebo pose for ${droneId}: x=${entry.pose.x}, y=${entry.pose.y}, z=${entry.pose.z}`);
+      broadcastDashboard();
     } catch (error) {
       if (entry.containerName) await stopAndRemoveContainer(entry.containerName);
       const bridge = ptyBridges.get(droneId);
@@ -1352,9 +1397,12 @@ async function runGazeboRemove(model, entityType = 2) {
   });
 }
 
-async function runGazeboSpawn(modelName, model, x, y, z) {
+async function runGazeboSpawn(modelName, model, x, y, z, yawRad = 0) {
   const modelPath = path.join(config.px4Directory, 'Tools/simulation/gz/models', model, 'model.sdf');
-  const request = `sdf_filename: ${JSON.stringify(modelPath)}, name: ${JSON.stringify(modelName)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { w: 1 } }`;
+  const halfYaw = yawRad / 2;
+  const qz = Math.sin(halfYaw);
+  const qw = Math.cos(halfYaw);
+  const request = `sdf_filename: ${JSON.stringify(modelPath)}, name: ${JSON.stringify(modelName)}, pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { z: ${qz} w: ${qw} } }`;
   const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 5000 --req ${shellQuote(request)}`;
   return new Promise((resolve, reject) => {
     const child = spawn('bash', ['-lc', cmd], {
@@ -1543,10 +1591,14 @@ async function rebootDrone(model, instance = 0) {
 
     // 3. Start a new container at the same pose (PX4 restores params on boot)
     const { x, y, z } = entry.pose || { x: 5, y: 20, z: 30 };
-    const containerName = await startPx4Container(entry.instance, model, x, y, z, droneId);
+    const mapCenterX = (config.mapMinX + config.mapMaxX) / 2;
+    const mapCenterY = (config.mapMinY + config.mapMaxY) / 2;
+    const yawRad = Math.atan2(mapCenterY - y, mapCenterX - x);
+    const containerName = await startPx4Container(entry.instance, model, x, y, z, droneId, yawRad);
     entry.containerName = containerName;
     entry.status = 'starting';
     entry.px4Ready = false;
+    entry.telemetryConnected = false;
     entry.commandStatus = null;
     broadcastDashboard();
 
@@ -1562,19 +1614,9 @@ async function rebootDrone(model, instance = 0) {
     ptyBridges.set(entry.droneId, newBridge);
     newBridge.start();
 
-    const [pose] = await Promise.all([
-      waitForDronePose(droneId, 180000),
-      newBridge.waitForReady(370000),
-    ]);
-    entry.pose = pose;
-    entry.px4Ready = true;
-    entry.status = 'ready';
-    entry.commandStatus = 'ok';
-    await refreshGazeboDroneCount();
-    broadcastDashboard();
-
     // ---------------------------------------------------------------------------
-    // (Re)establish MAVLink telemetry connection for the rebooted drone.
+    // (Re)establish MAVLink telemetry connection early so commands can be sent
+    // as soon as PX4's MAVLink stream is up.
     // ---------------------------------------------------------------------------
     const oldTelemetry = telemetryClients.get(entry.droneId);
     if (oldTelemetry) {
@@ -1597,13 +1639,35 @@ async function rebootDrone(model, instance = 0) {
         lat: pos.lat,
         lon: pos.lon,
         alt: pos.alt,
+        relativeAlt: pos.relativeAlt,
         heading: pos.hdg,
         updatedAt: new Date().toISOString(),
       };
     };
+    rebootTelemetry.onTargetPosition = (target) => {
+      if (!target) {
+        entry.target = null;
+        return;
+      }
+      const local = gpsToGazebo(target.lat, target.lon);
+      if (!local) {
+        entry.target = null;
+        return;
+      }
+      entry.target = {
+        x: local.x,
+        y: local.y,
+        lat: target.lat,
+        lon: target.lon,
+        alt: target.alt,
+      };
+    };
     rebootTelemetry.onConnect = () => {
+      entry.telemetryConnected = true;
+      if (entry.status === 'starting') entry.status = 'ready';
       console.log(`[rebootDrone] MAVLink telemetry connected for ${entry.droneId}`);
       void uploadGeofenceForDrone(entry.droneId, rebootTelemetry, x, y, z);
+      broadcastDashboard();
     };
     rebootTelemetry.onLog = (msg) => console.log(msg);
     try {
@@ -1611,6 +1675,25 @@ async function rebootDrone(model, instance = 0) {
     } catch (err) {
       console.error(`[rebootDrone] Failed to start MAVLink telemetry for ${entry.droneId}: ${err.message}`);
     }
+
+    const waitForTelemetryOrReady = async (id, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (drones.get(id)?.telemetryConnected) return;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      throw new Error(`Timed out waiting for telemetry/ready for ${id}`);
+    };
+    const [pose] = await Promise.all([
+      waitForDronePose(droneId, 180000),
+      Promise.race([newBridge.waitForReady(370000), waitForTelemetryOrReady(droneId, 370000)]),
+    ]);
+    entry.pose = pose;
+    entry.px4Ready = true;
+    entry.status = 'ready';
+    entry.commandStatus = 'ok';
+    await refreshGazeboDroneCount();
+    broadcastDashboard();
     console.log(`[rebootDrone] ${droneId} rebooted successfully`);
   } catch (error) {
     entry.status = 'error';
@@ -1976,11 +2059,12 @@ function broadcast(message) {
 }
 
 function dashboardMessage() {
+  const worldSelected = Boolean(selectedWorldPath);
   return {
     type: 'dashboard',
     availableWorlds,
     selectedWorldPath,
-    selectedWorldName: config.world,
+    selectedWorldName: worldSelected ? config.world : '',
     drones: droneControlSnapshot().drones,
     actors: actorControlSnapshot(),
     gazeboDrones: gazeboDroneCountCache,
@@ -1994,22 +2078,22 @@ function dashboardMessage() {
       mapX: ((s.x - config.mapMinX) / (config.mapMaxX - config.mapMinX)) * 100,
       mapY: 100 - ((s.y - config.mapMinY) / (config.mapMaxY - config.mapMinY)) * 100,
     })),
-    mapBounds: {
+    mapBounds: worldSelected ? {
       minX: config.mapMinX,
       minY: config.mapMinY,
       maxX: config.mapMaxX,
       maxY: config.mapMaxY,
       width: config.mapMaxX - config.mapMinX,
       height: config.mapMaxY - config.mapMinY,
-    },
-    mapGeoref: worldHasGeographicTerrain ? {
+    } : null,
+    mapGeoref: worldSelected && worldHasGeographicTerrain ? {
       latitude: config.mapOriginLat,
       longitude: config.mapOriginLon,
       elevation: config.mapElevation,
       heading: config.mapHeading,
     } : null,
-    mapFootprint: config.mapFootprint || null,
-    mapView: {
+    mapFootprint: worldSelected ? (config.mapFootprint || null) : null,
+    mapView: worldSelected ? {
       centerLat: config.mapCenterLat,
       centerLon: config.mapCenterLon,
       zoom: config.mapZoom,
@@ -2017,7 +2101,7 @@ function dashboardMessage() {
       swLon: config.mapSwLon,
       neLat: config.mapNeLat,
       neLon: config.mapNeLon,
-    },
+    } : null,
     spawnableModels: spawnableDroneModels,
     activeOperations: droneOperations.size > 0,
   };
@@ -2343,6 +2427,134 @@ const handler = (req, res) => {
     return;
   }
 
+  // --- Drone goto ---
+  const gotoReq = /^\/api\/drones\/([^/]+)\/(\d+)\/goto$/.exec(url.pathname);
+  if (gotoReq && req.method === 'POST') {
+    const model = decodeURIComponent(gotoReq[1]);
+    const instance = Number(gotoReq[2]);
+    const droneId = `${model}_${instance}`;
+    void (async () => {
+      try {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const payload = JSON.parse(body || '{}');
+        const entry = drones.get(droneId);
+        if (!entry) throw new Error(`Unknown drone ${droneId}.`);
+        const droneRelAlt = Number(entry.pose?.relativeAlt);
+        const droneZAlt = Number(entry.pose?.z);
+        const flying = (Number.isFinite(droneRelAlt) && droneRelAlt > 1.5) || (Number.isFinite(droneZAlt) && droneZAlt > 5 && !Number.isFinite(droneRelAlt));
+        if (!flying) {
+          throw new Error(`Drone ${droneId} is grounded. Take off before sending goto commands.`);
+        }
+        const telemetry = telemetryClients.get(droneId);
+        if (!telemetry || !entry.telemetryConnected) {
+          throw new Error(`Drone ${droneId} is not connected to drone-master telemetry yet.`);
+        }
+
+        let lat = Number(payload.lat);
+        let lon = Number(payload.lon);
+        const hasLatLon = Number.isFinite(lat) && Number.isFinite(lon);
+        const x = Number(payload.x);
+        const y = Number(payload.y);
+        const hasXY = Number.isFinite(x) && Number.isFinite(y);
+        if (hasXY) {
+          const gps = gazeboToGps(x, y);
+          if (!gps) throw new Error('Could not convert map coordinates to GPS for this world.');
+          lat = gps.lat;
+          lon = gps.lon;
+        } else if (!hasLatLon) {
+          throw new Error('x,y or lat,lon coordinates are required.');
+        }
+
+        const relAlt = Number.isFinite(Number(payload.alt))
+          ? Number(payload.alt)
+          : (Number.isFinite(entry.pose?.relativeAlt) ? Number(entry.pose.relativeAlt) : 30);
+        telemetry.goto(lat, lon, relAlt);
+
+        const local = hasXY ? { x, y } : gpsToGazebo(lat, lon);
+        if (local) {
+          entry.target = { x: local.x, y: local.y, lat, lon, alt: relAlt };
+          broadcastDashboard();
+        }
+        sendJson(res, 200, { ok: true, droneId, target: entry.target, ...droneControlSnapshot() });
+      } catch (error) {
+        console.error(`[HTTP] POST /api/drones/${model}/${instance}/goto: error: ${error.message}`);
+        sendJson(res, 400, { error: error.message, ...droneControlSnapshot() });
+      }
+    })();
+    return;
+  }
+
+  // --- Drone takeoff ---
+  const takeoffReq = /^\/api\/drones\/([^/]+)\/(\d+)\/takeoff$/.exec(url.pathname);
+  if (takeoffReq && req.method === 'POST') {
+    const model = decodeURIComponent(takeoffReq[1]);
+    const instance = Number(takeoffReq[2]);
+    const droneId = `${model}_${instance}`;
+    console.log(`[HTTP] POST /api/drones/${model}/${instance}/takeoff`);
+    void (async () => {
+      try {
+        const entry = drones.get(droneId);
+        if (!entry) throw new Error(`Unknown drone ${droneId}.`);
+        const telemetry = telemetryClients.get(droneId);
+        entry.lastCommand = 'takeoff';
+        entry.commandStatus = 'running';
+        broadcastDashboard();
+        if (telemetry && entry.telemetryConnected) {
+          telemetry.takeoff(10);
+        } else {
+          if (!entry.containerName) throw new Error(`Drone ${droneId} has no PX4 container or telemetry connection.`);
+          await sendPx4Command(entry.containerName, 'commander takeoff', entry.instance);
+        }
+        entry.commandStatus = 'ok';
+        broadcastDashboard();
+        sendJson(res, 200, { ok: true, droneId, ...droneControlSnapshot() });
+      } catch (error) {
+        const entry = drones.get(droneId);
+        if (entry) entry.commandStatus = 'failed';
+        broadcastDashboard();
+        console.error(`[HTTP] POST /api/drones/${model}/${instance}/takeoff: error: ${error.message}`);
+        sendJson(res, 400, { error: error.message, ...droneControlSnapshot() });
+      }
+    })();
+    return;
+  }
+
+  // --- Drone land ---
+  const landReq = /^\/api\/drones\/([^/]+)\/(\d+)\/land$/.exec(url.pathname);
+  if (landReq && req.method === 'POST') {
+    const model = decodeURIComponent(landReq[1]);
+    const instance = Number(landReq[2]);
+    const droneId = `${model}_${instance}`;
+    console.log(`[HTTP] POST /api/drones/${model}/${instance}/land`);
+    void (async () => {
+      try {
+        const entry = drones.get(droneId);
+        if (!entry) throw new Error(`Unknown drone ${droneId}.`);
+        const telemetry = telemetryClients.get(droneId);
+        entry.lastCommand = 'land';
+        entry.commandStatus = 'running';
+        broadcastDashboard();
+        if (telemetry && entry.telemetryConnected) {
+          telemetry.land();
+        } else {
+          if (!entry.containerName) throw new Error(`Drone ${droneId} has no PX4 container or telemetry connection.`);
+          await sendPx4Command(entry.containerName, 'commander land', entry.instance);
+        }
+        entry.commandStatus = 'ok';
+        broadcastDashboard();
+        sendJson(res, 200, { ok: true, droneId, ...droneControlSnapshot() });
+      } catch (error) {
+        const entry = drones.get(droneId);
+        if (entry) entry.commandStatus = 'failed';
+        broadcastDashboard();
+        console.error(`[HTTP] POST /api/drones/${model}/${instance}/land: error: ${error.message}`);
+        sendJson(res, 400, { error: error.message, ...droneControlSnapshot() });
+      }
+    })();
+    return;
+  }
+
   // --- Sensor failure (gyro/gps) ---
   const failureReq = /^\/api\/drones\/([^/]+)\/(\d+)\/failure\/(gyro|gps)\/(off|ok)$/.exec(url.pathname);
   if (failureReq && req.method === 'POST') {
@@ -2416,17 +2628,12 @@ const handler = (req, res) => {
 // ---------------------------------------------------------------------------
 
 let server;
-let protocol = 'http';
-if (config.sslKeyPath && config.sslCertPath) {
-  const [key, cert] = await Promise.all([
-    readFile(config.sslKeyPath),
-    readFile(config.sslCertPath),
-  ]);
-  server = https.createServer({ key, cert }, handler);
-  protocol = 'https';
-} else {
-  server = http.createServer(handler);
-}
+({ server, protocol } = await createWebServer({
+  keyPath: config.sslKeyPath,
+  certPath: config.sslCertPath,
+  handler,
+  name: 'drone-master',
+}));
 const wss = new WebSocketServer({ noServer: true });
 const px4ConsoleWss = new WebSocketServer({ noServer: true });
 

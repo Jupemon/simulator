@@ -33,6 +33,9 @@
     .map-delete-button{position:absolute;top:56px;left:12px;z-index:40;display:none;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid #7a3f3f;border-radius:9px;background:rgba(48,17,17,.94);color:#ffd8d8;font:700 12px inherit;cursor:pointer;box-shadow:0 2px 8px #0007}
     .map-delete-button:hover{border-color:#ff8a8a;background:#4a1515;color:#fff}
     .map-delete-button:disabled{opacity:.45;cursor:not-allowed}
+    .map-takeoff-button{position:absolute;top:98px;left:12px;z-index:40;display:none;align-items:center;gap:7px;min-height:36px;padding:0 12px;border:1px solid #2f6f5a;border-radius:9px;background:rgba(10,40,33,.94);color:#c8f5de;font:700 12px inherit;cursor:pointer;box-shadow:0 2px 8px #0007}
+    .map-takeoff-button:hover{border-color:#63d39e;background:#123f33;color:#fff}
+    .map-takeoff-button:disabled{opacity:.45;cursor:not-allowed}
     .box-select-count{min-width:18px;padding:2px 5px;border-radius:999px;background:#2478dc;color:#fff;text-align:center;font-size:10px}
     .selection-box{position:absolute;z-index:30;display:none;border:1px solid #80e0a5;background:rgba(128,224,165,.16);box-shadow:0 0 0 1px rgba(7,27,32,.7);pointer-events:none}
     .legend{display:flex;gap:16px;padding:10px 20px 18px;font-size:12px;color:#9ab2aa}
@@ -121,6 +124,7 @@
             <span>Select</span><span id="boxSelectCount" class="box-select-count" style="display:none"></span>
           </button>
           <button id="mapDeleteDroneBtn" class="map-delete-button" type="button" title="Delete selected drone(s)">Delete selected</button>
+          <button id="mapTakeoffBtn" class="map-takeoff-button" type="button" title="Take off selected drone(s)">Take off</button>
           <div id="selectionBox" class="selection-box" aria-hidden="true"></div>
           <div id="busyOverlay" class="busy-overlay" style="display:none">
             <div class="busy-spinner"></div>
@@ -200,6 +204,7 @@
     const busyText = document.querySelector('#busyText');
     const rebootDroneBtn = document.querySelector('#rebootDroneBtn');
     const mapDeleteDroneBtn = document.querySelector('#mapDeleteDroneBtn');
+    const mapTakeoffBtn = document.querySelector('#mapTakeoffBtn');
     const droneControlState = document.querySelector('#droneControlState');
     const droneControlMessage = document.querySelector('#droneControlMessage');
     const failureControlMessage = document.querySelector('#failureControlMessage');
@@ -240,6 +245,7 @@
     let waypointRepaintFrame = null;
     let waypointMarker = null;
     let actorWaypointMarkers = new Map(); // actorId -> Marker
+    let droneTargetMarkers = new Map(); // droneId -> Marker
     let suppressNextMapClick = false;
     const activeTouchPointers = new Map();
     let touchGestureMoved = false;
@@ -251,6 +257,7 @@
       if (text) busyText.textContent = text;
       const disabled = value;
       mapDeleteDroneBtn.disabled = disabled || selectedDroneIds.size === 0;
+      mapTakeoffBtn.disabled = disabled || selectedDroneIds.size === 0;
       rebootDroneBtn.disabled = disabled || !selectedDroneId;
       failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId);
       spawnModel.disabled = disabled;
@@ -642,6 +649,11 @@
     function setWaypoint(lngLat) {
       const droneIds = [...selectedDroneIds];
       const actorIds = [...selectedActorIds];
+      const flyingDroneIds = droneIds.filter(id => {
+        const d = (state.drones || []).find(x => x.droneId === id);
+        return d && isDroneFlying(d);
+      });
+      const groundedDroneIds = droneIds.filter(id => !flyingDroneIds.includes(id));
 
       selectedDroneIds.clear();
       selectedDroneId = null;
@@ -649,16 +661,48 @@
       selectedActorId = null;
       actorPaths.clear();
 
-      // Drone waypoint is client-side; actor waypoint/path come from walker container via server.
-      // Only update the shared drone waypoint when drones are part of this click,
-      // so actor-only moves don't clear an existing drone destination.
-      if (droneIds.length > 0) {
-        waypointLngLat = lngLat;
-        waypointDroneIds = droneIds;
+      // Drone targets are commanded through drone-master and rendered per-drone
+      // from server state. Clear the legacy shared waypoint to enforce one dot per drone.
+      if (flyingDroneIds.length > 0) {
+        waypointLngLat = null;
+        waypointDroneIds = [];
       }
 
       render();
       updateWaypointLayers();
+      if (groundedDroneIds.length > 0) {
+        setText(spawnMessage, `Take off first: ${groundedDroneIds.join(', ')} ${groundedDroneIds.length === 1 ? 'is' : 'are'} grounded.`);
+      }
+      if (flyingDroneIds.length > 0) {
+        try {
+          const gz = latLonToGazebo([lngLat[0], lngLat[1]]);
+          for (const droneId of flyingDroneIds) {
+            const idx = droneId.lastIndexOf('_');
+            const model = droneId.slice(0, idx);
+            const instance = droneId.slice(idx + 1);
+            void fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/goto`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ x: gz.x, y: gz.y }),
+            }).then(async (res) => {
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                console.error('Drone goto failed', droneId, err.error || res.status);
+                setText(spawnMessage, `Goto failed for ${droneId}: ${err.error || res.status}`);
+                return;
+              }
+              const result = await res.json().catch(() => null);
+              if (result?.target) {
+                const d = (state.drones || []).find((x) => x.droneId === droneId);
+                if (d) d.target = result.target;
+                updateWaypointLayers();
+              }
+            }).catch((err) => console.error('Drone goto failed', droneId, err));
+          }
+        } catch (e) {
+          console.error('Failed to compute gazebo coords for goto', e);
+        }
+      }
       for (const actorId of actorIds) {
         void planAndMoveActor(actorId, lngLat);
       }
@@ -797,6 +841,36 @@
         }
       }
 
+      // Server-reported drone targets (e.g. MAVLink/QGC goto commands).
+      const seenDroneTargets = new Set();
+      for (const drone of drones) {
+        const target = drone.target;
+        if (target && Number.isFinite(Number(target.x)) && Number.isFinite(Number(target.y))) {
+          seenDroneTargets.add(drone.droneId);
+          const targetLngLat = gazeboToLatLon(Number(target.x), Number(target.y));
+          let marker = droneTargetMarkers.get(drone.droneId);
+          if (!marker) {
+            const el = document.createElement('div');
+            el.style.cssText = 'width:12px;height:12px;border-radius:50%;background:#43ed86;border:2px solid #092318;box-shadow:0 0 0 1px rgba(9,35,24,.35);pointer-events:none;';
+            marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(targetLngLat).addTo(map);
+            droneTargetMarkers.set(drone.droneId, marker);
+          } else {
+            marker.setLngLat(targetLngLat);
+            if (!marker.getElement().isConnected) marker.addTo(map);
+          }
+          if (drone.pose) {
+            routes.push({
+              type: 'Feature',
+              geometry: { type: 'LineString', coordinates: [gazeboToLatLon(drone.pose.x, drone.pose.y), targetLngLat] },
+              properties: { kind: 'drone-target', id: drone.droneId },
+            });
+          }
+        }
+      }
+      for (const [droneId, marker] of droneTargetMarkers) {
+        if (!seenDroneTargets.has(droneId)) { marker.remove(); droneTargetMarkers.delete(droneId); }
+      }
+
       // Actor routes/targets come from server (walker container) state.
       const seenActorTargets = new Set();
       for (const actor of actors) {
@@ -842,7 +916,7 @@
       }
       map.getSource('waypoint-routes').setData({ type: 'FeatureCollection', features: routes });
       const hasCameraCones = cameraCones.length > 0;
-      const shouldRepaint = !!waypointLngLat || seenActorTargets.size > 0 || hasCameraCones;
+      const shouldRepaint = !!waypointLngLat || seenActorTargets.size > 0 || seenDroneTargets.size > 0 || hasCameraCones;
       if (waypointRepaintFrame) { cancelAnimationFrame(waypointRepaintFrame); waypointRepaintFrame = null; }
       try { map.repaint = shouldRepaint; } catch {}
       const repaint = () => {
@@ -858,8 +932,9 @@
         const loop = () => {
           if (!map) { waypointRepaintFrame = null; return; }
           const hasActorTargets = (state.actors || []).some((a) => a.target && Number.isFinite(Number(a.target.x)));
+          const hasDroneTargets = (state.drones || []).some((d) => d.target && Number.isFinite(Number(d.target.x)) && Number.isFinite(Number(d.target.y)));
           const hasCameraOverlay = (state.drones || []).some((d) => d.camera && d.pose);
-          if (!waypointLngLat && !hasActorTargets && !hasCameraOverlay) {
+          if (!waypointLngLat && !hasActorTargets && !hasDroneTargets && !hasCameraOverlay) {
             waypointRepaintFrame = null;
             try { map.repaint = false; } catch {}
             return;
@@ -897,16 +972,29 @@
       }
     }
 
+    function isDroneFlying(drone) {
+      const relAlt = Number(drone?.pose?.relativeAlt);
+      const zAlt = Number(drone?.pose?.z);
+      return (Number.isFinite(relAlt) && relAlt > 1.5) || (Number.isFinite(zAlt) && zAlt > 5 && !Number.isFinite(relAlt));
+    }
+
     function makeDroneElement(drone, selected) {
       const heading = Number(drone?.pose?.heading) || 0;
       const color = selected ? '#ffd166' : '#ff7043';
       const label = `${drone.model}`;
+      const relAlt = Number(drone?.pose?.relativeAlt);
+      const zAlt = Number(drone?.pose?.z);
+      const flightStatus = (Number.isFinite(relAlt) && relAlt > 1.5) || (Number.isFinite(zAlt) && zAlt > 5 && !Number.isFinite(relAlt))
+        ? 'Flying' : 'Grounded';
       return makeMarkerElement(`<div style="position:relative;width:24px;height:24px;pointer-events:none">
         <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" style="display:block;overflow:visible;transform:rotate(${heading}deg);filter:drop-shadow(0 1px 3px rgba(0,0,0,.9))">
           <path d="M12 1.5 15 9.5 22.5 12.5 15 14.5 12 22.5 9 14.5 1.5 12.5 9 9.5Z" fill="${color}" stroke="#102124" stroke-width="1.8" stroke-linejoin="round"/>
           <circle cx="12" cy="12" r="2" fill="#fff"/>
         </svg>
-        <div style="position:absolute;top:26px;left:50%;transform:translateX(-50%);font-size:10px;font-weight:750;color:#fff;background:rgba(7,27,32,.9);border:1px solid ${color};padding:2px 6px;border-radius:4px;white-space:nowrap;text-shadow:0 1px 2px #000">${label}</div>
+        <div style="position:absolute;top:26px;left:50%;transform:translateX(-50%);font-size:10px;font-weight:750;color:#fff;background:rgba(7,27,32,.9);border:1px solid ${color};padding:2px 6px;border-radius:4px;white-space:nowrap;text-shadow:0 1px 2px #000;text-align:center">
+          <div>${label}</div>
+          <div style="font-size:9px;font-weight:700;color:${flightStatus === 'Flying' ? '#7cf0b4' : '#c7d7d1'}">${flightStatus}</div>
+        </div>
       </div>`, '', drone.droneId);
     }
 
@@ -940,7 +1028,7 @@
 
     function ensureMap() {
       if (mapInitialized) return;
-      const view = state.mapView || { centerLat: 65.0249001, centerLon: 25.5075692, zoom: 15 };
+      const view = state.mapView || { centerLat: 20, centerLon: 0, zoom: 0 };
       mapLatInput.value = view.centerLat;
       mapLonInput.value = view.centerLon;
       mapZoomInput.value = view.zoom;
@@ -952,7 +1040,7 @@
           layers: [{ id: 'imagery', type: 'raster', source: 'imagery', minzoom: 0, maxzoom: 19 }]
         },
         center: [Number(view.centerLon), Number(view.centerLat)],
-        zoom: Number(view.zoom) || 15,
+        zoom: Number.isFinite(Number(view.zoom)) ? Number(view.zoom) : 0,
         maxZoom: 19,
         attributionControl: false
       });
@@ -983,6 +1071,7 @@
       });
       map.on('click', (event) => {
         if (boxSelectionMode || Date.now() < suppressWaypointUntil || activeTouchPointers.size || event.originalEvent?.target?.closest?.('.map-marker')) return;
+        if (!state.selectedWorldPath) return;
         const clickLngLat = [event.lngLat.lng, event.lngLat.lat];
         try {
           const gz = latLonToGazebo(clickLngLat);
@@ -1164,6 +1253,13 @@
       boxSelectCount.style.display = selectedIndicatorCount ? 'inline-block' : 'none';
       mapDeleteDroneBtn.style.display = selectedIndicatorCount ? 'inline-flex' : 'none';
       mapDeleteDroneBtn.textContent = selectedIndicatorCount > 1 ? `Delete selected (${selectedIndicatorCount})` : 'Delete selected';
+      const selectedDroneObjs = [...selectedDroneIds].map(id => drones.find(d => d.droneId === id)).filter(Boolean);
+      const allSelectedFlying = selectedDroneObjs.length > 0 && selectedDroneObjs.every(isDroneFlying);
+      mapTakeoffBtn.style.display = selectedDroneIds.size ? 'inline-flex' : 'none';
+      mapTakeoffBtn.textContent = allSelectedFlying
+        ? (selectedDroneIds.size > 1 ? `Land (${selectedDroneIds.size})` : 'Land')
+        : (selectedDroneIds.size > 1 ? `Take off (${selectedDroneIds.size})` : 'Take off');
+      mapTakeoffBtn.dataset.action = allSelectedFlying ? 'land' : 'takeoff';
 
       const selected = drones.find(d => d.droneId === selectedDroneId);
       setText(droneControlState, !selected ? 'No drones'
@@ -1228,14 +1324,14 @@
         const checkDashboardState = () => {
           const drone = (state.drones || []).find(d => d.droneId === droneId);
           if (!drone) return;
-          if (drone.px4Ready || /ready for takeoff/i.test(drone.lastLine || '')) {
+          if (drone.telemetryConnected || drone.px4Ready || /ready for takeoff/i.test(drone.lastLine || '')) {
             done(null);
           } else if (drone.status === 'error') {
             done(new Error(drone.statusError || 'Drone failed during startup'));
           }
         };
         const timer = setTimeout(() => {
-          done(new Error('Timed out waiting for "ready for takeoff" in PX4 console'));
+          done(new Error('Timed out waiting for drone-master telemetry connection / PX4 readiness'));
         }, timeoutMs);
         const statusPoll = setInterval(checkDashboardState, 1000);
         ws.onmessage = (event) => {
@@ -1243,12 +1339,12 @@
             const msg = JSON.parse(event.data);
             if (msg.type === 'line' && msg.line) {
               setBusy(true, /Startup script returned successfully/i.test(msg.line)
-                ? 'PX4 shell started; waiting for ready for takeoff…'
+                ? 'PX4 shell started; waiting for drone-master telemetry connection…'
                 : /gz_bridge.*model/i.test(msg.line)
-                  ? 'PX4 attached to Gazebo; waiting for ready for takeoff…'
+                  ? 'PX4 attached to Gazebo; waiting for drone-master telemetry connection…'
                   : /preflight|sensor/i.test(msg.line)
                     ? 'PX4 initializing sensors…'
-                    : 'Waiting for PX4 ready for takeoff…');
+                    : 'Waiting for drone-master telemetry connection…');
             }
             if (msg.type === 'ready' || (msg.type === 'line' && /ready for takeoff/i.test(msg.line || ''))) {
               done(null);
@@ -1346,7 +1442,7 @@
       }
       const model = spawnModel.value;
       if (!model) { setText(spawnMessage, 'Select a drone model first.'); return; }
-      const spawnZ = Number(lastGroundProbe.groundZ) + 2.0;
+      const spawnZ = Number(lastGroundProbe.groundZ) + 3.0;
       setBusy(true, 'Spawning drone…');
       setText(spawnMessage, `Spawning ${model} at probed point (${lastGroundProbe.x.toFixed(2)}, ${lastGroundProbe.y.toFixed(2)}, ${spawnZ.toFixed(2)})…`);
       try {
@@ -1362,7 +1458,10 @@
         setText(spawnMessage, `Connecting to PX4 console for ${droneId || model}…`);
         setBusy(true, 'Connecting to PX4 console…');
         await waitForPx4Ready(droneId);
-        setText(spawnMessage, `${droneId || model}: PX4 ready for takeoff.`);
+        const readyDrone = (state.drones || []).find(d => d.droneId === droneId);
+        setText(spawnMessage, readyDrone?.telemetryConnected
+          ? `${droneId || model}: Drone-master telemetry connected.`
+          : `${droneId || model}: PX4 ready for takeoff.`);
       } catch (error) {
         setText(spawnMessage, error.message || 'Could not spawn drone.');
       } finally {
@@ -1462,6 +1561,46 @@
       setBusy(false);
     }
 
+    async function takeoffSelectedDrones() {
+      const droneIds = [...selectedDroneIds];
+      if (droneIds.length === 0) return;
+      setBusy(true, `Sending takeoff to ${droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`}…`);
+      const errors = [];
+      for (const droneId of droneIds) {
+        const { model, instance } = parseDroneId(droneId);
+        try {
+          const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/takeoff`, { method: 'POST' });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        } catch (error) {
+          errors.push(`${droneId}: ${error.message}`);
+        }
+      }
+      if (errors.length) setText(spawnMessage, `Takeoff failed:\n${errors.join('\n')}`);
+      else setText(spawnMessage, 'Takeoff command sent.');
+      setBusy(false);
+    }
+
+    async function landSelectedDrones() {
+      const droneIds = [...selectedDroneIds];
+      if (droneIds.length === 0) return;
+      setBusy(true, `Sending land to ${droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`}…`);
+      const errors = [];
+      for (const droneId of droneIds) {
+        const { model, instance } = parseDroneId(droneId);
+        try {
+          const res = await fetch(`/api/drones/${encodeURIComponent(model)}/${encodeURIComponent(instance)}/land`, { method: 'POST' });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
+        } catch (error) {
+          errors.push(`${droneId}: ${error.message}`);
+        }
+      }
+      if (errors.length) setText(spawnMessage, `Land failed:\n${errors.join('\n')}`);
+      else setText(spawnMessage, 'Land command sent.');
+      setBusy(false);
+    }
+
     async function rebootDrone() {
       const droneId = selectedDroneId;
       if (!droneId) return;
@@ -1505,25 +1644,28 @@
 
     function updateWorldSelector() {
       const worlds = state.availableWorlds || [];
-      if (worldSelect.options.length !== worlds.length + (worlds.length ? 0 : 1)
-          || [...worldSelect.options].some((option, index) => option.value !== (worlds[index]?.path || ''))) {
+      const hasSelection = Boolean(state.selectedWorldPath);
+      const placeholder = !hasSelection && worlds.length ? 'Select a world' : (worlds.length ? '' : 'No GPS enabled worlds found');
+      const expected = [
+        ...(placeholder ? [{ value: '', text: placeholder, disabled: true }] : []),
+        ...worlds.map(w => ({ value: w.path, text: w.label, disabled: false })),
+      ];
+      const current = [...worldSelect.options].map(o => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
+      const same = current.length === expected.length && current.every((o, i) => o.value === expected[i].value && o.text === expected[i].text && o.disabled === expected[i].disabled);
+      if (!same) {
         worldSelect.replaceChildren();
-        for (const world of worlds) {
+        for (const item of expected) {
           const option = document.createElement('option');
-          option.value = world.path;
-          option.textContent = world.label;
-          worldSelect.appendChild(option);
-        }
-        if (!worlds.length) {
-          const option = document.createElement('option');
-          option.value = '';
-          option.textContent = 'No GPS enabled worlds found';
+          option.value = item.value;
+          option.textContent = item.text;
+          option.disabled = item.disabled;
+          if (item.disabled) { option.selected = true; option.hidden = !hasSelection && worlds.length; }
           worldSelect.appendChild(option);
         }
       }
       worldSelect.value = state.selectedWorldPath || '';
       worldSelect.disabled = !worlds.length;
-      setText(worldSelectStatus, state.selectedWorldName ? `Map: ${state.selectedWorldName}` : 'No selectable worlds');
+      setText(worldSelectStatus, state.selectedWorldName ? `Map: ${state.selectedWorldName}` : (worlds.length ? 'Select a world to load the map' : 'No selectable worlds'));
     }
 
     worldSelect.addEventListener('change', async () => {
@@ -1558,6 +1700,10 @@
     });
     actorDeleteBtn.addEventListener('click', deleteActor);
     mapDeleteDroneBtn.addEventListener('click', deleteSelectedDrones);
+    mapTakeoffBtn.addEventListener('click', () => {
+      if (mapTakeoffBtn.dataset.action === 'land') void landSelectedDrones();
+      else void takeoffSelectedDrones();
+    });
     rebootDroneBtn.addEventListener('click', rebootDrone);
     mapApplyBtn.addEventListener('click', applyMapView);
     boxSelectButton.addEventListener('click', () => setBoxSelectionMode(!boxSelectionMode));

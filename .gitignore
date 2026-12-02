@@ -5,3 +5,4 @@ last_sim_run_logs/
 *.zip
 .venv/
 *.pyc
+/assets/

@@ -33,7 +33,7 @@ TERMINAL_PIDS_FILE="$root/.terminal-pids"
 : > "$TERMINAL_PIDS_FILE"
 
 echo "Building and starting simulation with Docker Compose..."
-echo "  QGC_HOST: ${QGC_HOST:-192.168.1.116}"
+echo "  QGC_HOST: ${QGC_HOST:-127.0.0.1}"
 
 docker compose -f "$root/docker-compose.yml" --env-file "$root/.env" up --build -d
 
@@ -118,6 +118,6 @@ echo "Simulation started."
 echo "  Web dashboard: http://localhost:8080"
 echo "  Drone Master:  http://localhost:8081"
 echo "  Tile Provider: http://localhost:8082"
-echo "  QGC target: ${QGC_HOST:-192.168.1.116}"
+echo "  QGC target: ${QGC_HOST:-127.0.0.1}"
 echo "  View logs: docker compose -f $root/docker-compose.yml logs -f"
 echo "  Stop: ./stop_simulation.sh"
