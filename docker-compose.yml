@@ -11,7 +11,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - QT_X11_NO_MITSHM=1
       - GAZEBO_GUI=${GAZEBO_GUI:-false}
-      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/oulu_city/oulu_terrain.sdf}
+      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}
       - PX4_VIDEO_HOST_IP=127.0.0.1
     stdin_open: true
     tty: true
@@ -52,7 +52,7 @@ services:
     entrypoint: ["/opt/simulator/apps/drone/entrypoint.sh"]
     environment:
       - DRONE_POSE=5,20,30,0,0,0
-      - GZ_WORLD=${GZ_WORLD:-default}
+      - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
       - CRASH_MONITOR_ENABLED=false
       - DRONE_IMAGE=simulator-drone
       - DRONE_MODEL=x500_mono_cam
@@ -80,7 +80,7 @@ services:
     entrypoint: ["/opt/simulator/apps/walker/entrypoint.sh"]
     environment:
       - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
-      - GZ_WORLD=${GZ_WORLD:-default}
+      - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
       - WALKER_ACTOR_ID=${WALKER_ACTOR_ID:-walker_0}
       - WALKER_PORT=${WALKER_PORT:-8090}
       - WALKER_SPAWN_X=${WALKER_SPAWN_X:-0}
@@ -124,7 +124,8 @@ services:
       - SSL_CERT_PATH=${SSL_CERT_PATH:-}
       - DRONE_IMAGE=simulator-drone
       - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
-      - GZ_WORLD=${GZ_WORLD:-default}
+      - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
+      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}
       - GAZEBO_CONTAINER_NAME=${GAZEBO_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-simulator}-gazebo-1}
       - LAST_SIM_RUN_LOG_HOST_DIR=${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}
       - SIMULATOR_ASSETS_HOST_PATH=${SIMULATOR_ASSETS_HOST_PATH:-${PWD}/assets}
@@ -168,7 +169,7 @@ services:
     entrypoint: ["/opt/simulator/entrypoint-tile-provider.sh"]
     environment:
       - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
-      - GZ_WORLD=${GZ_WORLD:-default}
+      - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
       - TILE_PROVIDER_PORT=${TILE_PROVIDER_PORT:-8082}
       - TILE_CACHE_DIR=${TILE_CACHE_DIR:-/var/cache/tile-provider}
       - TILE_CACHE_TTL_MS=${TILE_CACHE_TTL_MS:-604800000}

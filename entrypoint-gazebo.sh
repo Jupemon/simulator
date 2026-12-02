@@ -27,7 +27,7 @@ export GZ_SIM_SYSTEM_PLUGIN_PATH="/opt/PX4-Autopilot/build/px4_sitl_default/src/
 
 LOG_DIR="${LOG_DIR:-/var/log/oulu-simulation}"
 mkdir -p "$LOG_DIR"
-WORLD_SDF="${GZ_WORLD_SDF:-/opt/simulator/assets/oulu_city/oulu_terrain.sdf}"
+WORLD_SDF="${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}"
 if [ ! -f "$WORLD_SDF" ]; then
   echo "Gazebo world file not found: $WORLD_SDF" >&2
   echo "Set GZ_WORLD_SDF to a path inside the container." >&2

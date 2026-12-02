@@ -242,7 +242,7 @@ def run_gz_topic_fallback(world: str, publisher: PosePublisher):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--world", default=os.environ.get("GZ_WORLD", "default"))
+    ap.add_argument("--world", default=os.environ.get("GZ_WORLD", "Oulu_market_square"))
     ap.add_argument("--endpoint", default=os.environ.get("POSE_ENDPOINT", "http://127.0.0.1:8081/api/internal/poses"))
     ap.add_argument("--interval", type=float, default=float(os.environ.get("POSE_PUSH_INTERVAL", "0.2")))
     args = ap.parse_args()

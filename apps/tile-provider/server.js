@@ -15,7 +15,7 @@ const CACHE_TTL_MS = Number(process.env.TILE_CACHE_TTL_MS || 7 * 24 * 60 * 60 * 
 const CACHE_MAX_AGE_S = Math.floor(CACHE_TTL_MS / 1000);
 const UPSTREAM_TIMEOUT_MS = Number(process.env.TILE_UPSTREAM_TIMEOUT_MS || 15000);
 const GZ_CMD = process.env.GZ_CMD || 'gz';
-const GZ_WORLD = process.env.GZ_WORLD || 'default';
+const GZ_WORLD = process.env.GZ_WORLD || 'Oulu_market_square';
 const DRONE_DISCOVERY_MS = Number(process.env.DRONE_DISCOVERY_MS || 5000);
 const BASE_ZOOM = Number(process.env.BASE_ZOOM || 15);
 

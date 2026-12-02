@@ -12,7 +12,7 @@ from urllib.request import urlopen, Request
 from urllib.error import URLError, HTTPError
 
 ACTOR_ID = os.environ.get('WALKER_ACTOR_ID', os.environ.get('DRONE_NAME', 'walker_0'))
-WORLD = os.environ.get('GZ_WORLD', 'default')
+WORLD = os.environ.get('GZ_WORLD', 'Oulu_market_square')
 GZ_PARTITION = os.environ.get('GZ_PARTITION', 'oulu-simulation')
 PORT = int(os.environ.get('WALKER_PORT', '8090'))
 GZ_BIN = os.environ.get('GZ_BIN', 'gz')

@@ -16,9 +16,10 @@ cd /opt/PX4-Autopilot
 export PX4_GZ_STANDALONE=1
 export PX4_GZ_MODEL_POSE="${PX4_GZ_MODEL_POSE:-5,20,30,0,0,0}"
 
+GZ_WORLD_NAME="${GZ_WORLD:-Oulu_market_square}"
 echo "Waiting for Gazebo to be ready..."
 for i in $(seq 1 180); do
-  if gz service -i -s /world/default/scene/info >/dev/null 2>&1; then
+  if gz service -i -s "/world/${GZ_WORLD_NAME}/scene/info" >/dev/null 2>&1; then
     echo "Gazebo is ready."
     break
   fi

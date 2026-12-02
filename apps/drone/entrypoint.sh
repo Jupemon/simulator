@@ -62,7 +62,7 @@ export PX4_GZ_MODEL_POSE="${PX4_GZ_MODEL_POSE:-$DRONE_POSE}"
 # Ensure each PX4 instance spawns/attaches to a unique Gazebo model entity.
 export PX4_GZ_MODEL="${PX4_GZ_MODEL:-$DRONE_MODEL}"
 export PX4_GZ_MODEL_NAME="${PX4_GZ_MODEL_NAME:-$DRONE_GAZEBO_MODEL_NAME}"
-export PX4_GZ_WORLD="${PX4_GZ_WORLD:-${GZ_WORLD:-default}}"
+export PX4_GZ_WORLD="${PX4_GZ_WORLD:-${GZ_WORLD:-Oulu_market_square}}"
 echo "[$DRONE_NAME] PX4 Gazebo config: model=$PX4_GZ_MODEL model_name=$PX4_GZ_MODEL_NAME world=$PX4_GZ_WORLD instance=$DRONE_INSTANCE mav_sys_id=$MAV_SYS_ID pose=$PX4_GZ_MODEL_POSE"
 
 # ---------------------------------------------------------------------------
@@ -70,7 +70,7 @@ echo "[$DRONE_NAME] PX4 Gazebo config: model=$PX4_GZ_MODEL model_name=$PX4_GZ_MO
 # ---------------------------------------------------------------------------
 echo "[$DRONE_NAME] Waiting for Gazebo to be ready..."
 for i in $(seq 1 180); do
-  if gz service -i -s /world/default/scene/info >/dev/null 2>&1; then
+  if gz service -i -s "/world/${PX4_GZ_WORLD}/scene/info" >/dev/null 2>&1; then
     echo "[$DRONE_NAME] Gazebo is ready."
     break
   fi
@@ -245,6 +245,7 @@ if [ "$CRASH_MONITOR_ENABLED" = "true" ]; then
     --model "$DRONE_MODEL" \
     --gazebo-model "$DRONE_GAZEBO_MODEL_NAME" \
     --pose "$DRONE_POSE" \
+    --world "$PX4_GZ_WORLD" \
     --overlay-host "127.0.0.1" \
     --overlay-port $((VIDEO_INPUT_PORT + 1000)) \
     &

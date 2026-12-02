@@ -16,7 +16,7 @@ const config = {
   port: Number(process.env.PORT || 8081),
   sslKeyPath: process.env.SSL_KEY_PATH || '',
   sslCertPath: process.env.SSL_CERT_PATH || '',
-  world: process.env.GZ_WORLD || 'default',
+  world: process.env.GZ_WORLD || 'Oulu_market_square',
   worldSdf: process.env.GZ_WORLD_SDF || '',
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
   gazeboContainerName: process.env.GAZEBO_CONTAINER_NAME || 'simulator-gazebo-1',
@@ -258,11 +258,14 @@ let selectedWorldPath = selectedInitialWorld?.path || '';
 if (selectedInitialWorld) {
   config.worldSdf = path.join(config.assetsDir, selectedInitialWorld.path);
   config.world = selectedInitialWorld.name;
+} else if (requestedWorld) {
+  config.worldSdf = requestedWorld;
+  // Keep env/default world name; configureMapFromWorld may refine it from the SDF.
 } else {
   config.worldSdf = '';
   config.world = '';
 }
-let worldHasGeographicTerrain = selectedInitialWorld ? configureMapFromWorld() : false;
+let worldHasGeographicTerrain = config.worldSdf ? configureMapFromWorld() : false;
 
 // Full path to the gz CLI (available in the drone-master container image)
 const GZ_BIN = process.env.GZ_BIN || '/opt/ros/jazzy/opt/gz_tools_vendor/bin/gz';

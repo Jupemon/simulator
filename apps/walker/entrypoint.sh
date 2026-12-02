@@ -14,7 +14,7 @@ source /opt/ros/jazzy/setup.bash
 set -u
 
 export GZ_PARTITION="${GZ_PARTITION:-oulu-simulation}"
-export GZ_WORLD="${GZ_WORLD:-default}"
+export GZ_WORLD="${GZ_WORLD:-Oulu_market_square}"
 export WALKER_ACTOR_ID="${WALKER_ACTOR_ID:-walker_0}"
 export WALKER_PORT="${WALKER_PORT:-8090}"
 

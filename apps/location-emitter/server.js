@@ -14,7 +14,7 @@ const initialDroneModelMatch = /^(.*)_(\d+)$/.exec(initialDroneModel);
 const droneModelBase = initialDroneModelMatch?.[1] || initialDroneModel;
 const config = {
   port: Number(process.env.PORT || 8080),
-  world: process.env.GZ_WORLD || 'default',
+  world: process.env.GZ_WORLD || 'Oulu_market_square',
   // GPS coordinate represented by Gazebo world position x=0, y=0 in the Oulu map.
   originLat: Number(process.env.ORIGIN_LAT || 65.01949211081944),
   originLon: Number(process.env.ORIGIN_LON || 25.490682956861942),

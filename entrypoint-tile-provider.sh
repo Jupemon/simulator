@@ -23,7 +23,7 @@ exec env \
   TILE_PROVIDER_PORT=${TILE_PROVIDER_PORT:-8082} \
   TILE_CACHE_DIR=${TILE_CACHE_DIR:-/var/cache/tile-provider} \
   TILE_CACHE_TTL_MS=${TILE_CACHE_TTL_MS:-604800000} \
-  GZ_WORLD=${GZ_WORLD:-default} \
+  GZ_WORLD=${GZ_WORLD:-Oulu_market_square} \
   DRONE_DISCOVERY_MS=${DRONE_DISCOVERY_MS:-5000} \
   BASE_ZOOM=${BASE_ZOOM:-15} \
   node server.js

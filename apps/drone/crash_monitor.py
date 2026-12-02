@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import subprocess
 import time
 import urllib.error
@@ -29,6 +30,8 @@ def parse_args() -> argparse.Namespace:
                         help="Seconds drone must be motionless before countdown starts")
     parser.add_argument("--min-height", type=float, default=0.5,
                         help="Z height above which drone is considered airborne")
+    parser.add_argument("--world", default=os.environ.get("GZ_WORLD", "Oulu_market_square"),
+                        help="Gazebo world name")
     return parser.parse_args()
 
 
@@ -55,7 +58,7 @@ def read_pose(model: str) -> tuple[float, float, float] | None:
         return None
 
 
-def reset_pose(model: str, pose_str: str) -> bool:
+def reset_pose(model: str, pose_str: str, world: str) -> bool:
     """Reset the drone's pose in Gazebo using the set_pose service."""
     parts = pose_str.split(",")
     if len(parts) < 3:
@@ -70,7 +73,7 @@ def reset_pose(model: str, pose_str: str) -> bool:
     try:
         result = subprocess.run(
             [
-                "gz", "service", "-s", "/world/default/set_pose",
+                "gz", "service", "-s", f"/world/{world}/set_pose",
                 "--reqtype", "gz.msgs.Pose",
                 "--reptype", "gz.msgs.Boolean",
                 "--timeout", "5000",
@@ -179,7 +182,7 @@ def main() -> int:
             countdown_value -= 1
             if countdown_value <= 0:
                 LOG.warning("Countdown finished; resetting drone %s to spawn pose", args.gazebo_model)
-                reset_pose(args.gazebo_model, args.pose)
+                reset_pose(args.gazebo_model, args.pose, args.world)
                 countdown_active = False
                 countdown_value = 0
                 send_overlay_text(args.overlay_host, args.overlay_port, "")

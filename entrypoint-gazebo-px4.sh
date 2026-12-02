@@ -16,7 +16,7 @@ LOG_DIR="${LOG_DIR:-/var/log/oulu-simulation}"
 mkdir -p "$LOG_DIR"
 
 echo "Starting Gazebo headless..."
-WORLD_SDF="${GZ_WORLD_SDF:-/opt/simulator/assets/oulu_city/oulu_terrain.sdf}"
+WORLD_SDF="${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}"
 if [ ! -f "$WORLD_SDF" ]; then
   echo "Gazebo world file not found: $WORLD_SDF" >&2
   exit 2
@@ -27,9 +27,10 @@ ros2 launch gazebo_ros_actor_plugin sim.launch.py \
   > "$LOG_DIR/gazebo.log" 2>&1 &
 GAZEBO_PID=$!
 
+GZ_WORLD_NAME="${GZ_WORLD:-Oulu_market_square}"
 echo "Waiting for Gazebo to be ready..."
 for i in $(seq 1 180); do
-  if gz service -i -s /world/default/scene/info >/dev/null 2>&1; then
+  if gz service -i -s "/world/${GZ_WORLD_NAME}/scene/info" >/dev/null 2>&1; then
     echo "Gazebo is ready."
     break
   fi

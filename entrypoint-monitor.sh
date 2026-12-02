@@ -11,8 +11,8 @@ cd /opt/simulator/apps/monitor
 
 exec .venv/bin/python gm_app.py \
   --model x500_mono_cam_0 \
-  --world default \
+  --world "${GZ_WORLD:-Oulu_market_square}" \
   --mavlink udpin://0.0.0.0:14550 \
   --actor walker \
-  --world-sdf /opt/simulator/assets/oulu_city/oulu_terrain.sdf \
+  --world-sdf "${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}" \
   --heartbeat-timeout 120

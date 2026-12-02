@@ -31,23 +31,22 @@ detach; reconnect with `docker exec -it oulu-simulator tmux attach-session -t
 oulu_px4_container`. Stop it with `stop_simulation`. Console logs are saved
 in the `logs/` folder beside the launcher scripts.
 
-### Choose the Gazebo world
+### Default Gazebo world
 
-Set `GZ_WORLD_SDF` to the world file's path **inside the container**. The
-`assets/` folder is mounted into the Gazebo container, so worlds stored there
-can be selected without rebuilding the image. For the neighborhood world:
+The simulator includes **Oulu_market_square** as its default Gazebo world. A
+fresh clone can be started without any `.env` world configuration.
 
-```bash
-GZ_WORLD_SDF=/opt/simulator/assets/oulu_gazebo_created_map/My_neighborhood/My_neighborhood.world \
-GZ_WORLD=My_neighborhood \
-docker compose up -d --force-recreate gazebo drone-master tile-provider
-```
+Built-in defaults:
 
-`GZ_WORLD_SDF` defaults to `/opt/simulator/assets/oulu_city/oulu_terrain.sdf`.
-Set `GZ_WORLD` to the `<world name="...">` in that SDF; PX4, the drone manager,
-and the tile provider use that name to find the running Gazebo world. Recreate
-any already-running drone containers too, so they receive the matching world
-name. To restore the default, unset both variables and recreate the services.
+- `GZ_WORLD=Oulu_market_square`
+- `GZ_WORLD_SDF=/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world`
+
+For advanced or scenario-specific setups, these values can be overridden through
+Docker Compose environment configuration (for example, a scenario-specific
+Compose file) without modifying the shared configuration. If you override them,
+`GZ_WORLD` must match the `<world name="...">` in the selected SDF, and
+`GZ_WORLD_SDF` must point to that SDF inside the container. Recreate any
+already-running drone containers so they receive the matching world name.
 
 Web services use HTTPS when both `SSL_KEY_PATH` and `SSL_CERT_PATH` are set to
 readable certificate and key files inside the container. If either variable is
@@ -101,10 +100,10 @@ positions, `pendingTileRequests`, and `discoveredTiles`.
 
 Drone positions are tracked by subscribing to Gazebo navsat sensor topics inside
 the tile-provider container, for example:
-`/world/default/model/x500_mono_cam_0/link/base_link/sensor/navsat_sensor/navsat`
+`/world/Oulu_market_square/model/x500_mono_cam_0/link/base_link/sensor/navsat_sensor/navsat`
 (latitude/longitude are read directly from `gz topic -e`). The provider
-periodically discovers drone navsat topics in `GZ_WORLD` (default `default`,
-discovery interval `DRONE_DISCOVERY_MS`). Ensure the tile-provider has access to
+periodically discovers drone navsat topics in the configured `GZ_WORLD`
+(discovery interval `DRONE_DISCOVERY_MS`). Ensure the tile-provider has access to
 the Gazebo transport/partition (same `GZ_PARTITION` as the simulation).
 
 The dashboard has no authentication and can create/delete simulated drones.

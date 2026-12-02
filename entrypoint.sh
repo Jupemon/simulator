@@ -4,7 +4,8 @@ set -Eeuo pipefail
 readonly session="${OULU_SIMULATION_SESSION:-oulu_px4_container}"
 readonly px4_root="${PX4_DIR:-/opt/PX4-Autopilot}"
 readonly simulator_dir="${SIMULATOR_DIR:-/opt/simulator}"
-readonly world_file="$simulator_dir/assets/oulu_city/oulu_terrain.sdf"
+readonly world_file="${GZ_WORLD_SDF:-$simulator_dir/assets/Oulu_market_square/Oulu_market_square.world}"
+readonly gz_world="${GZ_WORLD:-Oulu_market_square}"
 readonly log_dir=/var/log/oulu-simulation
 readonly ros_setup=/opt/ros/jazzy/setup.bash
 readonly workspace_setup="$simulator_dir/ros2_ws/install/setup.bash"
@@ -61,7 +62,7 @@ wait_for_gazebo() {
     local attempt
     echo "Waiting for Gazebo world..."
     for ((attempt = 0; attempt < 180; attempt++)); do
-        if gz service -i -s /world/default/scene/info 2>/dev/null | grep -q "Service providers"; then
+        if gz service -i -s "/world/${gz_world}/scene/info" 2>/dev/null | grep -q "Service providers"; then
             return 0
         fi
         sleep 1
@@ -160,9 +161,9 @@ printf -v camera_script 'cd %q && exec /usr/bin/python3 videooverlay.py --output
 start_window camera-overlay "$simulator_dir/apps/camera-overlay" "$camera_script"
 wait_for_camera_overlay
 
-printf -v monitor_script 'cd %q && source %q && source %q && source %q && exec %q gm_app.py --model x500_mono_cam_0 --world default --mavlink udpin://0.0.0.0:14550 --actor walker --world-sdf %q --px4-tmux-session %q --heartbeat-timeout 120' \
+printf -v monitor_script 'cd %q && source %q && source %q && source %q && exec %q gm_app.py --model x500_mono_cam_0 --world %q --mavlink udpin://0.0.0.0:14550 --actor walker --world-sdf %q --px4-tmux-session %q --heartbeat-timeout 120' \
     "$simulator_dir/apps/monitor" "$ros_setup" "$workspace_setup" "$gz_setup" \
-    "$simulator_dir/apps/monitor/.venv/bin/python" "$world_file" "$session"
+    "$simulator_dir/apps/monitor/.venv/bin/python" "$gz_world" "$world_file" "$session"
 start_window monitor "$simulator_dir/apps/monitor" "$monitor_script"
 
 tmux select-window -t "$session:0"
