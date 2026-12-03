@@ -25,6 +25,8 @@
 #include <gz/sim/components/PoseCmd.hh>
 #include <gz/sim/components/RaycastData.hh>
 #include <gz/sim/components/World.hh>
+#include <gz/sim/components/AngularVelocityCmd.hh>
+#include <gz/sim/components/LinearVelocityCmd.hh>
 #include <gz/msgs/pose.pb.h>
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/msgs/twist.pb.h>
@@ -58,8 +60,10 @@ class GazeboRosActorCommand :
    void UpdateGroundFollowing(gz::sim::EntityComponentManager &_ecm,
                               gz::math::Pose3d &_newPose);
    std::optional<gz::math::Pose3d> ResolveWorldPose(gz::sim::EntityComponentManager &_ecm) const;
-   void ApplyWorldPose(gz::sim::EntityComponentManager &_ecm,
-                       const gz::math::Pose3d &_pose);
+   void ApplyMotion(gz::sim::EntityComponentManager &_ecm,
+                    const gz::math::Pose3d &_currentPose,
+                    const gz::math::Pose3d &_newPose,
+                    double _dt);
 
    gz::transport::Node node_;
    gz::transport::Node::Publisher posePublisher_;
@@ -70,6 +74,7 @@ class GazeboRosActorCommand :
    std::string modelName_;
    std::string groundRayEntityName_;
    gz::sim::Entity groundRayEntity_;
+   gz::sim::Entity driveEntity_;
    double animationFactor_; // kept for config compatibility (no-op for model visuals)
    std::chrono::steady_clock::duration lastUpdate_;
    std::chrono::steady_clock::duration lastPosePublish_;

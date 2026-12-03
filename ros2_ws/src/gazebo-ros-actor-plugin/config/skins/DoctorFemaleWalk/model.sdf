@@ -37,11 +37,14 @@
       </visual>
     </link>
 
-    <!-- Collision link: physical body that Gazebo physics recognizes. -->
+    <!-- Collision link: physical body that Gazebo physics recognizes.
+         Dynamic (non-kinematic) so DART+bullet can generate sustained contact
+         impulses with dynamic objects (e.g. drones). Gravity is disabled and the
+         movement plugin drives this link with velocity commands. -->
     <link name="collision_link">
       <pose>0 0 0 0 0 0</pose>
       <gravity>false</gravity>
-      <kinematic>true</kinematic>
+      <kinematic>false</kinematic>
       <inertial>
         <mass>70</mass>
         <inertia>

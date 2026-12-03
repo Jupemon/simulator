@@ -899,13 +899,34 @@
             if (!marker.getElement().isConnected) marker.addTo(map);
           }
           if (actor.pose && Array.isArray(actor.path) && actor.path.length >= 2) {
-            const coords = actor.path.map((p) => gazeboToLatLon(Number(p.x), Number(p.y)));
-            // Keep the rendered route anchored to the actor's current position so
-            // it doesn't appear to trail back to the original spawn/start point.
-            coords[0] = gazeboToLatLon(actor.pose.x, actor.pose.y);
+            const ax = Number(actor.pose.x);
+            const ay = Number(actor.pose.y);
+            let closestIdx = 0;
+            let closestDist = Infinity;
+            for (let i = 0; i < actor.path.length; i++) {
+              const px = Number(actor.path[i].x);
+              const py = Number(actor.path[i].y);
+              const d = (px - ax) * (px - ax) + (py - ay) * (py - ay);
+              if (d < closestDist) {
+                closestDist = d;
+                closestIdx = i;
+              }
+            }
+            // Keep remaining route from the closest path point onward, anchored to actor.
+            let remaining = actor.path.slice(closestIdx);
+            if (remaining.length > 1) {
+              const nx = Number(remaining[1].x);
+              const ny = Number(remaining[1].y);
+              if (((nx - ax) * (nx - ax) + (ny - ay) * (ny - ay)) < closestDist) {
+                remaining = remaining.slice(1);
+              }
+            }
+            const coords = [gazeboToLatLon(ax, ay), ...remaining.map((p) => gazeboToLatLon(Number(p.x), Number(p.y)))];
+            // Avoid duplicate consecutive points.
+            const deduped = coords.filter((c, i) => i === 0 || Math.abs(c[0] - coords[i - 1][0]) > 1e-9 || Math.abs(c[1] - coords[i - 1][1]) > 1e-9);
             routes.push({
               type: 'Feature',
-              geometry: { type: 'LineString', coordinates: coords },
+              geometry: { type: 'LineString', coordinates: deduped.length >= 2 ? deduped : [gazeboToLatLon(ax, ay), targetLngLat] },
               properties: { kind: 'actor', id: actor.actorId },
             });
           } else if (actor.pose) {

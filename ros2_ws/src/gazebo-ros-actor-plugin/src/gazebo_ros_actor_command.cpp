@@ -1,5 +1,8 @@
 #include <gazebo_ros_actor_plugin/gazebo_ros_actor_command.h>
 
+#include <algorithm>
+#include <cmath>
+
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/ParentEntity.hh>
 
@@ -8,6 +11,7 @@ using namespace gazebo_ros_actor_plugin;
 GazeboRosActorCommand::GazeboRosActorCommand()
   : modelEntity_(gz::sim::kNullEntity),
     groundRayEntity_(gz::sim::kNullEntity),
+    driveEntity_(gz::sim::kNullEntity),
     animationFactor_(4.0),
     lastUpdate_(std::chrono::steady_clock::duration::zero()),
     lastPosePublish_(std::chrono::steady_clock::duration::zero()),
@@ -101,21 +105,21 @@ void GazeboRosActorCommand::Configure(
     this->groundRayEntityName_ = _sdf->Get<std::string>("ground_ray_entity");
   }
 
+  this->driveEntity_ = this->modelEntity_;
+
   if (this->groundFollow_) {
-    this->groundRayEntity_ = this->modelEntity_;
+    this->groundRayEntity_ = this->driveEntity_;
     if (!this->groundRayEntityName_.empty()) {
       auto named = model.LinkByName(_ecm, this->groundRayEntityName_);
       if (named != gz::sim::kNullEntity) this->groundRayEntity_ = named;
-    } else {
-      auto collisionLink = model.LinkByName(_ecm, "collision_link");
-      if (collisionLink != gz::sim::kNullEntity) this->groundRayEntity_ = collisionLink;
     }
 
     auto raycastComp = _ecm.Component<gz::sim::components::RaycastData>(this->groundRayEntity_);
     if (nullptr == raycastComp) {
       gz::sim::components::RaycastDataInfo raycastInfo;
-      raycastInfo.rays.push_back({gz::math::Vector3d(0, 0, this->groundRayHeight_),
-                                  gz::math::Vector3d(0, 0, -this->groundRayDepth_)});
+      // Offset ray in XY to avoid self-collision with the walker's own body.
+      raycastInfo.rays.push_back({gz::math::Vector3d(0.3, 0, this->groundRayHeight_),
+                                  gz::math::Vector3d(0.3, 0, -this->groundRayDepth_)});
       gz::sim::components::RaycastResultInfo emptyResult;
       emptyResult.fraction = -1.0;
       raycastInfo.results.push_back(emptyResult);
@@ -194,11 +198,49 @@ std::optional<gz::math::Pose3d> GazeboRosActorCommand::ResolveWorldPose(
   return gz::sim::worldPose(this->modelEntity_, _ecm);
 }
 
-void GazeboRosActorCommand::ApplyWorldPose(
+void GazeboRosActorCommand::ApplyMotion(
     gz::sim::EntityComponentManager &_ecm,
-    const gz::math::Pose3d &_pose) {
+    const gz::math::Pose3d &_currentPose,
+    const gz::math::Pose3d &_newPose,
+    double _dt) {
+  if (this->modelEntity_ == gz::sim::kNullEntity) return;
+
+  gz::math::Vector3d linVel(0, 0, 0);
+  gz::math::Vector3d angVel(0, 0, 0);
+
+  if (_dt > 1e-6) {
+    linVel = (_newPose.Pos() - _currentPose.Pos()) / _dt;
+    double yawErr = _newPose.Rot().Euler().Z() - _currentPose.Rot().Euler().Z();
+    while (yawErr > M_PI) yawErr -= 2.0 * M_PI;
+    while (yawErr < -M_PI) yawErr += 2.0 * M_PI;
+    angVel.Z(yawErr / _dt);
+  }
+
   gz::sim::Model model(this->modelEntity_);
-  model.SetWorldPoseCmd(_ecm, _pose);
+  const gz::sim::Entity canonical = model.CanonicalLink(_ecm);
+  const gz::sim::Entity target = (canonical != gz::sim::kNullEntity) ? canonical : this->modelEntity_;
+
+  auto setComponent = [&_ecm](gz::sim::Entity entity, auto comp) {
+    using CompT = decltype(comp);
+    auto *existing = _ecm.Component<CompT>(entity);
+    if (existing) {
+      *existing = comp;
+      _ecm.SetChanged(entity, CompT::typeId, gz::sim::ComponentState::OneTimeChange);
+    } else {
+      _ecm.CreateComponent(entity, comp);
+    }
+  };
+
+  const gz::math::Vector3d localLin = _currentPose.Rot().Inverse() * linVel;
+  const gz::math::Vector3d localAng = _currentPose.Rot().Inverse() * angVel;
+
+  setComponent(target, gz::sim::components::WorldLinearVelocityCmd(linVel));
+  setComponent(target, gz::sim::components::WorldAngularVelocityCmd(angVel));
+  setComponent(target, gz::sim::components::LinearVelocityCmd(localLin));
+  setComponent(target, gz::sim::components::AngularVelocityCmd(localAng));
+  // Also set model-level commands for systems that read them.
+  setComponent(this->modelEntity_, gz::sim::components::WorldLinearVelocityCmd(linVel));
+  setComponent(this->modelEntity_, gz::sim::components::WorldAngularVelocityCmd(angVel));
 }
 
 void GazeboRosActorCommand::UpdateGroundFollowing(
@@ -233,14 +275,14 @@ void GazeboRosActorCommand::UpdateGroundFollowing(
 
   // Keep a downward ray in entity frame for the next physics update.
   if (raycastData.rays.empty()) {
-    raycastData.rays.push_back({gz::math::Vector3d(0, 0, this->groundRayHeight_),
-                                gz::math::Vector3d(0, 0, -this->groundRayDepth_)});
+    raycastData.rays.push_back({gz::math::Vector3d(0.3, 0, this->groundRayHeight_),
+                                gz::math::Vector3d(0.3, 0, -this->groundRayDepth_)});
     gz::sim::components::RaycastResultInfo emptyResult;
     emptyResult.fraction = -1.0;
     raycastData.results.push_back(emptyResult);
   } else {
-    raycastData.rays[0].start = gz::math::Vector3d(0, 0, this->groundRayHeight_);
-    raycastData.rays[0].end = gz::math::Vector3d(0, 0, -this->groundRayDepth_);
+    raycastData.rays[0].start = gz::math::Vector3d(0.3, 0, this->groundRayHeight_);
+    raycastData.rays[0].end = gz::math::Vector3d(0.3, 0, -this->groundRayDepth_);
     if (raycastData.results.empty()) {
       gz::sim::components::RaycastResultInfo emptyResult;
       emptyResult.fraction = -1.0;
@@ -285,7 +327,8 @@ void GazeboRosActorCommand::PreUpdate(
 
   const auto currentPoseOpt = this->ResolveWorldPose(_ecm);
   if (!currentPoseOpt) return;
-  gz::math::Pose3d newPose = *currentPoseOpt;
+  const gz::math::Pose3d currentPose = *currentPoseOpt;
+  gz::math::Pose3d newPose = currentPose;
 
   std::chrono::duration<double> dt = _info.simTime - this->lastUpdate_;
   this->lastUpdate_ = _info.simTime;
@@ -298,69 +341,95 @@ void GazeboRosActorCommand::PreUpdate(
     std::lock_guard<std::mutex> lock(this->mutex_);
 
     if (!this->pathQueue_.empty()) {
+      while (this->pathQueue_.size() > 1) {
+        this->pathQueue_.pop();
+      }
       this->targetPoses_ = this->pathQueue_.front();
       this->pathQueue_.pop();
 
       this->idx_ = 0;
+      this->pathCompletedLogged_ = false;
       if (!this->targetPoses_.empty()) {
         this->targetPose_ = this->targetPoses_.at(this->idx_);
-        this->pathCompletedLogged_ = false;
         if (!this->hasReceivedInitialPath_) {
           this->hasReceivedInitialPath_ = true;
           snapToFirstWaypoint = true;
         }
         gzmsg << "New path loaded for walker [" << this->modelName_ << "] with "
               << this->targetPoses_.size() << " waypoints" << std::endl;
+      } else {
+        gzmsg << "Empty path received for walker [" << this->modelName_
+              << "] - clearing active path" << std::endl;
       }
     }
 
-    if (!this->targetPoses_.empty() && this->idx_ < static_cast<int>(this->targetPoses_.size())) {
+    auto normalizeAngle = [](double a) {
+      while (a > M_PI) a -= 2.0 * M_PI;
+      while (a < -M_PI) a += 2.0 * M_PI;
+      return a;
+    };
+
+    while (!this->targetPoses_.empty() && this->idx_ < static_cast<int>(this->targetPoses_.size())) {
       if (snapToFirstWaypoint) {
         newPose.Pos().X(this->targetPose_.X());
         newPose.Pos().Y(this->targetPose_.Y());
         poseChanged = true;
-      } else {
-        gz::math::Vector2d targetPos2d(this->targetPose_.X(), this->targetPose_.Y());
-        gz::math::Vector2d currentPos2d(newPose.Pos().X(), newPose.Pos().Y());
-        gz::math::Vector2d pos = targetPos2d - currentPos2d;
-        double distance = pos.Length();
-
-        if (distance < this->linTolerance_) {
-          if (this->idx_ < static_cast<int>(this->targetPoses_.size()) - 1) {
-            this->ChooseNewTarget();
-            pos.X() = this->targetPose_.X() - newPose.Pos().X();
-            pos.Y() = this->targetPose_.Y() - newPose.Pos().Y();
-          } else {
-            if (!this->pathCompletedLogged_) {
-              gzmsg << "Path completed for walker [" << this->modelName_
-                    << "] - all waypoints reached" << std::endl;
-              this->pathCompletedLogged_ = true;
-            }
-            pos.Set(0, 0);
-          }
-        }
-
-        if (pos.Length() != 0) {
-          pos = pos / pos.Length();
-          const double targetYaw = std::atan2(pos.Y(), pos.X());
-          newPose.Rot() = gz::math::Quaterniond(0, 0, targetYaw);
-          const double step = this->linVelocity_ * dt.count();
-          newPose.Pos().X() += pos.X() * step;
-          newPose.Pos().Y() += pos.Y() * step;
-          distanceTraveled = step;
-          poseChanged = true;
-        }
+        break;
       }
+
+      gz::math::Vector2d targetPos2d(this->targetPose_.X(), this->targetPose_.Y());
+      gz::math::Vector2d currentPos2d(newPose.Pos().X(), newPose.Pos().Y());
+      gz::math::Vector2d diff = targetPos2d - currentPos2d;
+      double distance = diff.Length();
+
+      if (distance < this->linTolerance_) {
+        if (this->idx_ < static_cast<int>(this->targetPoses_.size()) - 1) {
+          this->ChooseNewTarget();
+          continue;
+        }
+        if (!this->pathCompletedLogged_) {
+          gzmsg << "Path completed for walker [" << this->modelName_
+                << "] - all waypoints reached" << std::endl;
+          this->pathCompletedLogged_ = true;
+        }
+        break;
+      }
+
+      const double desiredYaw = std::atan2(diff.Y(), diff.X());
+      const double currentYaw = newPose.Rot().Euler().Z();
+      const double yawErr = normalizeAngle(desiredYaw - currentYaw);
+      const double maxYawStep = this->angVelocity_ * dt.count();
+
+      if (std::abs(yawErr) > this->angTolerance_) {
+        const double yawStep = std::copysign(std::min(std::abs(yawErr), maxYawStep), yawErr);
+        newPose.Rot() = gz::math::Quaterniond(0, 0, normalizeAngle(currentYaw + yawStep));
+        poseChanged = true;
+        break;
+      }
+
+      newPose.Rot() = gz::math::Quaterniond(0, 0, desiredYaw);
+      diff.Normalize();
+      const double step = std::min(this->linVelocity_ * dt.count(), distance);
+      newPose.Pos().X() += diff.X() * step;
+      newPose.Pos().Y() += diff.Y() * step;
+      distanceTraveled = step;
+      poseChanged = true;
+      break;
     }
   } else if (this->followMode_ == "velocity") {
     std::lock_guard<std::mutex> lock(this->mutex_);
 
     if (!this->cmdQueue_.empty()) {
+      while (this->cmdQueue_.size() > 1) {
+        this->cmdQueue_.pop();
+      }
       gz::math::Vector3d vel = this->cmdQueue_.front();
       this->cmdQueue_.pop();
 
+      const double maxAng = std::abs(this->angVelocity_);
+      const double limitedAng = std::clamp(vel.Z(), -maxAng, maxAng);
       this->targetVel_.Pos().X() = vel.X();
-      this->targetVel_.Rot() = gz::math::Quaterniond(0, 0, vel.Z());
+      this->targetVel_.Rot() = gz::math::Quaterniond(0, 0, limitedAng);
     }
 
     const double yaw = newPose.Rot().Euler().Z();
@@ -385,9 +454,13 @@ void GazeboRosActorCommand::PreUpdate(
 
   this->UpdateGroundFollowing(_ecm, newPose);
 
-  // Always apply pose and publish. This ensures collision geometry follows the
-  // model at simulation frequency in all modes/states.
-  this->ApplyWorldPose(_ecm, newPose);
+  const double dtSec = dt.count();
+  if (snapToFirstWaypoint) {
+    gz::sim::Model model(this->modelEntity_);
+    model.SetWorldPoseCmd(_ecm, newPose);
+  } else {
+    this->ApplyMotion(_ecm, currentPose, newPose, dtSec);
+  }
   this->PublishPose(_info, _ecm, newPose);
 
   (void)distanceTraveled;
