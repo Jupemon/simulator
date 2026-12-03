@@ -17,7 +17,7 @@ exec env \
   PORT=${PORT:-8081} \
   GZ_PARTITION=${GZ_PARTITION:-oulu-simulation} \
   GZ_WORLD=${GZ_WORLD:-Oulu_market_square} \
-  GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world} \
+  GZ_WORLD_SDF=${GZ_WORLD_SDF:-} \
   MAP_MIN_X=${MAP_MIN_X:-0} \
   MAP_MIN_Y=${MAP_MIN_Y:-0} \
   MAP_MAX_X=${MAP_MAX_X:-1650} \

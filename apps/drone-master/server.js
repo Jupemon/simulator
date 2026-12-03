@@ -770,14 +770,46 @@ function applyPushedPoses() {
   let changed = false;
   for (const entry of drones.values()) {
     if (entry.status === 'stopping') continue;
-    // If PX4 telemetry is connected, it is the authoritative position source
-    // for the map; do not overwrite with Gazebo pose.
     const telemetry = telemetryClients.get(entry.droneId);
-    if (telemetry && telemetry.connected) continue;
-    const pose = latestPoses.get(entry.droneId);
-    if (!pose) continue;
-    entry.pose = { ...pose };
-    changed = true;
+    if (telemetry && telemetry.connected && telemetry.position) {
+      const pos = telemetry.position;
+      const local = gpsToGazebo(pos.lat, pos.lon);
+      const next = {
+        ...entry.pose,
+        ...(local ? { x: local.x, y: local.y } : {}),
+        lat: pos.lat,
+        lon: pos.lon,
+        alt: pos.alt,
+        relativeAlt: pos.relativeAlt,
+        heading: pos.hdg,
+        updatedAt: new Date().toISOString(),
+      };
+      if (JSON.stringify(entry.pose) !== JSON.stringify(next)) {
+        entry.pose = next;
+        changed = true;
+      }
+    } else {
+      // Fall back to Gazebo pose when telemetry is unavailable.
+      const pose = latestPoses.get(entry.droneId);
+      if (pose) {
+        entry.pose = { ...pose };
+        changed = true;
+      }
+    }
+
+    const target = entry.target;
+    const px = Number(entry.pose?.x);
+    const py = Number(entry.pose?.y);
+    const tx = Number(target?.x);
+    const ty = Number(target?.y);
+    if (target && Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(tx) && Number.isFinite(ty)) {
+      const dx = px - tx;
+      const dy = py - ty;
+      if (dx * dx + dy * dy <= 2.0 * 2.0) {
+        entry.target = null;
+        changed = true;
+      }
+    }
   }
   for (const entry of actors.values()) {
     if (entry.status === 'stopping') continue;
@@ -917,6 +949,7 @@ function droneEntrySnapshot(entry) {
     status: entry.status,
     statusError: entry.statusError,
     containerName: entry.containerName,
+    gazeboSpawned: Boolean(entry.gazeboSpawned),
     px4Ready: entry.px4Ready,
     telemetryConnected: Boolean(entry.telemetryConnected),
     lastCommand: entry.lastCommand,
@@ -1121,7 +1154,7 @@ async function deleteActor(actorId, opts = {}) {
     if (entry.walkerContainerName) {
       try { await stopAndRemoveContainer(entry.walkerContainerName); } catch (e) { console.warn(`[deleteActor] Failed to remove walker container ${entry.walkerContainerName}: ${e.message}`); }
     }
-    try { await runGazeboRemove(actorId, 8); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo actor ${actorId}: ${e.message}`); }
+    try { await runGazeboRemove(actorId, 2); } catch (e) { console.warn(`[deleteActor] Failed to remove Gazebo model ${actorId}: ${e.message}`); }
   }
   latestPoses.delete(actorId);
   lastDronePositionLogAt.delete(actorId);
@@ -1426,88 +1459,6 @@ async function runGazeboSpawn(modelName, model, x, y, z, yawRad = 0) {
       resolve(stdout.trim());
     });
   });
-}
-
-async function runGazeboActorSpawn(actorId, x, y, z) {
-  const baseActorSdfPath = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf';
-  const baseSdf = readFileSync(baseActorSdfPath, 'utf8');
-  const pathTopic = `/actor/${actorId}/cmd_path`;
-  const poseTopic = `/actor/${actorId}/pose`;
-  const pluginXml = `
-      <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
-        <follow_mode>path</follow_mode>
-        <vel_topic>/actor/${actorId}/cmd_vel</vel_topic>
-        <path_topic>${pathTopic}</path_topic>
-        <pose_topic>${poseTopic}</pose_topic>
-        <linear_velocity>1.2</linear_velocity>
-        <animation_factor>4.0</animation_factor>
-        <linear_tolerance>0.1</linear_tolerance>
-        <angular_tolerance>0.0872</angular_tolerance>
-        <angular_velocity>2.5</angular_velocity>
-        <default_rotation>1.57</default_rotation>
-        <ground_follow>true</ground_follow>
-        <ground_ray_height>50.0</ground_ray_height>
-        <ground_ray_depth>100.0</ground_ray_depth>
-        <ground_offset>0.0</ground_offset>
-      </plugin>`;
-
-  const spawnViaSdf = async (sdfContent, label) => {
-    const tmpSdfPath = `/var/log/oulu-simulation/actor_spawn_${actorId}_${label}.sdf`;
-    writeFileSync(tmpSdfPath, sdfContent, 'utf8');
-    // Pose is embedded in the SDF. Do not also pass it in EntityFactory request:
-    // for actors, Gazebo can apply both, causing doubled world position.
-    const request = `sdf_filename: ${JSON.stringify(tmpSdfPath)}, name: ${JSON.stringify(actorId)}`;
-    const cmd = `${GZ_ENV} && ${GZ_BIN} service -s ${shellQuote(`/world/${config.world}/create`)} --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${shellQuote(request)}`;
-    return new Promise((resolve, reject) => {
-      const child = spawn('bash', ['-lc', cmd], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, GZ_PARTITION: process.env.GZ_PARTITION || 'oulu-simulation' },
-      });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
-      child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
-      child.once('error', reject);
-      child.once('close', (code) => {
-        if (code !== 0) return reject(new Error(stderr.trim() || `Gazebo actor creation exited with code ${code}. stdout=${stdout.trim()}`));
-        if (!/data:\s*true/i.test(stdout)) {
-          return reject(new Error(`Gazebo did not confirm actor creation: ${stdout.trim() || stderr.trim() || 'empty response'}`));
-        }
-        console.log(`[runGazeboActorSpawn] ${actorId} (${label}) create response: ${stdout.trim()}`);
-        resolve({ stdout: stdout.trim(), tmpSdfPath });
-      });
-    });
-  };
-
-  let actorSdf = baseSdf.replace(/<actor\s+name="[^"]*"/, `<actor name="${actorId}"`);
-  actorSdf = actorSdf.replace(/<pose>[^<]*<\/pose>/, `<pose>${x} ${y} ${z} 0 0 0</pose>`);
-  if (!actorSdf.includes('</actor>')) {
-    throw new Error(`Actor SDF missing </actor>: ${baseActorSdfPath}`);
-  }
-  const withPlugin = actorSdf.replace('</actor>', `${pluginXml}\n    </actor>`);
-  const verify = async (label) => {
-    try {
-      const pose = await readDronePose(actorId);
-      console.log(`[runGazeboActorSpawn] Verified ${actorId} (${label}) in Gazebo at (${pose.x.toFixed(2)}, ${pose.y.toFixed(2)}, ${pose.z.toFixed(2)})`);
-      return true;
-    } catch (error) {
-      console.warn(`[runGazeboActorSpawn] Could not verify ${actorId} (${label}) via gz model --pose: ${error.message}`);
-      return false;
-    }
-  };
-
-  try {
-    const result = await spawnViaSdf(withPlugin, 'plugin');
-    console.log(`[runGazeboActorSpawn] Created ${actorId} with path plugin`);
-    await verify('plugin');
-    return result.stdout;
-  } catch (error) {
-    console.warn(`[runGazeboActorSpawn] Plugin spawn failed for ${actorId}, retrying without plugin: ${error.message}`);
-    const result = await spawnViaSdf(actorSdf, 'plain');
-    console.log(`[runGazeboActorSpawn] Created ${actorId} without path plugin`);
-    await verify('plain');
-    return result.stdout;
-  }
 }
 
 async function publishActorPath(actorId, pathPoints) {
@@ -2444,8 +2395,7 @@ const handler = (req, res) => {
         const entry = drones.get(droneId);
         if (!entry) throw new Error(`Unknown drone ${droneId}.`);
         const droneRelAlt = Number(entry.pose?.relativeAlt);
-        const droneZAlt = Number(entry.pose?.z);
-        const flying = (Number.isFinite(droneRelAlt) && droneRelAlt > 1.5) || (Number.isFinite(droneZAlt) && droneZAlt > 5 && !Number.isFinite(droneRelAlt));
+        const flying = Number.isFinite(droneRelAlt) && droneRelAlt > 1.5;
         if (!flying) {
           throw new Error(`Drone ${droneId} is grounded. Take off before sending goto commands.`);
         }

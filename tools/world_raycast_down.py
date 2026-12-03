@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Shoot a vertical ray downward in an SDF world and report ground hits.
 
-Supports mesh geometry from COLLADA (.dae), OBJ, and ASCII STL files.
+Supports mesh geometry from COLLADA (.dae), OBJ, and ASCII STL files, and
+heightmap geometry from image files (requires Pillow for heightmaps).
 Requires numpy. Run on a world file (static SDF analysis, no running Gazebo needed).
 """
 
@@ -214,6 +215,58 @@ def ray_down_intersections(tris_world, x, y, z0):
     return z[z <= z0 + 1e-9]
 
 
+def _load_heightmap(path: Path):
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ValueError("heightmap found; install Pillow with: python3 -m pip install Pillow") from exc
+    with Image.open(path) as image:
+        arr = np.array(image)
+    if arr.ndim == 3:
+        arr = arr[:, :, 0]
+    arr = arr.astype(np.float64)
+    if np.issubdtype(np.array(Image.open(path)).dtype, np.uint16) or arr.max() > 255:
+        pixel_max = 65535.0
+    else:
+        pixel_max = 255.0
+    # Use actual dtype range where possible
+    try:
+        from PIL import Image as _I
+        with _I.open(path) as im:
+            if im.mode in ("I;16", "I;16B", "I;16L", "I"):
+                pixel_max = 65535.0
+            elif im.mode == "L":
+                pixel_max = 255.0
+    except Exception:
+        pass
+    return arr, pixel_max
+
+
+def ray_down_heightmap(arr, pixel_max, size_xyz, hm_matrix_inv, x, y, z0):
+    """Return world Z intersections for a heightmap at world (x,y), below z0."""
+    sx, sy, sz = size_xyz
+    # Transform world ray origin to heightmap-local coords
+    p = hm_matrix_inv @ np.array([x, y, z0, 1.0], dtype=np.float64)
+    lx, ly = float(p[0]), float(p[1])
+    # Heightmap covers [-sx/2,sx/2] x [-sy/2,sy/2] in local frame
+    if lx < -sx / 2 or lx > sx / 2 or ly < -sy / 2 or ly > sy / 2:
+        return np.array([])
+    H, W = arr.shape[:2]
+    # Gazebo heightmap: image maps over the XY plane. Row 0 corresponds to +Y (north edge).
+    col = (lx + sx / 2) / sx * (W - 1)
+    row = (1.0 - (ly + sy / 2) / sy) * (H - 1)
+    r = int(np.clip(round(row), 0, H - 1))
+    c = int(np.clip(round(col), 0, W - 1))
+    val = float(arr[r, c])
+    local_z = -sz / 2 + (val / pixel_max) * sz
+    # Transform local surface point back to world
+    world_pt = np.linalg.inv(hm_matrix_inv) @ np.array([lx, ly, local_z, 1.0], dtype=np.float64)
+    wz = float(world_pt[2])
+    if wz <= z0 + 1e-9:
+        return np.array([wz])
+    return np.array([])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("world", type=Path)
@@ -233,54 +286,94 @@ def main():
     highest_src = None
 
     for geom in (n for n in root.iter() if tag(n) == "geometry"):
+        base_matrix = world_matrix(geom, parent_map)
+
         mesh = next((n for n in geom if tag(n) == "mesh"), None)
-        if mesh is None:
-            continue
-        uri = child(mesh, "uri")
-        if uri is None or not uri.text:
-            continue
-        resource = uri.text.strip()
-        if resource.startswith("model://"):
-            warnings.append(f"cannot resolve model URI {resource}")
-            continue
-        path = Path(resource[7:]) if resource.startswith("file://") else (world.parent / resource).resolve()
-        if not path.exists():
-            warnings.append(f"mesh not found: {path}")
-            continue
-        try:
-            tris = load_mesh_triangles(path)
-            scale = vec(mesh, "scale", (1, 1, 1))
-            tris = tris * np.array(scale, dtype=np.float64)
-            M = np.array(world_matrix(geom, parent_map), dtype=np.float64)
-            # transform to world
-            ones = np.ones((tris.shape[0] * 3, 1), dtype=np.float64)
-            pts = tris.reshape(-1, 3)
-            pts_h = np.hstack([pts, ones])
-            pts_w = (M @ pts_h.T).T[:, :3]
-            tris_w = pts_w.reshape(-1, 3, 3)
-            zmax_local = float(tris_w[:, :, 2].max())
-            if zmax_local > highest_z:
-                highest_z = zmax_local
-                highest_src = str(path)
-            # store for raycast
-            hits.append(("__mesh__", path, tris_w))
-        except Exception as exc:
-            warnings.append(f"could not read mesh {path}: {exc}")
+        if mesh is not None:
+            uri = child(mesh, "uri")
+            if uri is not None and uri.text:
+                resource = uri.text.strip()
+                if resource.startswith("model://"):
+                    warnings.append(f"cannot resolve model URI {resource}")
+                else:
+                    path = Path(resource[7:]) if resource.startswith("file://") else (world.parent / resource).resolve()
+                    if not path.exists():
+                        warnings.append(f"mesh not found: {path}")
+                    else:
+                        try:
+                            tris = load_mesh_triangles(path)
+                            scale = vec(mesh, "scale", (1, 1, 1))
+                            tris = tris * np.array(scale, dtype=np.float64)
+                            M = np.array(base_matrix, dtype=np.float64)
+                            ones = np.ones((tris.shape[0] * 3, 1), dtype=np.float64)
+                            pts = tris.reshape(-1, 3)
+                            pts_h = np.hstack([pts, ones])
+                            pts_w = (M @ pts_h.T).T[:, :3]
+                            tris_w = pts_w.reshape(-1, 3, 3)
+                            zmax_local = float(tris_w[:, :, 2].max())
+                            if zmax_local > highest_z:
+                                highest_z = zmax_local
+                                highest_src = str(path)
+                            hits.append(("mesh", path, tris_w))
+                        except Exception as exc:
+                            warnings.append(f"could not read mesh {path}: {exc}")
+
+        hm = next((n for n in geom if tag(n) == "heightmap"), None)
+        if hm is not None:
+            uri = child(hm, "uri")
+            size_node = child(hm, "size")
+            if uri is not None and uri.text and size_node is not None and size_node.text:
+                resource = uri.text.strip()
+                if resource.startswith(("model://", "file://")) and resource.startswith("model://"):
+                    warnings.append(f"cannot resolve heightmap URI {resource} without Gazebo resource paths")
+                else:
+                    path = Path(resource[7:]) if resource.startswith("file://") else (world.parent / resource).resolve()
+                    if not path.exists():
+                        warnings.append(f"heightmap not found: {path}")
+                    else:
+                        try:
+                            arr, pixel_max = _load_heightmap(path)
+                            dims = [float(x) for x in size_node.text.split()]
+                            size_xyz = (dims[0], dims[1], dims[2])
+                            pos_node = child(hm, "pos")
+                            hm_pos = [float(x) for x in pos_node.text.split()] if pos_node is not None and pos_node.text else [0.0, 0.0, 0.0]
+                            hm_matrix = mat_mul(base_matrix, pose_matrix((hm_pos[0], hm_pos[1], hm_pos[2], 0, 0, 0)))
+                            hm_matrix_np = np.array(hm_matrix, dtype=np.float64)
+                            hmax = float(arr.max())
+                            top_local = -size_xyz[2] / 2 + size_xyz[2] * hmax / pixel_max
+                            bottom_local = -size_xyz[2] / 2
+                            # compute world Z bounds by transforming corners
+                            corners = np.array([[x, y, z, 1.0]
+                                                for x in (-size_xyz[0] / 2, size_xyz[0] / 2)
+                                                for y in (-size_xyz[1] / 2, size_xyz[1] / 2)
+                                                for z in (bottom_local, top_local)], dtype=np.float64)
+                            world_corners = (hm_matrix_np @ corners.T).T
+                            zhi = float(world_corners[:, 2].max())
+                            if zhi > highest_z:
+                                highest_z = zhi
+                                highest_src = str(path)
+                            hits.append(("heightmap", path, (arr, pixel_max, size_xyz, hm_matrix_np)))
+                        except Exception as exc:
+                            warnings.append(f"could not read heightmap {path}: {exc}")
 
     if not hits:
         if args.json:
             import json
-            print(json.dumps({"ok": False, "error": "No supported mesh geometry found.", "warnings": list(dict.fromkeys(warnings))}))
+            print(json.dumps({"ok": False, "error": "No supported mesh or heightmap geometry found.", "warnings": list(dict.fromkeys(warnings))}))
         else:
-            print("No supported mesh geometry found.", file=sys.stderr)
+            print("No supported mesh or heightmap geometry found.", file=sys.stderr)
             for w in warnings:
                 print("Warning:", w, file=sys.stderr)
         return 2
 
     z0 = args.z if args.z is not None else (highest_z + 10.0)
     intersections = []
-    for _, path, tris_w in hits:
-        zs = ray_down_intersections(tris_w, args.x, args.y, z0)
+    for kind, path, data in hits:
+        if kind == "mesh":
+            zs = ray_down_intersections(data, args.x, args.y, z0)
+        else:
+            arr, pixel_max, size_xyz, hm_matrix_np = data
+            zs = ray_down_heightmap(arr, pixel_max, size_xyz, np.linalg.inv(hm_matrix_np), args.x, args.y, z0)
         for z in zs:
             intersections.append((float(z), str(path)))
     intersections.sort(key=lambda t: t[0], reverse=True)

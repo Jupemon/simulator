@@ -1,14 +1,79 @@
-<sdf version="1.6">
-    <actor name="actor">
-      <skin>
-        <filename>model://DoctorFemaleWalk/meshes/DoctorFemaleWalk.dae</filename>
-        <scale>1.0</scale>
-      </skin>
+<sdf version="1.9">
+  <!--
+    Walker model: animated-looking human visual mesh + physical collision geometry.
+    NOTE: Gazebo Harmonic (gz-sim8) does not support skeletal animation playback on
+    regular model visuals; skeletal skin/animation is an <actor>-only feature.
+    This model keeps the DoctorFemaleWalk mesh as a static visual so the character
+    remains visible and the model participates in physics collisions. The movement
+    plugin animates walking motion by translating/rotating the model.
+    See apps/walker/README.md for details and alternatives.
+  -->
+  <model name="walker">
+    <static>false</static>
+    <self_collide>false</self_collide>
+    <allow_auto_disable>false</allow_auto_disable>
+    <pose>0 0 0 0 0 0</pose>
+
+    <!-- Visual link: displays the human character mesh. No collision. -->
+    <link name="visual_link">
       <pose>0 0 0 0 0 0</pose>
-      <animation name="walk">
-        <filename>model://DoctorFemaleWalk/meshes/DoctorFemaleWalk.dae</filename>
-        <scale>1.000000</scale>
-        <interpolate_x>true</interpolate_x>
-      </animation>
-    </actor>
+      <gravity>false</gravity>
+      <kinematic>false</kinematic>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz>
+          <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <visual name="human_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <mesh>
+            <uri>model://DoctorFemaleWalk/meshes/DoctorFemaleWalk.dae</uri>
+            <scale>1 1 1</scale>
+          </mesh>
+        </geometry>
+      </visual>
+    </link>
+
+    <!-- Collision link: physical body that Gazebo physics recognizes. -->
+    <link name="collision_link">
+      <pose>0 0 0 0 0 0</pose>
+      <gravity>false</gravity>
+      <kinematic>true</kinematic>
+      <inertial>
+        <mass>70</mass>
+        <inertia>
+          <ixx>10</ixx><iyy>10</iyy><izz>2</izz>
+          <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <!-- Torso/body collision: cylinder approximating standing human -->
+      <collision name="torso_collision">
+        <pose>0 0 0.90 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.25</radius>
+            <length>1.20</length>
+          </cylinder>
+        </geometry>
+      </collision>
+      <!-- Head collision: sphere on top of torso -->
+      <collision name="head_collision">
+        <pose>0 0 1.62 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.13</radius>
+          </sphere>
+        </geometry>
+      </collision>
+    </link>
+
+    <!-- Fixed joint: keep visual mesh attached to collision/body. -->
+    <joint name="visual_fixed_joint" type="fixed">
+      <parent>collision_link</parent>
+      <child>visual_link</child>
+    </joint>
+  </model>
 </sdf>

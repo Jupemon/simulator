@@ -251,19 +251,29 @@
     let touchGestureMoved = false;
     let suppressWaypointUntil = 0;
 
+    function refreshDroneControls() {
+      const disabled = busy;
+      const selected = (state.drones || []).filter(d => selectedDroneIds.has(d.droneId));
+      const anyConnecting = selected.some(isDroneConnecting);
+      const hasSelection = selected.length > 0;
+      mapDeleteDroneBtn.disabled = disabled || !hasSelection || anyConnecting;
+      mapTakeoffBtn.disabled = disabled || !hasSelection || anyConnecting;
+      const selectedSingle = (state.drones || []).find(d => d.droneId === selectedDroneId);
+      const singleConnecting = isDroneConnecting(selectedSingle);
+      rebootDroneBtn.disabled = disabled || !selectedDroneId || singleConnecting;
+      failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId || singleConnecting);
+    }
+
     function setBusy(value, text) {
       busy = value;
       busyOverlay.style.display = value ? 'flex' : 'none';
       if (text) busyText.textContent = text;
       const disabled = value;
-      mapDeleteDroneBtn.disabled = disabled || selectedDroneIds.size === 0;
-      mapTakeoffBtn.disabled = disabled || selectedDroneIds.size === 0;
-      rebootDroneBtn.disabled = disabled || !selectedDroneId;
-      failureButtons.forEach(b => b.disabled = disabled || !selectedDroneId);
       spawnModel.disabled = disabled;
       actorSelect.disabled = disabled;
       actorPlaceBtn.disabled = disabled;
       actorDeleteBtn.disabled = disabled || !selectedActorId;
+      refreshDroneControls();
       render();
     }
 
@@ -375,7 +385,7 @@
         bottom: Math.max(selectionStart.y, selectionStart.y, selectionEnd.y),
       };
       selectedDroneIds = new Set([...droneMarkers]
-        .filter(([, marker]) => indicatorCenterInside(marker, bounds))
+        .filter(([id, marker]) => indicatorCenterInside(marker, bounds) && !isDroneConnecting((state.drones || []).find(d => d.droneId === id)))
         .map(([id]) => id));
       selectedDroneId = selectedDroneIds.values().next().value || null;
       selectedActorIds = new Set([...actorMarkers]
@@ -647,7 +657,7 @@
 
 
     function setWaypoint(lngLat) {
-      const droneIds = [...selectedDroneIds];
+      const droneIds = [...selectedDroneIds].filter(id => !isDroneConnecting((state.drones || []).find(x => x.droneId === id)));
       const actorIds = [...selectedActorIds];
       const flyingDroneIds = droneIds.filter(id => {
         const d = (state.drones || []).find(x => x.droneId === id);
@@ -974,28 +984,34 @@
 
     function isDroneFlying(drone) {
       const relAlt = Number(drone?.pose?.relativeAlt);
-      const zAlt = Number(drone?.pose?.z);
-      return (Number.isFinite(relAlt) && relAlt > 1.5) || (Number.isFinite(zAlt) && zAlt > 5 && !Number.isFinite(relAlt));
+      return Number.isFinite(relAlt) && relAlt > 1.5;
+    }
+
+    function isDroneConnecting(drone) {
+      return Boolean(drone) && ['spawning', 'starting', 'rebooting'].includes(drone.status);
     }
 
     function makeDroneElement(drone, selected) {
       const heading = Number(drone?.pose?.heading) || 0;
-      const color = selected ? '#ffd166' : '#ff7043';
+      const connecting = isDroneConnecting(drone);
+      const errored = drone?.status === 'error';
+      const color = errored ? '#ff6b6b' : (connecting ? '#8ea5b3' : (selected ? '#ffd166' : '#ff7043'));
       const label = `${drone.model}`;
-      const relAlt = Number(drone?.pose?.relativeAlt);
-      const zAlt = Number(drone?.pose?.z);
-      const flightStatus = (Number.isFinite(relAlt) && relAlt > 1.5) || (Number.isFinite(zAlt) && zAlt > 5 && !Number.isFinite(relAlt))
-        ? 'Flying' : 'Grounded';
-      return makeMarkerElement(`<div style="position:relative;width:24px;height:24px;pointer-events:none">
+      const flightStatus = connecting
+        ? 'Connecting'
+        : (errored ? 'Error'
+          : (isDroneFlying(drone) ? 'Flying' : 'Grounded'));
+      const statusColor = connecting ? '#9fd3ff' : (errored ? '#ff9a9a' : (flightStatus === 'Flying' ? '#7cf0b4' : '#c7d7d1'));
+      return makeMarkerElement(`<div style="position:relative;width:24px;height:24px;pointer-events:none;opacity:${connecting ? '0.85' : '1'}">
         <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" style="display:block;overflow:visible;transform:rotate(${heading}deg);filter:drop-shadow(0 1px 3px rgba(0,0,0,.9))">
           <path d="M12 1.5 15 9.5 22.5 12.5 15 14.5 12 22.5 9 14.5 1.5 12.5 9 9.5Z" fill="${color}" stroke="#102124" stroke-width="1.8" stroke-linejoin="round"/>
           <circle cx="12" cy="12" r="2" fill="#fff"/>
         </svg>
         <div style="position:absolute;top:26px;left:50%;transform:translateX(-50%);font-size:10px;font-weight:750;color:#fff;background:rgba(7,27,32,.9);border:1px solid ${color};padding:2px 6px;border-radius:4px;white-space:nowrap;text-shadow:0 1px 2px #000;text-align:center">
           <div>${label}</div>
-          <div style="font-size:9px;font-weight:700;color:${flightStatus === 'Flying' ? '#7cf0b4' : '#c7d7d1'}">${flightStatus}</div>
+          <div style="font-size:9px;font-weight:700;color:${statusColor}">${flightStatus}</div>
         </div>
-      </div>`, '', drone.droneId);
+      </div>`, connecting ? `${drone.droneId} · Connecting` : (errored ? `${drone.droneId} · Error` : drone.droneId), drone.droneId);
     }
 
     function makeActorElement(actor, selected) {
@@ -1158,6 +1174,8 @@
           marker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(latlng).addTo(map);
           element.addEventListener('click', () => {
             if (boxSelectionMode) return;
+            const current = (state.drones || []).find(d => d.droneId === drone.droneId);
+            if (isDroneConnecting(current)) return;
             setSelectedDrone(drone.droneId);
           });
           droneMarkers.set(drone.droneId, marker);
@@ -1263,7 +1281,7 @@
 
       const selected = drones.find(d => d.droneId === selectedDroneId);
       setText(droneControlState, !selected ? 'No drones'
-        : selected.status === 'starting' ? 'Starting PX4…'
+        : selected.status === 'starting' ? 'Connecting to PX4…'
         : selected.status === 'rebooting' ? 'Rebooting (param save)…'
         : selected.status === 'stopping' ? 'Stopping…'
         : selected.status === 'error' ? 'Error: ' + (selected.statusError || '')
@@ -1274,17 +1292,30 @@
       setText(droneCount, liveCount);
       const bounds = state.mapBounds;
       setText(mapBoundsEl, bounds ? `${bounds.width.toFixed(0)}m x ${bounds.height.toFixed(0)}m` : '--');
-      setText(spawnMessage, '');
-      setText(droneControlMessage, selected ? (selected.status === 'error' ? selected.statusError : selected.status === 'starting' ? 'PX4 SITL shell is starting…' : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
-      setText(failureControlMessage, selected ? (selected.status === 'error' ? selected.statusError : 'Select a drone to control its sensors.') : 'No drones. Spawn one from the map.');
+      if (!/Waiting for entity in Gazebo|Connecting to PX4|PX4 shell started|PX4 attached to Gazebo|PX4 initializing sensors|ready for takeoff|telemetry connected/i.test(spawnMessage.textContent || '')) {
+        setText(spawnMessage, '');
+      }
+      const connecting = isDroneConnecting(selected);
+      setText(droneControlMessage, selected
+        ? (selected.status === 'error' ? selected.statusError
+          : connecting ? 'Drone is connecting to PX4…'
+          : 'Select a drone to control its sensors.')
+        : 'No drones. Spawn one from the map.');
+      setText(failureControlMessage, selected
+        ? (selected.status === 'error' ? selected.statusError
+          : connecting ? 'Drone is connecting to PX4…'
+          : 'Select a drone to control its sensors.')
+        : 'No drones. Spawn one from the map.');
 
       for (const sensor of ['gyro', 'gps']) {
         const button = failureButtons.find(b => b.dataset.sensor === sensor);
         if (button) {
-          button.disabled = busy || !selected || selected.status !== 'ready';
+          button.disabled = busy || !selected || selected.status !== 'ready' || connecting;
           setText(failureStatus[sensor], selected?.lastCommand ? `Last: ${selected.lastCommand}` : 'No command sent');
         }
       }
+
+      refreshDroneControls();
 
       const gazeboCount = state.gazeboDrones !== undefined ? state.gazeboDrones : drones.length;
       setText(mapStatus, gazeboCount ? `${gazeboCount} drone${gazeboCount === 1 ? '' : 's'} in Gazebo` : 'No drones in Gazebo');
@@ -1305,6 +1336,24 @@
           render();
         }
       };
+    }
+
+    function waitForDroneGazeboSpawned(droneId, timeoutMs = 120000) {
+      return new Promise((resolve, reject) => {
+        if (!droneId) return reject(new Error('Missing drone id'));
+        const startedAt = Date.now();
+        const timer = setInterval(() => {
+          const drone = (state.drones || []).find(d => d.droneId === droneId);
+          if (drone) {
+            if (drone.gazeboSpawned || drone.pose) { clearInterval(timer); return resolve(drone); }
+            if (drone.status === 'error') { clearInterval(timer); return reject(new Error(drone.statusError || 'Spawn failed')); }
+          }
+          if (Date.now() - startedAt > timeoutMs) {
+            clearInterval(timer);
+            return reject(new Error('Timed out waiting for drone entity in Gazebo'));
+          }
+        }, 400);
+      });
     }
 
     function waitForPx4Ready(droneId, timeoutMs = 390000) {
@@ -1338,13 +1387,13 @@
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === 'line' && msg.line) {
-              setBusy(true, /Startup script returned successfully/i.test(msg.line)
-                ? 'PX4 shell started; waiting for drone-master telemetry connection…'
+              setText(spawnMessage, /Startup script returned successfully/i.test(msg.line)
+                ? `${droneId}: PX4 shell started; waiting for connection…`
                 : /gz_bridge.*model/i.test(msg.line)
-                  ? 'PX4 attached to Gazebo; waiting for drone-master telemetry connection…'
+                  ? `${droneId}: PX4 attached to Gazebo; waiting for connection…`
                   : /preflight|sensor/i.test(msg.line)
-                    ? 'PX4 initializing sensors…'
-                    : 'Waiting for drone-master telemetry connection…');
+                    ? `${droneId}: PX4 initializing sensors…`
+                    : `${droneId}: Connecting to PX4…`);
             }
             if (msg.type === 'ready' || (msg.type === 'line' && /ready for takeoff/i.test(msg.line || ''))) {
               done(null);
@@ -1455,8 +1504,10 @@
         if (!res.ok) throw new Error(result.error || `Request failed (${res.status})`);
         const droneId = result.droneId || (result.model && Number.isFinite(result.instance) ? `${result.model}_${result.instance}` : null);
         if (droneId) setSelectedDrone(droneId);
-        setText(spawnMessage, `Connecting to PX4 console for ${droneId || model}…`);
-        setBusy(true, 'Connecting to PX4 console…');
+        setText(spawnMessage, `${droneId || model}: Waiting for entity in Gazebo…`);
+        await waitForDroneGazeboSpawned(droneId);
+        setBusy(false);
+        setText(spawnMessage, `${droneId || model}: Connecting to PX4…`);
         await waitForPx4Ready(droneId);
         const readyDrone = (state.drones || []).find(d => d.droneId === droneId);
         setText(spawnMessage, readyDrone?.telemetryConnected
@@ -1520,7 +1571,7 @@
     }
 
     async function deleteSelectedDrones() {
-      const droneIds = [...selectedDroneIds];
+      const droneIds = [...selectedDroneIds].filter(id => !isDroneConnecting((state.drones || []).find(d => d.droneId === id)));
       const actorIds = [...selectedActorIds];
       if (droneIds.length === 0 && actorIds.length === 0) return;
       const parts = [];
@@ -1562,7 +1613,7 @@
     }
 
     async function takeoffSelectedDrones() {
-      const droneIds = [...selectedDroneIds];
+      const droneIds = [...selectedDroneIds].filter(id => !isDroneConnecting((state.drones || []).find(d => d.droneId === id)));
       if (droneIds.length === 0) return;
       setBusy(true, `Sending takeoff to ${droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`}…`);
       const errors = [];
@@ -1582,7 +1633,7 @@
     }
 
     async function landSelectedDrones() {
-      const droneIds = [...selectedDroneIds];
+      const droneIds = [...selectedDroneIds].filter(id => !isDroneConnecting((state.drones || []).find(d => d.droneId === id)));
       if (droneIds.length === 0) return;
       setBusy(true, `Sending land to ${droneIds.length === 1 ? droneIds[0] : `${droneIds.length} drones`}…`);
       const errors = [];
@@ -1604,6 +1655,7 @@
     async function rebootDrone() {
       const droneId = selectedDroneId;
       if (!droneId) return;
+      if (isDroneConnecting((state.drones || []).find(d => d.droneId === droneId))) return;
       const { model, instance } = parseDroneId(droneId);
       if (!window.confirm(`Reboot ${droneId}? This runs param save, kills the PX4 container, and starts a new one with saved parameters.`)) return;
       setBusy(true, `Rebooting ${droneId}…`);
@@ -1623,6 +1675,7 @@
     async function controlFailure(sensor, value) {
       const droneId = selectedDroneId;
       if (!droneId) return;
+      if (isDroneConnecting((state.drones || []).find(d => d.droneId === droneId))) return;
       const { model, instance } = parseDroneId(droneId);
       const action = value === 'off' ? 'Disable' : 'Enable';
       if (!window.confirm(`${action} the ${sensor === 'gyro' ? 'gyroscope' : 'GPS'} on ${droneId}?`)) return;

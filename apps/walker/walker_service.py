@@ -104,33 +104,36 @@ def spawn_actor():
     base_sdf_path = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf'
     with open(base_sdf_path, 'r', encoding='utf-8') as f:
         base_sdf = f.read()
-    actor_sdf = base_sdf.replace('<actor name="actor">', f'<actor name="{ACTOR_ID}">', 1)
-    actor_sdf = actor_sdf.replace('<pose>0 0 0 0 0 0</pose>', f'<pose>{SPAWN_X} {SPAWN_Y} {SPAWN_Z} 0 0 0</pose>', 1)
+
+    model_sdf = base_sdf.replace('<model name="walker">', f'<model name="{ACTOR_ID}">', 1)
+    model_sdf = model_sdf.replace('<pose>0 0 0 0 0 0</pose>', f'<pose>{SPAWN_X} {SPAWN_Y} {SPAWN_Z} 0 0 0</pose>', 1)
+
     plugin_xml = f'''
-      <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
-        <follow_mode>path</follow_mode>
-        <vel_topic>/actor/{ACTOR_ID}/cmd_vel</vel_topic>
-        <path_topic>/actor/{ACTOR_ID}/cmd_path</path_topic>
-        <pose_topic>/actor/{ACTOR_ID}/pose</pose_topic>
-        <linear_velocity>1.2</linear_velocity>
-        <animation_factor>4.0</animation_factor>
-        <linear_tolerance>0.1</linear_tolerance>
-        <angular_tolerance>0.0872</angular_tolerance>
-        <angular_velocity>2.5</angular_velocity>
-        <default_rotation>1.57</default_rotation>
-        <ground_follow>true</ground_follow>
-        <ground_ray_height>50.0</ground_ray_height>
-        <ground_ray_depth>100.0</ground_ray_depth>
-        <ground_offset>0.0</ground_offset>
-      </plugin>'''
-    if '</actor>' not in actor_sdf:
-        raise RuntimeError('Actor SDF missing </actor>')
-    actor_sdf = actor_sdf.replace('</actor>', plugin_xml + '\n    </actor>', 1)
+    <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
+      <follow_mode>path</follow_mode>
+      <vel_topic>/actor/{ACTOR_ID}/cmd_vel</vel_topic>
+      <path_topic>/actor/{ACTOR_ID}/cmd_path</path_topic>
+      <pose_topic>/actor/{ACTOR_ID}/pose</pose_topic>
+      <linear_velocity>1.2</linear_velocity>
+      <animation_factor>4.0</animation_factor>
+      <linear_tolerance>0.1</linear_tolerance>
+      <angular_tolerance>0.0872</angular_tolerance>
+      <angular_velocity>2.5</angular_velocity>
+      <default_rotation>1.57</default_rotation>
+      <ground_follow>true</ground_follow>
+      <ground_ray_height>50.0</ground_ray_height>
+      <ground_ray_depth>100.0</ground_ray_depth>
+      <ground_offset>0.0</ground_offset>
+      <ground_ray_entity>collision_link</ground_ray_entity>
+    </plugin>'''
+    if '</model>' not in model_sdf:
+        raise RuntimeError('Walker model SDF missing </model>')
+    model_sdf = model_sdf.replace('</model>', plugin_xml + '\n  </model>', 1)
 
     os.makedirs(LOG_DIR, exist_ok=True)
     sdf_path = os.path.join(LOG_DIR, f'walker_spawn_{ACTOR_ID}.sdf')
     with open(sdf_path, 'w', encoding='utf-8') as f:
-        f.write(actor_sdf)
+        f.write(model_sdf)
 
     req = f'sdf_filename: "{sdf_path}", name: "{ACTOR_ID}"'
     cmd = f'{GZ_BIN} service -s /world/{WORLD}/create --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ' + shlex.quote(req)
@@ -139,7 +142,7 @@ def spawn_actor():
         raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'gz create failed ({proc.returncode})')
     if 'data: true' not in proc.stdout.lower():
         raise RuntimeError(f'gz create not confirmed: {proc.stdout.strip()} {proc.stderr.strip()}')
-    log(f'spawned actor in Gazebo at ({SPAWN_X}, {SPAWN_Y}, {SPAWN_Z})')
+    log(f'spawned walker model in Gazebo at ({SPAWN_X}, {SPAWN_Y}, {SPAWN_Z})')
 
 
 last_pose_read_error = None

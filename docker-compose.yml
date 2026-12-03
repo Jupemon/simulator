@@ -125,7 +125,7 @@ services:
       - DRONE_IMAGE=simulator-drone
       - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
       - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
-      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}
+      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-}
       - GAZEBO_CONTAINER_NAME=${GAZEBO_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-simulator}-gazebo-1}
       - LAST_SIM_RUN_LOG_HOST_DIR=${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}
       - SIMULATOR_ASSETS_HOST_PATH=${SIMULATOR_ASSETS_HOST_PATH:-${PWD}/assets}

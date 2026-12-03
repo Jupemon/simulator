@@ -2,29 +2,27 @@
 
 #include <chrono>
 #include <cmath>
-#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gz/common/Profiler.hh>
-#include <gz/math/Angle.hh>
 #include <gz/math/Pose3.hh>
 #include <gz/math/Quaternion.hh>
 #include <gz/math/Vector3.hh>
 #include <gz/plugin/Register.hh>
-#include <gz/sim/Actor.hh>
 #include <gz/sim/Entity.hh>
 #include <gz/sim/EntityComponentManager.hh>
 #include <gz/sim/EventManager.hh>
+#include <gz/sim/Model.hh>
 #include <gz/sim/System.hh>
 #include <gz/sim/Util.hh>
-#include <gz/sim/components/Actor.hh>
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/Pose.hh>
+#include <gz/sim/components/PoseCmd.hh>
 #include <gz/sim/components/RaycastData.hh>
 #include <gz/sim/components/World.hh>
 #include <gz/msgs/pose.pb.h>
@@ -54,18 +52,25 @@ class GazeboRosActorCommand :
    void VelCallback(const gz::msgs::Twist &msg);
    void PathCallback(const gz::msgs::Pose_V &msg);
    void PublishPose(const gz::sim::UpdateInfo &_info,
-                    gz::sim::EntityComponentManager &_ecm);
+                    gz::sim::EntityComponentManager &_ecm,
+                    const gz::math::Pose3d &_worldPose);
    void ChooseNewTarget();
    void UpdateGroundFollowing(gz::sim::EntityComponentManager &_ecm,
                               gz::math::Pose3d &_newPose);
+   std::optional<gz::math::Pose3d> ResolveWorldPose(gz::sim::EntityComponentManager &_ecm) const;
+   void ApplyWorldPose(gz::sim::EntityComponentManager &_ecm,
+                       const gz::math::Pose3d &_pose);
 
    gz::transport::Node node_;
    gz::transport::Node::Publisher posePublisher_;
    std::string poseTopic_;
    std::string velTopic_;
    std::string pathTopic_;
-   gz::sim::Entity actorEntity_;
-   double animationFactor_;
+   gz::sim::Entity modelEntity_;
+   std::string modelName_;
+   std::string groundRayEntityName_;
+   gz::sim::Entity groundRayEntity_;
+   double animationFactor_; // kept for config compatibility (no-op for model visuals)
    std::chrono::steady_clock::duration lastUpdate_;
    std::chrono::steady_clock::duration lastPosePublish_;
    std::string followMode_;

@@ -1,10 +1,12 @@
-# Gazebo ROS2 Actor Plugin (Harmonic)
+# Gazebo ROS2 Actor/Walker Plugin (Harmonic)
 
 ## About
 
-The `gazebo_ros_actor_plugin` package contains a plugin for **Gazebo Harmonic** and **ROS2 Jazzy** that enables dynamic control of actors in simulation. The plugin allows you to control actors using either pose array or velocity commands. 
+The `gazebo_ros_actor_plugin` package contains a Gazebo Harmonic (gz-sim8) system plugin that controls a walker entity using velocity or path commands over gz-transport topics.
 
-The ROS2 port of this plugin has been generously sponsored by [Eric Schöneberg](https://github.com/Scoeerg)
+The walker is now spawned as a **model** (`walker_<n>`) with physical collision geometry inside the same model. The plugin moves the model at simulation frequency, applies ground following, and publishes the world pose.
+
+> **Animation note:** Gazebo Harmonic skeletal skin/animation is actor-only. The DoctorFemaleWalk mesh is kept as a static model visual so the walker can participate in physics collisions. See `apps/walker/README.md`.
 
 
 ## System Requirements
