@@ -1,0 +1,316 @@
+<?xml version="1.0" ?>
+<sdf version="1.9">
+  <model name="walker">
+    <pose>0 0 0 0 0 0</pose>
+    <static>false</static>
+    <self_collide>false</self_collide>
+
+    <!-- Physical collision body (moved by GazeboRosActorCommand) -->
+    <link name="collision_link">
+      <pose>0 0 0.9 0 0 0</pose>
+      <gravity>true</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>70.0</mass>
+        <inertia><ixx>10.0</ixx><iyy>10.0</iyy><izz>2.0</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <collision name="torso_collision">
+        <pose>0 0 0.15 0 0 0</pose>
+        <geometry><box><size>0.35 0.25 0.7</size></box></geometry>
+      </collision>
+      <collision name="head_collision">
+        <pose>0 0 0.65 0 0 0</pose>
+        <geometry><sphere><radius>0.12</radius></sphere></geometry>
+      </collision>
+      <collision name="leg_collision">
+        <pose>0 0 -0.45 0 0 0</pose>
+        <geometry><box><size>0.25 0.25 0.7</size></box></geometry>
+      </collision>
+    </link>
+    <link name="pelvis">
+      <pose>0.000000 0.000000 0.941905 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="pelvis_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/pelvis.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="torso">
+      <pose>-0.000000 0.000000 1.118763 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="torso_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/torso.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="head">
+      <pose>-0.039013 0.000000 1.484984 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="head_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/head.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="upper_arm_l">
+      <pose>-0.035476 0.150682 1.397241 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="upper_arm_l_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/upper_arm_l.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="lower_arm_l">
+      <pose>-0.039158 0.301692 1.220634 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="lower_arm_l_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/lower_arm_l.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="upper_arm_r">
+      <pose>-0.035476 -0.150682 1.397242 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="upper_arm_r_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/upper_arm_r.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="lower_arm_r">
+      <pose>-0.039158 -0.301693 1.220634 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="lower_arm_r_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/lower_arm_r.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="upper_leg_l">
+      <pose>-0.038080 0.068398 0.925229 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="upper_leg_l_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/upper_leg_l.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="lower_leg_l">
+      <pose>-0.014260 0.068398 0.485188 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="lower_leg_l_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/lower_leg_l.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="foot_l">
+      <pose>-0.012305 0.068398 0.123379 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="foot_l_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/foot_l.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="upper_leg_r">
+      <pose>-0.038080 -0.068398 0.925230 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="upper_leg_r_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/upper_leg_r.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="lower_leg_r">
+      <pose>-0.014204 -0.068398 0.485190 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="lower_leg_r_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/lower_leg_r.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <link name="foot_r">
+      <pose>-0.012330 -0.068398 0.123378 0 0 0</pose>
+      <gravity>false</gravity>
+      <self_collide>false</self_collide>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia><ixx>1e-6</ixx><iyy>1e-6</iyy><izz>1e-6</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia>
+      </inertial>
+      <visual name="foot_r_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>model://DoctorFemaleWalkArticulated/meshes/foot_r.obj</uri></mesh></geometry>
+      </visual>
+    </link>
+    <joint name="pelvis_attach" type="fixed">
+      <parent>collision_link</parent>
+      <child>pelvis</child>
+    </joint>
+    <joint name="torso_joint" type="revolute">
+      <parent>pelvis</parent>
+      <child>torso</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.2</lower><upper>0.2</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="head_joint" type="revolute">
+      <parent>torso</parent>
+      <child>head</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.2</lower><upper>0.2</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="upper_arm_l_joint" type="revolute">
+      <parent>torso</parent>
+      <child>upper_arm_l</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.5</lower><upper>1.5</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="lower_arm_l_joint" type="revolute">
+      <parent>upper_arm_l</parent>
+      <child>lower_arm_l</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.5</lower><upper>0.1</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="upper_arm_r_joint" type="revolute">
+      <parent>torso</parent>
+      <child>upper_arm_r</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.5</lower><upper>1.5</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="lower_arm_r_joint" type="revolute">
+      <parent>upper_arm_r</parent>
+      <child>lower_arm_r</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.5</lower><upper>0.1</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="upper_leg_l_joint" type="revolute">
+      <parent>pelvis</parent>
+      <child>upper_leg_l</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.0</lower><upper>1.0</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="lower_leg_l_joint" type="revolute">
+      <parent>upper_leg_l</parent>
+      <child>lower_leg_l</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.1</lower><upper>1.5</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="foot_l_joint" type="revolute">
+      <parent>lower_leg_l</parent>
+      <child>foot_l</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.6</lower><upper>0.6</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="upper_leg_r_joint" type="revolute">
+      <parent>pelvis</parent>
+      <child>upper_leg_r</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-1.0</lower><upper>1.0</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="lower_leg_r_joint" type="revolute">
+      <parent>upper_leg_r</parent>
+      <child>lower_leg_r</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.1</lower><upper>1.5</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <joint name="foot_r_joint" type="revolute">
+      <parent>lower_leg_r</parent>
+      <child>foot_r</child>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit><lower>-0.6</lower><upper>0.6</upper><effort>10</effort><velocity>10</velocity></limit>
+        <dynamics><damping>0.05</damping><friction>0.0</friction></dynamics>
+      </axis>
+    </joint>
+    <plugin filename="libhuman_gait_plugin.so" name="human_gait::HumanGaitPlugin">
+      <gait_hz>0.8</gait_hz>
+      <speed_scale>0.8</speed_scale>
+    </plugin>
+  </model>
+</sdf>

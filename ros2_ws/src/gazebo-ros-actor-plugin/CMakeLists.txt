@@ -15,12 +15,13 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
-find_package(gz-sim8 REQUIRED)
+find_package(gz-sim8 REQUIRED COMPONENTS rendering)
 find_package(gz-plugin2 REQUIRED)
 find_package(gz-common5 REQUIRED)
 find_package(gz-math7 REQUIRED)
 find_package(gz-transport13 REQUIRED)
 find_package(gz-msgs10 REQUIRED)
+find_package(gz-rendering8 REQUIRED)
 
 # Add plugin library
 add_library(${PROJECT_NAME} SHARED
@@ -40,13 +41,26 @@ ament_target_dependencies(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME}
   gz-sim8::gz-sim8
+  gz-sim8::rendering
+  gz-plugin2::gz-plugin2
+  gz-common5::gz-common5
+  gz-math7::gz-math7
+  gz-rendering8::gz-rendering8
+)
+
+# Human gait plugin (separate library to avoid plugin hook conflicts)
+add_library(human_gait_plugin SHARED
+  src/human_gait_plugin.cc
+)
+target_link_libraries(human_gait_plugin
+  gz-sim8::gz-sim8
   gz-plugin2::gz-plugin2
   gz-common5::gz-common5
   gz-math7::gz-math7
 )
 
 # Install library and executables
-install(TARGETS ${PROJECT_NAME}
+install(TARGETS ${PROJECT_NAME} human_gait_plugin
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include <gz/common/Event.hh>
 #include <gz/common/Profiler.hh>
 #include <gz/math/Pose3.hh>
 #include <gz/math/Quaternion.hh>
@@ -27,6 +28,7 @@
 #include <gz/sim/components/World.hh>
 #include <gz/sim/components/AngularVelocityCmd.hh>
 #include <gz/sim/components/LinearVelocityCmd.hh>
+#include <gz/rendering/RenderTypes.hh>
 #include <gz/msgs/pose.pb.h>
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/msgs/twist.pb.h>
@@ -64,6 +66,7 @@ class GazeboRosActorCommand :
                     const gz::math::Pose3d &_currentPose,
                     const gz::math::Pose3d &_newPose,
                     double _dt);
+   void OnPreRender();
 
    gz::transport::Node node_;
    gz::transport::Node::Publisher posePublisher_;
@@ -101,6 +104,23 @@ class GazeboRosActorCommand :
    double maxGroundStep_;
    gz::sim::Entity worldEntity_;
    bool raycastReady_;
+
+   // Skeletal animation (render-thread)
+   gz::common::ConnectionPtr renderConnection_;
+   gz::common::ConnectionPtr postRenderConnection_;
+   gz::sim::EventManager *eventMgr_{nullptr};
+   std::mutex animMutex_;
+   std::chrono::steady_clock::duration animSimTime_{std::chrono::steady_clock::duration::zero()};
+   bool animIsMoving_{false};
+   double animSpeedFactor_{1.0};
+   std::string animName_{"walk"};
+   bool animEnabled_{true};
+   gz::rendering::MeshPtr animMesh_;
+   std::string animResolvedName_;
+   bool animTriedResolve_{false};
+   std::chrono::steady_clock::duration animAccumTime_{std::chrono::steady_clock::duration::zero()};
+   std::chrono::steady_clock::duration animLastSimTime_{std::chrono::steady_clock::duration::zero()};
+   bool animHasLastSimTime_{false};
 };
 
 } // namespace gazebo_ros_actor_plugin

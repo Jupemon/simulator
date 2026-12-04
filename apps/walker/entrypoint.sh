@@ -50,6 +50,11 @@ cleanup() {
     fi
   fi
 
+  if [ -n "${GAIT_PID:-}" ]; then
+    kill "$GAIT_PID" 2>/dev/null || true
+    wait "$GAIT_PID" 2>/dev/null || true
+  fi
+
   if [ -n "${CHILD_PID:-}" ]; then
     kill "$CHILD_PID" 2>/dev/null || true
     wait "$CHILD_PID" 2>/dev/null || true
@@ -71,6 +76,9 @@ done
 trap cleanup EXIT
 trap 'exit 130' SIGINT
 trap 'exit 143' SIGTERM
+
+python3 /opt/simulator/apps/walker/gait_controller.py &
+GAIT_PID=$!
 
 python3 /opt/simulator/apps/walker/walker_service.py &
 CHILD_PID=$!

@@ -5,6 +5,16 @@
 
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/ParentEntity.hh>
+#include <gz/sim/rendering/Events.hh>
+#include <gz/rendering/RenderingIface.hh>
+#include <gz/rendering/RenderEngine.hh>
+#include <gz/rendering/Scene.hh>
+#include <gz/rendering/Mesh.hh>
+#include <gz/rendering/Visual.hh>
+#include <gz/rendering/Node.hh>
+#include <gz/common/MeshManager.hh>
+#include <gz/common/Skeleton.hh>
+#include <gz/common/SkeletonAnimation.hh>
 
 using namespace gazebo_ros_actor_plugin;
 
@@ -32,13 +42,14 @@ GazeboRosActorCommand::GazeboRosActorCommand()
     maxGroundStep_(0.0),
     worldEntity_(gz::sim::kNullEntity),
     raycastReady_(false) {
+  this->animSpeedFactor_ = this->animationFactor_;
 }
 
 void GazeboRosActorCommand::Configure(
     const gz::sim::Entity &_entity,
     const std::shared_ptr<const sdf::Element> &_sdf,
     gz::sim::EntityComponentManager &_ecm,
-    gz::sim::EventManager &/*_eventMgr*/) {
+    gz::sim::EventManager &_eventMgr) {
 
   this->modelEntity_ = _entity;
 
@@ -82,6 +93,16 @@ void GazeboRosActorCommand::Configure(
   }
   if (_sdf->HasElement("animation_factor")) {
     this->animationFactor_ = _sdf->Get<double>("animation_factor");
+  }
+  this->animSpeedFactor_ = this->animationFactor_;
+  if (_sdf->HasElement("animation_speed_factor")) {
+    this->animSpeedFactor_ = _sdf->Get<double>("animation_speed_factor");
+  }
+  if (_sdf->HasElement("animation_name")) {
+    this->animName_ = _sdf->Get<std::string>("animation_name");
+  }
+  if (_sdf->HasElement("enable_animation")) {
+    this->animEnabled_ = _sdf->Get<bool>("enable_animation");
   }
   if (_sdf->HasElement("default_rotation")) {
     this->defaultRotation_ = _sdf->Get<double>("default_rotation");
@@ -150,8 +171,21 @@ void GazeboRosActorCommand::Configure(
     gzmsg << "Publishing walker pose on " << this->poseTopic_ << std::endl;
   }
 
+  this->eventMgr_ = &_eventMgr;
+  if (this->animEnabled_) {
+    this->renderConnection_ =
+        _eventMgr.Connect<gz::sim::events::PreRender>(
+            std::bind(&GazeboRosActorCommand::OnPreRender, this));
+    this->postRenderConnection_ =
+        _eventMgr.Connect<gz::sim::events::PostRender>(
+            [this]() { static bool f=true; if(f){gzmsg<<"Walker animation: PostRender fired for ["<<this->modelName_<<"]"<<std::endl; f=false;} });
+    _eventMgr.Connect<gz::sim::events::Render>(
+        [this]() { static bool f=true; if(f){gzmsg<<"Walker animation: Render event fired for ["<<this->modelName_<<"]"<<std::endl; f=false;} });
+  }
+
   gzmsg << "GazeboRosActorCommand configured for model [" << this->modelName_
-        << "] follow_mode=" << this->followMode_ << std::endl;
+        << "] follow_mode=" << this->followMode_
+        << " animation=" << (this->animEnabled_ ? "enabled" : "disabled") << std::endl;
 
   this->lastUpdate_ = std::chrono::steady_clock::duration::zero();
 }
@@ -324,6 +358,15 @@ void GazeboRosActorCommand::PreUpdate(
   GZ_PROFILE("GazeboRosActorCommand::PreUpdate");
 
   if (_info.paused) return;
+  {
+    static bool logged = false;
+    if (!logged && this->eventMgr_) {
+      gzmsg << "Walker animation: PreRender connections=" 
+            << this->eventMgr_->ConnectionCount<gz::sim::events::PreRender>()
+            << " for [" << this->modelName_ << "]" << std::endl;
+      logged = true;
+    }
+  }
 
   const auto currentPoseOpt = this->ResolveWorldPose(_ecm);
   if (!currentPoseOpt) return;
@@ -463,6 +506,12 @@ void GazeboRosActorCommand::PreUpdate(
   }
   this->PublishPose(_info, _ecm, newPose);
 
+  {
+    std::lock_guard<std::mutex> lock(this->animMutex_);
+    this->animSimTime_ = _info.simTime;
+    this->animIsMoving_ = poseChanged || distanceTraveled > 1e-6;
+  }
+
   (void)distanceTraveled;
   (void)poseChanged;
   // Note: skeletal animation (AnimationTime/AnimationName) was actor-specific.
@@ -486,3 +535,179 @@ GZ_ADD_PLUGIN(
 GZ_ADD_PLUGIN_ALIAS(
   gazebo_ros_actor_plugin::GazeboRosActorCommand,
   "gazebo_ros_actor_plugin::GazeboRosActorCommand")
+
+void GazeboRosActorCommand::OnPreRender()
+{
+  if (!this->animEnabled_) return;
+  static bool first = true;
+  if (first) { gzmsg << "Walker animation: OnPreRender fired for [" << this->modelName_ << "]" << std::endl; first = false; }
+
+  std::chrono::steady_clock::duration simTime;
+  bool moving = false;
+  double speedFactor = 1.0;
+  std::string desiredAnim;
+  std::string modelName;
+  {
+    std::lock_guard<std::mutex> lock(this->animMutex_);
+    simTime = this->animSimTime_;
+    moving = this->animIsMoving_;
+    speedFactor = this->animSpeedFactor_;
+    desiredAnim = this->animName_;
+  }
+  modelName = this->modelName_;
+
+  if (simTime.count() == 0) {
+    static bool warned = false;
+    if (!warned) { gzmsg << "Walker animation: waiting for sim time [" << this->modelName_ << "]" << std::endl; warned = true; }
+    return;
+  }
+
+  // Resolve render mesh lazily.
+  if (!this->animMesh_)
+  {
+    for (const auto &engineName : gz::rendering::loadedEngines())
+    {
+      auto *engine = gz::rendering::engine(engineName);
+      if (!engine) continue;
+      for (unsigned int si = 0; si < engine->SceneCount(); ++si)
+      {
+        auto scene = engine->SceneByIndex(si);
+        if (!scene || !scene->IsInitialized()) continue;
+        auto vis = scene->VisualByName(modelName);
+        if (!vis)
+        {
+          // Try a more specific path.
+          vis = scene->VisualByName(modelName + "::visual_link::human_visual");
+        }
+        if (!vis) continue;
+
+        std::function<gz::rendering::MeshPtr(gz::rendering::NodePtr)> findMesh;
+        findMesh = [&](gz::rendering::NodePtr node) -> gz::rendering::MeshPtr {
+          if (!node) return nullptr;
+          auto mesh = std::dynamic_pointer_cast<gz::rendering::Mesh>(node);
+          if (mesh && mesh->HasSkeleton()) return mesh;
+          for (unsigned int i = 0; i < node->ChildCount(); ++i)
+          {
+            auto child = node->ChildByIndex(i);
+            auto found = findMesh(child);
+            if (found) return found;
+          }
+          return nullptr;
+        };
+
+        auto mesh = findMesh(vis);
+        if (mesh)
+        {
+          this->animMesh_ = mesh;
+          this->animTriedResolve_ = false;
+          this->animResolvedName_.clear();
+          gzmsg << "Walker animation: found skeletal mesh for model ["
+                << modelName << "] in scene [" << scene->Name() << "]" << std::endl;
+          break;
+        }
+      }
+      if (this->animMesh_) break;
+    }
+  }
+
+  if (!this->animMesh_) return;
+
+  // If mesh lost its scene/validity, reset and retry next frame.
+  // HasSkeleton() is cheap; also guard with try/catch not available, so check scene.
+  if (!this->animMesh_->HasSkeleton())
+  {
+    this->animMesh_.reset();
+    this->animResolvedName_.clear();
+    this->animTriedResolve_ = false;
+    this->animHasLastSimTime_ = false;
+    return;
+  }
+
+  if (this->animResolvedName_.empty() && !this->animTriedResolve_)
+  {
+    this->animTriedResolve_ = true;
+    // Try desired name first.
+    std::vector<std::string> candidates;
+    if (!desiredAnim.empty()) candidates.push_back(desiredAnim);
+    candidates.push_back("walk");
+    candidates.push_back("Walking");
+    candidates.push_back("animation");
+    // Try to discover from common mesh.
+    try
+    {
+      auto &mm = *gz::common::MeshManager::Instance();
+      const std::string meshName = this->animMesh_->Descriptor().meshName;
+      auto *commonMesh = mm.Load(meshName);
+      if (commonMesh && commonMesh->HasSkeleton() && commonMesh->MeshSkeleton())
+      {
+        auto skel = commonMesh->MeshSkeleton();
+        if (skel)
+        {
+          for (unsigned int i = 0; i < skel->AnimationCount(); ++i)
+        {
+          auto *anim = skel->Animation(i);
+          if (anim && !anim->Name().empty())
+            candidates.push_back(anim->Name());
+        }
+      }
+    }
+    }
+    catch (...)
+    {
+      // ignore; fall back to candidate names
+    }
+
+    // De-dup while preserving order.
+    std::vector<std::string> uniq;
+    for (const auto &c : candidates)
+    {
+      if (c.empty()) continue;
+      if (std::find(uniq.begin(), uniq.end(), c) == uniq.end()) uniq.push_back(c);
+    }
+
+    for (const auto &name : uniq)
+    {
+      this->animMesh_->SetSkeletonAnimationEnabled(name, true, true, 1.0f);
+      if (this->animMesh_->SkeletonAnimationEnabled(name))
+      {
+        this->animResolvedName_ = name;
+        gzmsg << "Walker animation: enabled skeleton animation [" << name
+              << "] for model [" << modelName << "]" << std::endl;
+        // Disable others we might have enabled.
+        for (const auto &other : uniq)
+        {
+          if (other != name)
+            this->animMesh_->SetSkeletonAnimationEnabled(other, false, true, 0.0f);
+        }
+        break;
+      }
+    }
+
+    if (this->animResolvedName_.empty())
+    {
+      gzwarn << "Walker animation: no skeleton animation could be enabled for model ["
+             << modelName << "]" << std::endl;
+    }
+  }
+
+  if (this->animResolvedName_.empty()) return;
+
+  // Advance animation time only while moving (and when sim time advances).
+  if (!this->animHasLastSimTime_)
+  {
+    this->animLastSimTime_ = simTime;
+    this->animHasLastSimTime_ = true;
+  }
+
+  auto dt = simTime - this->animLastSimTime_;
+  this->animLastSimTime_ = simTime;
+  if (moving && dt.count() > 0)
+  {
+    const double factor = std::max(0.0, speedFactor);
+    auto scaled = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(std::chrono::duration<double>(dt).count() * factor));
+    this->animAccumTime_ += scaled;
+  }
+
+  this->animMesh_->UpdateSkeletonAnimation(this->animAccumTime_);
+}

@@ -101,7 +101,8 @@ def inside_bounds(x, y):
 
 
 def spawn_actor():
-    base_sdf_path = '/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/DoctorFemaleWalk/model.sdf'
+    skin = os.getenv('WALKER_SKIN', 'DoctorFemaleWalkArticulated')
+    base_sdf_path = f'/opt/simulator/ros2_ws/install/share/gazebo_ros_actor_plugin/config/skins/{skin}/model.sdf'
     with open(base_sdf_path, 'r', encoding='utf-8') as f:
         base_sdf = f.read()
 
