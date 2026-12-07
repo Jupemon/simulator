@@ -53,6 +53,10 @@ services:
     environment:
       - DRONE_POSE=5,20,30,0,0,0
       - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
+      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-/opt/simulator/assets/Oulu_market_square/Oulu_market_square.world}
+      - DRONE_ORIGIN_WORLD_ID=${DRONE_ORIGIN_WORLD_ID:-${GZ_WORLD:-Oulu_market_square}}
+      - DRONE_NAME=${DRONE_NAME:-drone}
+      - FLIGHT_STATE_SNAPSHOT_ENABLED=${FLIGHT_STATE_SNAPSHOT_ENABLED:-true}
       - CRASH_MONITOR_ENABLED=false
       - DRONE_IMAGE=simulator-drone
       - DRONE_MODEL=x500_mono_cam
@@ -71,6 +75,8 @@ services:
       #- gazebo
     volumes:
       - "${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}:/var/log/last_sim_run_logs:rw"
+      - "${SIMULATOR_ASSETS_HOST_PATH:-${PWD}/assets}:/opt/simulator/assets:ro"
+      - "${SIMULATOR_LOGS_HOST_PATH:-${PWD}/logs}/drone_state:/opt/simulator/drone_state:rw"
     restart: unless-stopped
 
   walker:
@@ -85,7 +91,7 @@ services:
       - WALKER_PORT=${WALKER_PORT:-8090}
       - WALKER_SPAWN_X=${WALKER_SPAWN_X:-0}
       - WALKER_SPAWN_Y=${WALKER_SPAWN_Y:-0}
-      - WALKER_SPAWN_Z=${WALKER_SPAWN_Z:-0}
+      - WALKER_SPAWN_Z=${WALKER_SPAWN_Z:-1.5}
       - OSRM_URL=${OSRM_URL:-https://router.project-osrm.org}
     stdin_open: true
     tty: true

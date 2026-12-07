@@ -4,6 +4,7 @@
 #include <gz/sim/components/JointPositionReset.hh>
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/LinearVelocity.hh>
+#include <gz/sim/components/LinearVelocityCmd.hh>
 #include <gz/plugin/Register.hh>
 #include <chrono>
 #include <cmath>
@@ -66,6 +67,40 @@ public:
         }
       }
     }
+    // Some motion systems command velocity instead of setting the state velocity.
+    if (speed <= this->moveThreshold) {
+      auto cmd = _ecm.Component<components::WorldLinearVelocityCmd>(this->model.Entity());
+      if (cmd) {
+        auto &v = cmd->Data();
+        speed = std::max(speed, std::sqrt(v.X()*v.X() + v.Y()*v.Y()));
+      }
+    }
+    if (speed <= this->moveThreshold) {
+      auto linkEntity = this->model.LinkByName(_ecm, "collision_link");
+      if (linkEntity != kNullEntity) {
+        auto cmd = _ecm.Component<components::WorldLinearVelocityCmd>(linkEntity);
+        if (cmd) {
+          auto &v = cmd->Data();
+          speed = std::max(speed, std::sqrt(v.X()*v.X() + v.Y()*v.Y()));
+        }
+      }
+    }
+    // Fallback: detect pose displacement (covers pose-teleport motion systems).
+    if (speed <= this->moveThreshold) {
+      const auto pose = worldPose(this->model.Entity(), _ecm);
+      const auto &pos = pose.Pos();
+      if (this->hasLastPos) {
+        const double dtPose = (this->lastTime > 0.0) ? (t - this->lastTime) : 0.0;
+        if (dtPose > 1e-4 && dtPose < 1.0) {
+          const double dx = pos.X() - this->lastPosX;
+          const double dy = pos.Y() - this->lastPosY;
+          speed = std::max(speed, std::sqrt(dx * dx + dy * dy) / dtPose);
+        }
+      }
+      this->lastPosX = pos.X();
+      this->lastPosY = pos.Y();
+      this->hasLastPos = true;
+    }
     moving = speed > this->moveThreshold;
     if (moving) {
       this->currentAmp = std::min(1.0, std::max(0.2, speed * this->speedScale));
@@ -96,10 +131,11 @@ public:
     targets["lower_leg_r_joint"] = 0.5 * std::max(0.0, -s) * a;
     targets["foot_l_joint"] = (-0.25 * std::max(0.0, s) + 0.05 * std::max(0.0, -s)) * a;
     targets["foot_r_joint"] = (-0.25 * std::max(0.0, -s) + 0.05 * std::max(0.0, s)) * a;
-    targets["upper_arm_l_joint"] = -0.35 * s * a;
-    targets["upper_arm_r_joint"] = 0.35 * s * a;
-    targets["lower_arm_l_joint"] = (-0.15 + 0.15 * std::max(0.0, -s)) * a;
-    targets["lower_arm_r_joint"] = (-0.15 + 0.15 * std::max(0.0, s)) * a;
+    // Arms swing opposite legs for a natural gait.
+    targets["upper_arm_l_joint"] = -0.6 * s * a;
+    targets["upper_arm_r_joint"] = 0.6 * s * a;
+    targets["lower_arm_l_joint"] = (-0.3 - 0.25 * s) * a;
+    targets["lower_arm_r_joint"] = (-0.3 + 0.25 * s) * a;
     targets["torso_joint"] = 0.03 * std::sin(this->phase * 2.0) * a;
     targets["head_joint"] = -0.02 * std::sin(this->phase * 2.0) * a;
 
@@ -125,6 +161,9 @@ private:
   double phase{0.0};
   double lastTime{0.0};
   double currentAmp{0.0};
+  bool hasLastPos{false};
+  double lastPosX{0.0};
+  double lastPosY{0.0};
   std::vector<std::string> joints;
   std::map<std::string, Entity> jointEntities;
 };

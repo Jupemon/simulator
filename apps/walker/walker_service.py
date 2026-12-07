@@ -19,7 +19,8 @@ GZ_BIN = os.environ.get('GZ_BIN', 'gz')
 LOG_DIR = os.environ.get('LOG_DIR', '/var/log/oulu-simulation')
 SPAWN_X = float(os.environ.get('WALKER_SPAWN_X', '0'))
 SPAWN_Y = float(os.environ.get('WALKER_SPAWN_Y', '0'))
-SPAWN_Z = float(os.environ.get('WALKER_SPAWN_Z', '0'))
+# Default slightly above ground so the walker doesn't spawn clipped into uneven terrain.
+SPAWN_Z = float(os.environ.get('WALKER_SPAWN_Z', '1.5'))
 MODEL = os.environ.get('WALKER_MODEL', 'DoctorFemaleWalk')
 OSRM_URL = os.environ.get('OSRM_URL', 'https://router.project-osrm.org')
 
@@ -125,6 +126,7 @@ def spawn_actor():
       <ground_ray_height>50.0</ground_ray_height>
       <ground_ray_depth>100.0</ground_ray_depth>
       <ground_offset>0.0</ground_offset>
+      <max_ground_step>0.15</max_ground_step>
       <ground_ray_entity>collision_link</ground_ray_entity>
     </plugin>'''
     if '</model>' not in model_sdf:

@@ -93,10 +93,11 @@ def targets(t):
         "lower_leg_r_joint": 0.5 * max(0.0, -s),
         "foot_l_joint": -0.25 * max(0.0, s) + 0.05 * max(0.0, -s),
         "foot_r_joint": -0.25 * max(0.0, -s) + 0.05 * max(0.0, s),
-        "upper_arm_l_joint": -0.35 * s,
-        "upper_arm_r_joint": 0.35 * s,
-        "lower_arm_l_joint": -0.15 + 0.15 * max(0.0, -s),
-        "lower_arm_r_joint": -0.15 + 0.15 * max(0.0, s),
+        # Arms swing opposite legs for a natural gait.
+        "upper_arm_l_joint": -0.6 * s,
+        "upper_arm_r_joint": 0.6 * s,
+        "lower_arm_l_joint": -0.3 - 0.25 * s,
+        "lower_arm_r_joint": -0.3 + 0.25 * s,
         "torso_joint": 0.03 * math.sin(phase * 2.0),
         "head_joint": -0.02 * math.sin(phase * 2.0),
     }

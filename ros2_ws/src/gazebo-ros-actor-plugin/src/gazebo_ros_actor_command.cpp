@@ -39,7 +39,7 @@ GazeboRosActorCommand::GazeboRosActorCommand()
     groundRayHeight_(50.0),
     groundRayDepth_(100.0),
     groundOffset_(0.0),
-    maxGroundStep_(0.0),
+    maxGroundStep_(0.15),
     worldEntity_(gz::sim::kNullEntity),
     raycastReady_(false) {
   this->animSpeedFactor_ = this->animationFactor_;
@@ -138,9 +138,10 @@ void GazeboRosActorCommand::Configure(
     auto raycastComp = _ecm.Component<gz::sim::components::RaycastData>(this->groundRayEntity_);
     if (nullptr == raycastComp) {
       gz::sim::components::RaycastDataInfo raycastInfo;
-      // Offset ray in XY to avoid self-collision with the walker's own body.
-      raycastInfo.rays.push_back({gz::math::Vector3d(0.3, 0, this->groundRayHeight_),
-                                  gz::math::Vector3d(0.3, 0, -this->groundRayDepth_)});
+      // Cast from model center to avoid yaw-rotation sampling jitter on slopes.
+      // Self-hits are filtered in UpdateGroundFollowing.
+      raycastInfo.rays.push_back({gz::math::Vector3d(0.0, 0, this->groundRayHeight_),
+                                  gz::math::Vector3d(0.0, 0, -this->groundRayDepth_)});
       gz::sim::components::RaycastResultInfo emptyResult;
       emptyResult.fraction = -1.0;
       raycastInfo.results.push_back(emptyResult);
@@ -294,29 +295,38 @@ void GazeboRosActorCommand::UpdateGroundFollowing(
       const gz::math::Pose3d rayEntityWorldPose = gz::sim::worldPose(this->groundRayEntity_, _ecm);
 
       // Ray and result are in entity frame.
-      const auto worldHit = rayEntityWorldPose.Rot() * result.point + rayEntityWorldPose.Pos();
-      double targetWorldZ = worldHit.Z() + this->groundOffset_;
+      // Ignore self-hits: the walker's own collision is near link origin (z ~ -0.8..0.8 in link frame).
+      // Real ground is around -0.9 in link frame at rest; allow some slope margin.
+      const bool likelySelfHit = result.point.Z() > -0.15;
+      if (!likelySelfHit) {
+        const auto worldHit = rayEntityWorldPose.Rot() * result.point + rayEntityWorldPose.Pos();
+        double targetWorldZ = worldHit.Z() + this->groundOffset_;
 
-      if (this->maxGroundStep_ > 0.0) {
-        const double currentZ = _newPose.Pos().Z();
-        const double dz = targetWorldZ - currentZ;
-        if (dz > this->maxGroundStep_) targetWorldZ = currentZ + this->maxGroundStep_;
-        if (dz < -this->maxGroundStep_) targetWorldZ = currentZ - this->maxGroundStep_;
+        if (this->maxGroundStep_ > 0.0) {
+          const double currentZ = _newPose.Pos().Z();
+          const double dz = targetWorldZ - currentZ;
+          // Limit upward correction more aggressively to suppress one-frame spikes.
+          const double upLimit = std::min(this->maxGroundStep_, 0.1);
+          const double downLimit = this->maxGroundStep_;
+          if (dz > upLimit) targetWorldZ = currentZ + upLimit;
+          if (dz < -downLimit) targetWorldZ = currentZ - downLimit;
+        }
+        _newPose.Pos().Z(targetWorldZ);
       }
-      _newPose.Pos().Z(targetWorldZ);
     }
   }
 
   // Keep a downward ray in entity frame for the next physics update.
+  // Centered (no XY offset) so yaw rotation doesn't sample different terrain points.
   if (raycastData.rays.empty()) {
-    raycastData.rays.push_back({gz::math::Vector3d(0.3, 0, this->groundRayHeight_),
-                                gz::math::Vector3d(0.3, 0, -this->groundRayDepth_)});
+    raycastData.rays.push_back({gz::math::Vector3d(0.0, 0, this->groundRayHeight_),
+                                gz::math::Vector3d(0.0, 0, -this->groundRayDepth_)});
     gz::sim::components::RaycastResultInfo emptyResult;
     emptyResult.fraction = -1.0;
     raycastData.results.push_back(emptyResult);
   } else {
-    raycastData.rays[0].start = gz::math::Vector3d(0.3, 0, this->groundRayHeight_);
-    raycastData.rays[0].end = gz::math::Vector3d(0.3, 0, -this->groundRayDepth_);
+    raycastData.rays[0].start = gz::math::Vector3d(0.0, 0, this->groundRayHeight_);
+    raycastData.rays[0].end = gz::math::Vector3d(0.0, 0, -this->groundRayDepth_);
     if (raycastData.results.empty()) {
       gz::sim::components::RaycastResultInfo emptyResult;
       emptyResult.fraction = -1.0;
@@ -372,6 +382,8 @@ void GazeboRosActorCommand::PreUpdate(
   if (!currentPoseOpt) return;
   const gz::math::Pose3d currentPose = *currentPoseOpt;
   gz::math::Pose3d newPose = currentPose;
+  // Keep the walker upright; physics/collisions can otherwise leave it tilted.
+  newPose.Rot() = gz::math::Quaterniond(0, 0, currentPose.Rot().Euler().Z());
 
   std::chrono::duration<double> dt = _info.simTime - this->lastUpdate_;
   this->lastUpdate_ = _info.simTime;
@@ -497,12 +509,14 @@ void GazeboRosActorCommand::PreUpdate(
 
   this->UpdateGroundFollowing(_ecm, newPose);
 
+  // Always keep the actor upright (no roll/pitch), including on slopes/contacts.
+  newPose.Rot() = gz::math::Quaterniond(0, 0, newPose.Rot().Euler().Z());
+
   const double dtSec = dt.count();
-  if (snapToFirstWaypoint) {
+  // Use pose commands (not velocity) so the walker cannot tip over on uneven terrain.
+  {
     gz::sim::Model model(this->modelEntity_);
     model.SetWorldPoseCmd(_ecm, newPose);
-  } else {
-    this->ApplyMotion(_ecm, currentPose, newPose, dtSec);
   }
   this->PublishPose(_info, _ecm, newPose);
 

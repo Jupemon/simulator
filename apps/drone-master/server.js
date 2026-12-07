@@ -583,12 +583,28 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0) 
   // per-drone telemetry client after PX4 reports "ready for takeoff".
   // ---------------------------------------------------------------------------
 
-  await runDocker([
+  const dockerArgs = [
     'run', '-d',
     '--entrypoint', '/opt/simulator/apps/drone/entrypoint.sh',
     '--name', containerName,
     '--network', 'host',
     '-v', `${config.lastSimRunLogsHostDir}:/var/log/last_sim_run_logs:rw`,
+  ];
+
+  const assetsHostPath = config.simulatorAssetsHostPath || path.resolve(config.assetsDir);
+  if (assetsHostPath) {
+    dockerArgs.push('-v', `${assetsHostPath}:/opt/simulator/assets:ro`);
+  }
+
+  const logsHostPath = config.simulatorLogsHostPath || '';
+  if (logsHostPath) {
+    dockerArgs.push('-v', `${logsHostPath}/drone_state:/opt/simulator/drone_state:rw`);
+  } else {
+    // Fallback: persist inside last-sim-run logs host dir so snapshots survive container recreation.
+    dockerArgs.push('-v', `${config.lastSimRunLogsHostDir}/drone_state:/opt/simulator/drone_state:rw`);
+  }
+
+  const envArgs = [
     '-e', `CRASH_MONITOR_ENABLED=${false}`,
     '-e', `DRONE_NAME=${droneId}`,
     '-e', `DRONE_MODEL=${model}`,
@@ -599,6 +615,9 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0) 
     '-e', `DRONE_GAZEBO_MODEL_NAME=${gazeboModelName}`,
     '-e', `GZ_PARTITION=${process.env.GZ_PARTITION || 'oulu-simulation'}`,
     '-e', `GZ_WORLD=${config.world}`,
+    '-e', `GZ_WORLD_SDF=${config.worldSdf || ''}`,
+    '-e', `DRONE_ORIGIN_WORLD_ID=${config.world || ''}`,
+    '-e', `DRONE_STATE_SNAPSHOT_PATH=/opt/simulator/drone_state/${droneId}/drone_state_snapshot.json`,
     '-e', `VIDEO_INPUT_PORT=${videoInputPort}`,
     '-e', `VIDEO_OUTPUT_PORT=${videoOutputPort}`,
     '-e', `TCP_COMMAND_PORT=${tcpCommandPort}`,
@@ -606,8 +625,18 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0) 
     '-e', `QGC_HOST=${config.qgcHost}`,
     '-e', 'LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs',
     '-e', `DRONE_MASTER_URL=${protocol}://127.0.0.1:${config.port}`,
-    config.Image,
-  ]);
+    '-e', `MAP_ORIGIN_LAT=${config.mapOriginLat ?? ''}`,
+    '-e', `MAP_ORIGIN_LON=${config.mapOriginLon ?? ''}`,
+    '-e', `MAP_ELEVATION=${config.mapElevation ?? 0}`,
+    '-e', `MAP_HEADING=${config.mapHeading ?? 0}`,
+  ];
+
+  if (config.mapFootprint) {
+    // Pass the actual geographic boundary polygon used by Drone Master (GeoJSON).
+    envArgs.push('-e', `GZ_WORLD_FOOTPRINT_JSON=${JSON.stringify(config.mapFootprint)}`);
+  }
+
+  await runDocker([...dockerArgs, ...envArgs, config.Image]);
 
   console.log(`[startPx4Container] Docker container ${containerName} created and started`);
   return containerName;
@@ -1077,7 +1106,7 @@ function findActorPath(start, goal) {
   return simplified.map((p) => ({ x: Number(p.x.toFixed(3)), y: Number(p.y.toFixed(3)) }));
 }
 
-function beginSpawnActor(x, y, z = 0) {
+function beginSpawnActor(x, y, z = 1.5) {
   const pose = { x: Number(x), y: Number(y), z: Number(z) };
   if (!Object.values(pose).every(Number.isFinite)) {
     throw new Error('Actor position must contain finite x, y, and z coordinates.');
@@ -1225,11 +1254,15 @@ function beginSpawnDrone(opts, modelArg) {
       const dx = mapCenterX - x;
       const dy = mapCenterY - y;
       const headingToCenter = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360; // 0=N/+Y, 90=E/+X
-      const yawRad = Math.atan2(dy, dx); // Gazebo ENU yaw, 0=+X
-      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${x},${y},${z}) facing map center (${mapCenterX.toFixed(2)},${mapCenterY.toFixed(2)}) heading=${headingToCenter.toFixed(1)}°`);
+      const defaultYawRad = Math.atan2(dy, dx); // Gazebo ENU yaw, 0=+X
+      const yawRad = Number.isFinite(Number(opts?.yawRad)) ? Number(opts.yawRad) : defaultYawRad;
+      const headingDeg = Number.isFinite(Number(opts?.headingDeg))
+        ? ((Number(opts.headingDeg) % 360) + 360) % 360
+        : headingToCenter;
+      console.log(`[spawnDrone] Creating Gazebo model ${droneId} at (${x},${y},${z}) yaw=${yawRad.toFixed(3)}rad heading=${headingDeg.toFixed(1)}°`);
       await runGazeboSpawn(droneId, model, x, y, z, yawRad);
       entry.gazeboSpawned = true;
-      entry.pose = { x, y, z, heading: headingToCenter, updatedAt: null };
+      entry.pose = { x, y, z, heading: headingDeg, updatedAt: null };
       await refreshGazeboDroneCount();
       broadcastDashboard();
       console.log(`[spawnDrone] Map marker for ${droneId} initialized at Gazebo spawn pose (${x},${y},${z}); awaiting live pose updates`);

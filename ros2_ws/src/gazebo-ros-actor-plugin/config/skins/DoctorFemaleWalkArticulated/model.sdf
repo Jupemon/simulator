@@ -8,7 +8,7 @@
     <!-- Physical collision body (moved by GazeboRosActorCommand) -->
     <link name="collision_link">
       <pose>0 0 0.9 0 0 0</pose>
-      <gravity>true</gravity>
+      <gravity>false</gravity>
       <self_collide>false</self_collide>
       <inertial>
         <mass>70.0</mass>

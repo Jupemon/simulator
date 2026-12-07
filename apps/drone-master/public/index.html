@@ -226,6 +226,14 @@
     let selectedDroneIds = new Set();
     let droneMarkers = new Map();
     let actorMarkers = new Map();
+    // UI-only drones: no Gazebo/PX4 backing sim. Used for boundary-exit ghosting and local test icons.
+    const detachedDrones = new Map(); // droneId -> { droneId, model, instance, lngLat:[lon,lat], targetLngLat, speedMps, lastMoveMs, headingDeg }
+    const detachedDroneMarkers = new Map(); // droneId -> maplibregl.Marker
+    const detachedDroneTargetMarkers = new Map(); // droneId -> maplibregl.Marker
+    const DETACHED_DRONE_SPEED_MPS = 10;
+    const DETACHED_DRONE_UPDATE_MS = 1000; // match typical drone poll cadence (stepped, not smooth)
+    let detachedDroneTimer = null;
+    let testDetachedDroneSeededForWorld = '';
     let renderedSpawnableModels = [];
     let busy = false;
     let socket;
@@ -379,14 +387,18 @@
 
     function selectIndicatorsInBox() {
       const bounds = {
-        left: Math.min(selectionStart.x, selectionStart.x, selectionEnd.x),
-        top: Math.min(selectionStart.y, selectionStart.y, selectionEnd.y),
-        right: Math.max(selectionStart.x, selectionStart.x, selectionEnd.x),
-        bottom: Math.max(selectionStart.y, selectionStart.y, selectionEnd.y),
+        left: Math.min(selectionStart.x, selectionEnd.x),
+        top: Math.min(selectionStart.y, selectionEnd.y),
+        right: Math.max(selectionStart.x, selectionEnd.x),
+        bottom: Math.max(selectionStart.y, selectionEnd.y),
       };
-      selectedDroneIds = new Set([...droneMarkers]
+      const selectedRealDrones = [...droneMarkers]
         .filter(([id, marker]) => indicatorCenterInside(marker, bounds) && !isDroneConnecting((state.drones || []).find(d => d.droneId === id)))
-        .map(([id]) => id));
+        .map(([id]) => id);
+      const selectedDetachedDrones = [...detachedDroneMarkers]
+        .filter(([, marker]) => indicatorCenterInside(marker, bounds))
+        .map(([id]) => id);
+      selectedDroneIds = new Set([...selectedRealDrones, ...selectedDetachedDrones]);
       selectedDroneId = selectedDroneIds.values().next().value || null;
       selectedActorIds = new Set([...actorMarkers]
         .filter(([, marker]) => indicatorCenterInside(marker, bounds))
@@ -655,15 +667,198 @@
       return element;
     }
 
+    function isDroneDetached(droneId) {
+      return detachedDrones.has(droneId);
+    }
+
+    function makeDetachedDroneElement(droneId, selected) {
+      const detached = detachedDrones.get(droneId);
+      const droneLike = {
+        droneId,
+        model: detached?.model || 'drone',
+        status: 'ready',
+        pose: {
+          heading: Number.isFinite(Number(detached?.headingDeg)) ? Number(detached.headingDeg) : 0,
+          relativeAlt: 10,
+        },
+      };
+      // Same visual as a normal drone icon, but no camera cone and UI-only movement.
+      return makeDroneElement(droneLike, selected);
+    }
+
+    function syncDetachedDrones() {
+      for (const drone of (state.drones || [])) {
+        if (!drone?.droneId || !drone.pose) continue;
+        if (isDroneDetached(drone.droneId)) continue;
+        const lngLat = gazeboToLatLon(Number(drone.pose.x), Number(drone.pose.y));
+        if (isLngLatInMapFootprint(lngLat)) continue;
+        // Transition: real sim drone left yellow map area -> replace with UI-only icon.
+        detachedDrones.set(drone.droneId, {
+          droneId: drone.droneId,
+          model: drone.model,
+          instance: drone.instance,
+          lngLat,
+          targetLngLat: null,
+          speedMps: DETACHED_DRONE_SPEED_MPS,
+          lastMoveMs: Date.now(),
+          headingDeg: Number(drone?.pose?.heading) || 0,
+          wasInsideYellow: false,
+        });
+        const marker = droneMarkers.get(drone.droneId);
+        if (marker) { marker.remove(); droneMarkers.delete(drone.droneId); }
+        const targetMarker = droneTargetMarkers.get(drone.droneId);
+        if (targetMarker) { targetMarker.remove(); droneTargetMarkers.delete(drone.droneId); }
+      }
+
+      // Keep detached entries (UI-only tracking).
+      for (const [droneId, detached] of detachedDrones) {
+        let marker = detachedDroneMarkers.get(droneId);
+        const selected = selectedDroneIds.has(droneId);
+        const element = makeDetachedDroneElement(droneId, selected);
+        if (!marker) {
+          marker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(detached.lngLat).addTo(map);
+          element.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (boxSelectionMode) {
+              if (selectedDroneIds.has(droneId)) selectedDroneIds.delete(droneId);
+              else selectedDroneIds.add(droneId);
+              selectedDroneId = selectedDroneIds.values().next().value || null;
+              render();
+              return;
+            }
+            setSelectedDrone(droneId);
+          });
+          detachedDroneMarkers.set(droneId, marker);
+        } else {
+          marker.setLngLat(detached.lngLat);
+          marker.getElement().innerHTML = element.innerHTML;
+          marker.getElement().title = element.title;
+          if (!marker.getElement().isConnected) marker.addTo(map);
+        }
+      }
+
+      for (const [droneId, marker] of detachedDroneMarkers) {
+        if (!detachedDrones.has(droneId)) {
+          marker.remove();
+          detachedDroneMarkers.delete(droneId);
+          const tm = detachedDroneTargetMarkers.get(droneId);
+          if (tm) { tm.remove(); detachedDroneTargetMarkers.delete(droneId); }
+        }
+      }
+    }
+
+
+    function ensureTestDetachedDrone() {
+      const worldKey = String(state.selectedWorldPath || '');
+      if (!worldKey) return;
+      if (testDetachedDroneSeededForWorld === worldKey) return;
+      if (detachedDrones.has('ui_drone_test')) {
+        testDetachedDroneSeededForWorld = worldKey;
+        return;
+      }
+
+      const b = state.mapBounds;
+      if (!b) return;
+      // Place just outside the yellow footprint/bounds so it can be flown into the area.
+      let candidate = null;
+      const corners = [
+        [b.minX - 60, b.minY - 60],
+        [b.maxX + 60, b.minY - 60],
+        [b.maxX + 60, b.maxY + 60],
+        [b.minX - 60, b.maxY + 60],
+      ];
+      for (const [x, y] of corners) {
+        const ll = gazeboToLatLon(x, y);
+        if (!isLngLatInMapFootprint(ll)) { candidate = ll; break; }
+      }
+      if (!candidate) {
+        // Fallback: move east of center until outside.
+        const cx = (b.minX + b.maxX) / 2;
+        const cy = (b.minY + b.maxY) / 2;
+        for (let d = 50; d < 5000; d += 50) {
+          const ll = gazeboToLatLon(b.maxX + d, cy);
+          if (!isLngLatInMapFootprint(ll)) { candidate = ll; break; }
+        }
+        if (!candidate) candidate = gazeboToLatLon(b.maxX + 80, cy);
+      }
+
+      detachedDrones.set('ui_drone_test', {
+        droneId: 'ui_drone_test',
+        // Demo: use existing snapshot for x500_mono_cam_0 when this test icon enters the yellow area.
+        respawnDroneId: 'x500_mono_cam_0',
+        model: 'x500_mono_cam',
+        instance: 0,
+        lngLat: candidate,
+        targetLngLat: null,
+        speedMps: DETACHED_DRONE_SPEED_MPS,
+        lastMoveMs: Date.now(),
+        headingDeg: 0,
+        wasInsideYellow: false,
+      });
+      testDetachedDroneSeededForWorld = worldKey;
+      console.log('[map] Created test UI drone outside yellow area at', candidate);
+    }
+
+    function animateDetachedDrones() {
+      if (detachedDroneTimer) return;
+      detachedDroneTimer = setInterval(() => {
+        let changed = false;
+        const now = Date.now();
+        for (const detached of detachedDrones.values()) {
+          const dt = Math.max(0.2, Math.min(2.0, ((now - (detached.lastMoveMs || now)) / 1000) || (DETACHED_DRONE_UPDATE_MS / 1000)));
+          detached.lastMoveMs = now;
+          if (detached.targetLngLat) {
+            const from = detached.lngLat;
+            const to = detached.targetLngLat;
+            const dx = (to[0] - from[0]) * 111320 * Math.cos((from[1] + to[1]) * 0.5 * Math.PI / 180);
+            const dy = (to[1] - from[1]) * 111320;
+            const dist = Math.hypot(dx, dy);
+            if (!Number.isFinite(dist) || dist < 0.5) {
+              detached.lngLat = [to[0], to[1]];
+              detached.targetLngLat = null;
+              changed = true;
+            } else {
+              const step = detached.speedMps * dt;
+              const t = Math.min(1, step / dist);
+              detached.lngLat = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+              // Heading: 0=N, 90=E in our icon convention
+              const bearing = (Math.atan2((to[0] - from[0]) * Math.cos((from[1] + to[1]) * 0.5 * Math.PI / 180), (to[1] - from[1])) * 180 / Math.PI + 360) % 360;
+              detached.headingDeg = bearing;
+              changed = true;
+            }
+          }
+
+          // Track boundary state (respawn trigger intentionally removed; container handles snapshot flow).
+          const insideYellow = isLngLatInMapFootprint(detached.lngLat);
+          detached.wasInsideYellow = insideYellow;
+        }
+        if (changed) {
+          for (const [droneId, detached] of detachedDrones) {
+            const marker = detachedDroneMarkers.get(droneId);
+            if (marker) {
+              marker.setLngLat(detached.lngLat);
+              const selected = selectedDroneIds.has(droneId);
+              const el = makeDetachedDroneElement(droneId, selected);
+              marker.getElement().innerHTML = el.innerHTML;
+              marker.getElement().title = el.title;
+            }
+          }
+          updateWaypointLayers();
+        }
+      }, DETACHED_DRONE_UPDATE_MS);
+    }
+
 
     function setWaypoint(lngLat) {
       const droneIds = [...selectedDroneIds].filter(id => !isDroneConnecting((state.drones || []).find(x => x.droneId === id)));
       const actorIds = [...selectedActorIds];
-      const flyingDroneIds = droneIds.filter(id => {
+      const detachedSelectedIds = droneIds.filter(id => isDroneDetached(id));
+      const realDroneIds = droneIds.filter(id => !isDroneDetached(id));
+      const flyingDroneIds = realDroneIds.filter(id => {
         const d = (state.drones || []).find(x => x.droneId === id);
         return d && isDroneFlying(d);
       });
-      const groundedDroneIds = droneIds.filter(id => !flyingDroneIds.includes(id));
+      const groundedDroneIds = realDroneIds.filter(id => !flyingDroneIds.includes(id));
 
       selectedDroneIds.clear();
       selectedDroneId = null;
@@ -676,6 +871,14 @@
       if (flyingDroneIds.length > 0) {
         waypointLngLat = null;
         waypointDroneIds = [];
+      }
+
+      // UI-only detached drones: move icon locally on the map (no Gazebo/PX4 command).
+      for (const droneId of detachedSelectedIds) {
+        const detached = detachedDrones.get(droneId);
+        if (!detached) continue;
+        detached.targetLngLat = [lngLat[0], lngLat[1]];
+        detached.lastMoveMs = performance.now();
       }
 
       render();
@@ -834,6 +1037,7 @@
       const cameraCones = [];
       for (const drone of drones) {
         if (!drone.camera || !drone.pose) continue;
+        if (isDroneDetached(drone.droneId)) continue; // no camera cone for UI-only detached icon
         const feat = buildCameraConeFeature(drone);
         if (feat) cameraCones.push(feat);
       }
@@ -854,6 +1058,7 @@
       // Server-reported drone targets (e.g. MAVLink/QGC goto commands).
       const seenDroneTargets = new Set();
       for (const drone of drones) {
+        if (isDroneDetached(drone.droneId)) continue;
         const target = drone.target;
         if (target && Number.isFinite(Number(target.x)) && Number.isFinite(Number(target.y))) {
           seenDroneTargets.add(drone.droneId);
@@ -879,6 +1084,32 @@
       }
       for (const [droneId, marker] of droneTargetMarkers) {
         if (!seenDroneTargets.has(droneId)) { marker.remove(); droneTargetMarkers.delete(droneId); }
+      }
+
+      // Detached/UI-only drone targets (no Gazebo/PX4 movement).
+      const seenDetachedTargets = new Set();
+      for (const detached of detachedDrones.values()) {
+        const targetLngLat = detached.targetLngLat;
+        if (!targetLngLat || !Array.isArray(targetLngLat) || targetLngLat.length < 2) continue;
+        seenDetachedTargets.add(detached.droneId);
+        let marker = detachedDroneTargetMarkers.get(detached.droneId);
+        if (!marker) {
+          const el = document.createElement('div');
+          el.style.cssText = 'width:12px;height:12px;border-radius:50%;background:#43ed86;border:2px solid #092318;box-shadow:0 0 0 1px rgba(9,35,24,.35);pointer-events:none;';
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(targetLngLat).addTo(map);
+          detachedDroneTargetMarkers.set(detached.droneId, marker);
+        } else {
+          marker.setLngLat(targetLngLat);
+          if (!marker.getElement().isConnected) marker.addTo(map);
+        }
+        routes.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: [detached.lngLat, targetLngLat] },
+          properties: { kind: 'detached-drone-target', id: detached.droneId },
+        });
+      }
+      for (const [droneId, marker] of detachedDroneTargetMarkers) {
+        if (!seenDetachedTargets.has(droneId)) { marker.remove(); detachedDroneTargetMarkers.delete(droneId); }
       }
 
       // Actor routes/targets come from server (walker container) state.
@@ -1042,8 +1273,10 @@
 
     function updateMarkerPositions() {
       if (!map) return;
+      syncDetachedDrones();
       for (const drone of state.drones || []) {
         if (!drone.pose) continue;
+        if (isDroneDetached(drone.droneId)) continue;
         const marker = droneMarkers.get(drone.droneId);
         if (marker) {
           marker.setLngLat(gazeboToLatLon(drone.pose.x, drone.pose.y));
@@ -1121,7 +1354,8 @@
         if (actorSpawnMode) {
           try {
             const p = latLonToGazebo([event.lngLat.lng, event.lngLat.lat]);
-            void spawnActor(p.x, p.y, 0);
+            // Spawn slightly above terrain; ground_follow will settle the walker.
+            void spawnActor(p.x, p.y, 1.5);
           } catch (error) {
             setText(actorMessage, error.message || 'Could not determine Gazebo coordinates.');
           }
@@ -1142,6 +1376,7 @@
       });
       map.on('resize', () => { if (mapBoundsApplied) applyConfiguredBounds(); });
       mapInitialized = true;
+      animateDetachedDrones();
     }
 
     function applyMapView() {
@@ -1182,12 +1417,17 @@
       if (!mapInitialized) ensureMap();
       applyConfiguredBounds();
       renderSpawnModels();
+      if (mapInitialized) {
+        ensureTestDetachedDrone();
+        syncDetachedDrones();
+      }
 
       const drones = state.drones || [];
       const seen = new Set();
       for (const drone of drones) {
         seen.add(drone.droneId);
         if (!drone.pose) continue;
+        if (isDroneDetached(drone.droneId)) continue;
         let marker = droneMarkers.get(drone.droneId);
         const latlng = gazeboToLatLon(drone.pose.x, drone.pose.y);
         if (!marker) {
@@ -1209,10 +1449,10 @@
       }
       for (const [id, marker] of droneMarkers) {
         const d = drones.find(x => x.droneId === id);
-        if (!seen.has(id) || !d || !d.pose) {
+        if (isDroneDetached(id) || !seen.has(id) || !d || !d.pose) {
           marker.remove();
           droneMarkers.delete(id);
-          selectedDroneIds.delete(id);
+          if (!isDroneDetached(id)) selectedDroneIds.delete(id);
         }
       }
       const actors = state.actors || [];
@@ -1541,7 +1781,7 @@
       }
     }
 
-    async function spawnActor(x, y, z = 0) {
+    async function spawnActor(x, y, z = 1.5) {
       if (busy) return;
       const restorePlacementMode = actorSpawnMode;
       actorSpawnMode = false;

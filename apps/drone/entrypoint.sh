@@ -255,6 +255,39 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 6b. Start flight-state snapshot monitor (optional)
+# ---------------------------------------------------------------------------
+FLIGHT_STATE_SNAPSHOT_PID=""
+FLIGHT_STATE_SNAPSHOT_ENABLED="${FLIGHT_STATE_SNAPSHOT_ENABLED:-true}"
+if [ "$FLIGHT_STATE_SNAPSHOT_ENABLED" = "true" ]; then
+  SNAPSHOT_DEFAULT_PATH="/opt/simulator/drone_state/drone_state_snapshot.json"
+  REENTRY_SNAPSHOT_DEFAULT_PATH="/opt/simulator/drone_state/${DRONE_NAME}/drone_state_reentry_snapshot.json"
+  VIRTUAL_TARGET_DEFAULT_PATH="/opt/simulator/drone_state/${DRONE_NAME}/virtual_target.json"
+  EXTRA_SNAPSHOT_ARGS=()
+  if [ "${DESPAWN_ON_EXIT:-false}" = "true" ]; then
+    EXTRA_SNAPSHOT_ARGS+=(--despawn-on-exit)
+  fi
+  echo "[$DRONE_NAME] Starting flight_state_snapshot monitor..."
+  python3 /opt/simulator/apps/drone/flight_state_snapshot.py \
+    --drone-id "$DRONE_NAME" \
+    --gazebo-model "$DRONE_GAZEBO_MODEL_NAME" \
+    --world-sdf "${GZ_WORLD_SDF:-}" \
+    --world-id "$PX4_GZ_WORLD" \
+    --origin-world-id "${DRONE_ORIGIN_WORLD_ID:-$PX4_GZ_WORLD}" \
+    --snapshot-path "${DRONE_STATE_SNAPSHOT_PATH:-$SNAPSHOT_DEFAULT_PATH}" \
+    --reentry-snapshot-path "${DRONE_REENTRY_SNAPSHOT_PATH:-$REENTRY_SNAPSHOT_DEFAULT_PATH}" \
+    --virtual-target-file "${DRONE_VIRTUAL_TARGET_FILE:-$VIRTUAL_TARGET_DEFAULT_PATH}" \
+    --pty-log "$PTY_OUTPUT_LOG" \
+    --tcp-host "127.0.0.1" \
+    --tcp-port "$TCP_COMMAND_PORT" \
+    "${EXTRA_SNAPSHOT_ARGS[@]}" \
+    &
+  FLIGHT_STATE_SNAPSHOT_PID=$!
+else
+  echo "[$DRONE_NAME] Flight-state snapshot monitor disabled via FLIGHT_STATE_SNAPSHOT_ENABLED=false"
+fi
+
+# ---------------------------------------------------------------------------
 # 4. Launch PX4 SITL inside a PTY (script command)
 # ---------------------------------------------------------------------------
 echo "[$DRONE_NAME] Starting PX4 SITL in PTY: gz_${DRONE_MODEL} at pose $DRONE_POSE"
@@ -330,6 +363,9 @@ cleanup() {
       fi
     fi
 
+    if [ -n "${FLIGHT_STATE_SNAPSHOT_PID:-}" ]; then
+      kill "$FLIGHT_STATE_SNAPSHOT_PID" 2>/dev/null || true
+    fi
     if [ -n "$CRASH_PID" ]; then
       kill "$CRASH_PID" 2>/dev/null || true
     fi
