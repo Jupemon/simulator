@@ -605,6 +605,7 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0) 
   }
 
   const envArgs = [
+    '-e', `DESPAWN_ON_EXIT=${true}`,
     '-e', `CRASH_MONITOR_ENABLED=${false}`,
     '-e', `DRONE_NAME=${droneId}`,
     '-e', `DRONE_MODEL=${model}`,
