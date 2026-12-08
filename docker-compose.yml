@@ -214,6 +214,47 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
 
+  super-mega-drone-rpg:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/opt/simulator/apps/super-mega-drone-rpg/entrypoint.sh"]
+    environment:
+      - PORT=${SMDR_PORT:-8091}
+      - SIMULATOR_ASSETS_PATH=/opt/simulator/assets
+      - OSRM_URL=${OSRM_URL:-https://routing.openstreetmap.de/routed-foot/route/v1/driving}
+      - SSL_KEY_PATH=${SSL_KEY_PATH:-}
+      - SSL_CERT_PATH=${SSL_CERT_PATH:-}
+      - LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs
+      - REVEALED_MAP_DIR=/opt/simulator/revealed_map
+      - DRONE_IMAGE=${DRONE_IMAGE:-simulator-drone}
+      - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
+      - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
+      - GZ_WORLD_SDF=${GZ_WORLD_SDF:-}
+      - GAZEBO_CONTAINER_NAME=${GAZEBO_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-simulator}-gazebo-1}
+      - LAST_SIM_RUN_LOG_HOST_DIR=${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}
+      - SIMULATOR_ASSETS_HOST_PATH=${SIMULATOR_ASSETS_HOST_PATH:-${PWD}/assets}
+      - SIMULATOR_LOGS_HOST_PATH=${SIMULATOR_LOGS_HOST_PATH:-${PWD}/logs}
+      - SIMULATOR_SNAPSHOTS_HOST_PATH=${SIMULATOR_SNAPSHOTS_HOST_PATH:-${PWD}/snapshots}
+      - GAZEBO_RUNTIME_IMAGE=${GAZEBO_RUNTIME_IMAGE:-simulator-gazebo:local}
+      - GAZEBO_GUI=${GAZEBO_GUI:-false}
+      - DISPLAY=${DISPLAY}
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - QT_X11_NO_MITSHM=1
+    stdin_open: true
+    tty: true
+    network_mode: host
+    volumes:
+      - ./assets:/opt/simulator/assets:ro
+      - "${LAST_SIM_RUN_LOG_HOST_DIR:-${PWD}/last_sim_run_logs}:/var/log/last_sim_run_logs:rw"
+      - ./certs:/opt/simulator/certs:ro
+      - ./snapshots:/opt/simulator/snapshots:rw
+      - ./revealed_map:/opt/simulator/revealed_map:rw
+      - ./logs:/var/log/oulu-simulation
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    restart: unless-stopped
+
   # monitor:
   #   build:
   #     context: .

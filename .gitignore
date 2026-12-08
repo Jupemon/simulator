@@ -9,3 +9,5 @@ last_sim_run_logs/
 /ros2_ws/build/
 /ros2_ws/install/
 /ros2_ws/log/
+/revealed_map/*
+!/revealed_map/.gitkeep

@@ -98,7 +98,8 @@ RUN source /opt/ros/jazzy/setup.bash \
     && mkdir -p /tmp/runtime-root /var/log/oulu-simulation \
     && chmod 0700 /tmp/runtime-root \
     && chmod +x /opt/simulator/entrypoint-*.sh \
-    && chmod +x /opt/simulator/apps/walker/entrypoint.sh
+    && chmod +x /opt/simulator/apps/walker/entrypoint.sh \
+    && chmod +x /opt/simulator/apps/super-mega-drone-rpg/entrypoint.sh
 
 
 # Automatically source ROS 2 Jazzy in interactive Bash shells

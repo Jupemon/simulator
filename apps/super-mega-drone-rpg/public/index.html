@@ -1,0 +1,1073 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Super Mega Drone RPG</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    :root { --bg:#081417; --panel:#102126; --line:#244448; --text:#e7f3ef; --muted:#8fa7a0; --accent:#7ee0a3; --warn:#ffd166; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; background:radial-gradient(circle at top,#123038 0%,#081417 45%,#050d10 100%); color:var(--text); }
+    .shell { max-width:1400px; margin:0 auto; padding:24px; }
+    .title { margin:0; font-size:32px; }
+    .subtitle { margin:6px 0 0; color:var(--muted); }
+    .card { margin-top:18px; background:linear-gradient(180deg,rgba(17,38,43,.96),rgba(10,24,28,.96)); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.28); }
+    .card-head { padding:16px 20px 0; display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+    .kicker { font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:#8fc9b5; }
+    .status { font-size:12px; color:var(--muted); }
+    .controls { padding:14px 20px; display:flex; gap:10px; flex-wrap:wrap; align-items:end; border-bottom:1px solid rgba(255,255,255,.06); }
+    label { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--muted); }
+    input { background:#091d21; color:var(--text); border:1px solid #2a565d; border-radius:10px; padding:10px 12px; min-width:160px; }
+    button { background:#16353a; color:var(--text); border:1px solid #2f676f; border-radius:10px; padding:10px 14px; cursor:pointer; font-weight:600; }
+    button:hover { background:#1a4248; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .map-console-layout { display:grid; grid-template-columns: minmax(0, 1fr) 340px; gap:16px; padding:16px 20px 20px; align-items:stretch; }
+    .map-stage { position:relative; height:min(72vh,760px); min-height:520px; border-radius:14px; overflow:hidden; border:1px solid #244448; }
+    .console-panel { border:1px solid #244448; border-radius:14px; background:#091417; display:flex; flex-direction:column; min-height:320px; overflow:hidden; }
+    .console-head { padding:12px 14px; border-bottom:1px solid #244448; display:flex; justify-content:space-between; align-items:center; gap:8px; cursor:default; }
+    .console-title { font-size:13px; font-weight:700; color:#d8efe6; }
+    .console-log { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; line-height:1.55; min-height:260px; max-height:min(72vh,760px); }
+    .console-line { margin:0 0 6px; color:rgba(185,215,204,0.55); word-break:break-word; }
+    .console-line .time { color:rgba(127,165,150,0.55); margin-right:8px; }
+    .console-line.warn { color:rgba(255,209,102,0.6); }
+    .console-line.good { color:rgba(126,224,163,0.6); }
+    .console-drag-handle { display:none; width:44px; height:5px; border-radius:999px; background:rgba(180,210,200,.35); margin:0 auto 8px; }
+    @media (max-width: 1100px) {
+      .map-console-layout { grid-template-columns: 1fr; gap:0; padding:12px 12px 12px; }
+      .map-stage { min-height:62vh; height:72vh; border-bottom-left-radius:0; border-bottom-right-radius:0; }
+      .console-panel {
+        position:relative;
+        margin-top:-1px;
+        border-top-left-radius:14px;
+        border-top-right-radius:14px;
+        border-bottom-left-radius:14px;
+        border-bottom-right-radius:14px;
+        min-height:0;
+        height:20%;
+        max-height:75vh;
+        background:rgba(9,20,23,0.82);
+        backdrop-filter: blur(2px);
+      }
+      .console-head { padding-top:10px; cursor:ns-resize; touch-action:none; user-select:none; }
+      .console-drag-handle { display:block; }
+      .console-log { min-height:0; max-height:none; }
+    }
+    #map { position:absolute; inset:0; }
+    .overlay-ui { position:absolute; z-index:5; }
+    .select-btn { top:12px; left:12px; background:rgba(9,29,33,.92); }
+    .select-btn.active { outline:2px solid #ffd166; border-color:#ffd166; }
+    .selection-box { position:absolute; border:2px dashed #ffd166; background:rgba(255,209,102,.12); pointer-events:none; display:none; z-index:6; }
+    #mapStage.box-selection-mode .maplibregl-canvas-container{cursor:crosshair!important}
+    #mapStage.box-selection-mode,#mapStage.box-selection-mode #map,#mapStage.box-selection-mode .maplibregl-canvas-container,#mapStage.box-selection-mode .maplibregl-canvas{touch-action:none}
+    #mapStage.box-selection-mode .maplibregl-ctrl{pointer-events:none;opacity:.5}
+    .hint { padding:0 20px 16px; color:var(--muted); font-size:13px; }
+    .player-marker { width:28px; height:28px; border-radius:50%; background:#4fc3f7; border:3px solid #dff7ff; box-shadow:0 0 0 3px rgba(79,195,247,.25); display:flex; align-items:center; justify-content:center; font-size:14px; }
+    .player-marker.selected { outline:3px solid #ffd166; outline-offset:2px; background:#ffd166; }
+    .waypoint-marker { width:14px; height:14px; border-radius:50%; background:#52d17c; border:2px solid #d8ffe6; box-shadow:0 0 0 2px rgba(82,209,124,.25); }
+    .maplibregl-marker { z-index: 10 !important; }
+    .video-panel { position:absolute; left:12px; bottom:12px; width:min(320px, 40vw); background:rgba(7,20,23,.94); border:1px solid #2a565d; border-radius:10px; overflow:hidden; z-index:12; display:none; }
+    .video-panel .head { padding:8px 10px; font-size:12px; color:#d8efe6; border-bottom:1px solid #244448; display:flex; justify-content:space-between; }
+    .video-panel img { display:block; width:100%; aspect-ratio:16/9; background:#000; object-fit:cover; }
+    .joysticks { position:absolute; right:12px; bottom:12px; display:none; gap:18px; z-index:12; align-items:flex-end; }
+    .joystick-wrap { width:150px; text-align:center; }
+    .joystick-label { font-size:11px; color:#b9d7cc; margin-bottom:6px; }
+    .joystick { width:150px; height:150px; border-radius:50%; background:rgba(10,30,34,.72); border:2px solid #4f7e86; position:relative; touch-action:none; }
+    .joystick .stick { width:56px; height:56px; border-radius:50%; background:rgba(126,224,163,.35); border:2px solid #7ee0a3; position:absolute; left:47px; top:47px; }
+    .control-bar { margin-top:10px; display:flex; gap:8px; justify-content:center; }
+    .control-bar button { padding:6px 10px; font-size:11px; }
+    .legend { display:flex; gap:16px; padding:0 20px 18px; color:var(--muted); font-size:12px; }
+    .dot { width:10px; height:10px; border-radius:50%; display:inline-block; margin-right:6px; vertical-align:middle; }
+    .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:50; padding:20px; }
+    .modal { width:min(560px,100%); background:#102126; border:1px solid #2a565d; border-radius:16px; padding:22px; box-shadow:0 20px 60px rgba(0,0,0,.4); }
+    .modal h2 { margin:0 0 8px; }
+    .modal p { color:var(--muted); line-height:1.5; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+    .error { color:#ff9b9b; font-size:13px; min-height:1.2em; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="kicker">Browser RPG prototype</div>
+    <h1 class="title">Super Mega Drone RPG</h1>
+    <p class="subtitle">A map-based game that starts where you are. Select the player, then click the map to move.</p>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="kicker">World map</div>
+          <div id="mapTitle" style="font-size:20px;font-weight:700;margin-top:4px">Player map</div>
+        </div>
+        <div id="status" class="status">Waiting for location…</div>
+      </div>
+      <div class="controls">
+        <label>Latitude <input id="latInput" type="number" step="any" placeholder="65.0121" /></label>
+        <label>Longitude <input id="lonInput" type="number" step="any" placeholder="25.4651" /></label>
+        <button id="useCoordsBtn" type="button">Use coordinates</button>
+        <button id="geoBtn" type="button">Use my location</button>
+      </div>
+      <div class="map-console-layout">
+        <div class="map-stage" id="mapStage">
+          <div id="map"></div>
+          <canvas id="fogCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4"></canvas>
+          <canvas id="routeCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:6"></canvas>
+          <button id="selectModeBtn" class="overlay-ui select-btn" type="button">Select box</button>
+          <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:12px;right:12px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12">Fly drone</button>
+          <div id="videoPanel" class="video-panel">
+            <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
+            <img id="videoFeed" alt="Drone video feed" />
+          </div>
+          <div id="joysticks" class="joysticks">
+            <div class="joystick-wrap">
+              <div class="joystick-label">Throttle / Yaw</div>
+              <div class="joystick" id="joyLeft"><div class="stick" id="stickLeft"></div></div>
+            </div>
+            <div class="joystick-wrap">
+              <div class="joystick-label">Pitch / Roll</div>
+              <div class="joystick" id="joyRight"><div class="stick" id="stickRight"></div></div>
+              <div class="control-bar">
+                <button id="armBtn" type="button">Arm</button>
+                <button id="disarmBtn" type="button">Disarm</button>
+              </div>
+            </div>
+          </div>
+          <div id="selectionBox" class="selection-box"></div>
+        </div>
+        <aside class="console-panel" id="consolePanel" aria-label="Game event log">
+          <div class="console-head" id="consoleHead">
+            <div style="width:100%">
+              <div class="console-drag-handle"></div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <div>
+                  <div class="kicker">Event log</div>
+                  <div class="console-title">Console</div>
+                </div>
+                <div class="status" id="consoleStatus">Live</div>
+              </div>
+            </div>
+          </div>
+          <div id="consoleLog" class="console-log" aria-live="polite"></div>
+        </aside>
+      </div>
+      <div class="hint" id="hint">Share your location or enter coordinates to place the player. Then select the player and click a destination on the map.</div>
+      <div class="legend">
+        <span><span class="dot" style="background:#4fc3f7"></span>Player</span>
+        <span><span class="dot" style="background:#52d17c"></span>Destination / route</span>
+        <span><span class="dot" style="background:#ffd166"></span>World area outline</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="locationModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="kicker">Start game</div>
+      <h2>Where are you?</h2>
+      <p>Super Mega Drone RPG can center the map on your real location, or you can enter coordinates manually. The location is used only to place the player icon at start.</p>
+      <div class="row">
+        <button id="modalGeoBtn" type="button">Share my location</button>
+      </div>
+      <div class="row">
+        <label>Latitude <input id="modalLat" type="number" step="any" placeholder="65.0121" /></label>
+        <label>Longitude <input id="modalLon" type="number" step="any" placeholder="25.4651" /></label>
+      </div>
+      <div class="row">
+        <button id="modalCoordsBtn" type="button">Start at coordinates</button>
+      </div>
+      <div id="modalError" class="error"></div>
+    </div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const hintEl = document.getElementById('hint');
+    const mapStage = document.getElementById('mapStage');
+    const selectionBox = document.getElementById('selectionBox');
+    const selectModeBtn = document.getElementById('selectModeBtn');
+    const flyDroneBtn = document.getElementById('flyDroneBtn');
+    const locationModal = document.getElementById('locationModal');
+    const modalError = document.getElementById('modalError');
+    const fogCanvas = document.getElementById('fogCanvas');
+    const fogCtx = fogCanvas.getContext('2d');
+    const routeCanvas = document.getElementById('routeCanvas');
+    const routeCtx = routeCanvas.getContext('2d');
+    const consoleLog = document.getElementById('consoleLog');
+
+    let map;
+    let player = null; // { lat, lon, marker, selected }
+    let destinationMarker = null;
+    let routeLine = null;
+    let moveAnimation = null;
+    let worldFootprints = [];
+    let selectMode = false;
+    let activeSelectionPointer = null;
+    let selectionStart = null;
+    let selectionEnd = null;
+    let suppressNextMapClick = false;
+    let osrmUrl = 'https://routing.openstreetmap.de/routed-foot/route/v1/driving';
+    let currentRouteCoords = []; // [ [lon,lat], ... ] remaining route in screen-projected coords source
+    function pointInRing(lon, lat, ring) {
+      // ray casting
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = ring[i][0], yi = ring[i][1];
+        const xj = ring[j][0], yj = ring[j][1];
+        const intersect = ((yi > lat) !== (yj > lat)) && (lon < (xj - xi) * (lat - yi) / ((yj - yi) || 1e-12) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    function pointInPolygon(lon, lat, geometry) {
+      if (!geometry) return false;
+      if (geometry.type === 'Polygon') {
+        const ring = geometry.coordinates?.[0] || [];
+        return pointInRing(lon, lat, ring);
+      }
+      if (geometry.type === 'MultiPolygon') {
+        return (geometry.coordinates || []).some((poly) => pointInRing(lon, lat, poly?.[0] || []));
+      }
+      return false;
+    }
+
+    function getCurrentWorldForPlayer() {
+      if (!player) return null;
+      for (const w of worldFootprints) {
+        if (pointInPolygon(player.lon, player.lat, w.footprint)) return w;
+      }
+      return null;
+    }
+
+    function updateFlyDroneButton() {
+      const world = getCurrentWorldForPlayer();
+      const show = !!(player && player.selected && world);
+      flyDroneBtn.style.display = show ? 'block' : 'none';
+      flyDroneBtn.dataset.worldPath = world?.path || '';
+      flyDroneBtn.dataset.worldName = world?.name || '';
+      flyDroneBtn.textContent = world ? `Fly drone (${world.name})` : 'Fly drone';
+    }
+
+    // Fog of war
+    const exploredPoints = []; // {lat, lon}
+    const LOS_RADIUS_M = 120;      // fully visible around player
+    const EXPLORED_RADIUS_M = 120; // remembered explored area
+    const EXPLORE_SAMPLE_M = 25;
+    let unsavedExploredPoints = [];
+    let revealedSaveTimer = null;
+
+    function metersToPixelsAt(lat, meters) {
+      // approximate meters-per-pixel at latitude/zoom
+      const zoom = map.getZoom();
+      const metersPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+      return meters / metersPerPixel;
+    }
+
+    async function loadRevealedMap() {
+      try {
+        const res = await fetch('/api/revealed-map', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const points = Array.isArray(data.points) ? data.points : [];
+        for (const p of points) {
+          const lat = Number(p.lat), lon = Number(p.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          exploredPoints.push({ lat, lon });
+        }
+        if (exploredPoints.length > 10000) exploredPoints.splice(0, exploredPoints.length - 10000);
+        if (exploredPoints.length) addLog(`Loaded ${exploredPoints.length} revealed map points.`);
+      } catch (e) {
+        console.warn('Failed to load revealed map', e);
+      }
+    }
+
+    async function flushRevealedMap() {
+      if (!unsavedExploredPoints.length) return;
+      const batch = unsavedExploredPoints.splice(0, unsavedExploredPoints.length);
+      try {
+        await fetch('/api/revealed-map', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ points: batch })
+        });
+      } catch (e) {
+        // put back for retry (best effort)
+        unsavedExploredPoints.unshift(...batch);
+        console.warn('Failed to save revealed map', e);
+      }
+    }
+
+    function scheduleRevealSave() {
+      if (revealedSaveTimer) return;
+      revealedSaveTimer = setTimeout(async () => {
+        revealedSaveTimer = null;
+        await flushRevealedMap();
+      }, 3000);
+    }
+
+    function maybeAddExploredPoint(lat, lon) {
+      const last = exploredPoints[exploredPoints.length - 1];
+      if (!last || haversine(last.lat, last.lon, lat, lon) >= EXPLORE_SAMPLE_M) {
+        const pt = { lat, lon };
+        exploredPoints.push(pt);
+        unsavedExploredPoints.push(pt);
+        if (exploredPoints.length > 10000) exploredPoints.shift();
+        scheduleRevealSave();
+      }
+    }
+
+    function resizeFogCanvas() {
+      const rect = mapStage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.floor(rect.width * dpr));
+      const h = Math.max(1, Math.floor(rect.height * dpr));
+      if (fogCanvas.width !== w || fogCanvas.height !== h) {
+        fogCanvas.width = w;
+        fogCanvas.height = h;
+      }
+      fogCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { width: rect.width, height: rect.height };
+    }
+
+    function resizeRouteCanvas() {
+      const rect = mapStage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.floor(rect.width * dpr));
+      const h = Math.max(1, Math.floor(rect.height * dpr));
+      if (routeCanvas.width !== w || routeCanvas.height !== h) {
+        routeCanvas.width = w;
+        routeCanvas.height = h;
+      }
+      routeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { width: rect.width, height: rect.height };
+    }
+
+    function drawRouteOverlay() {
+      if (!map) return;
+      const { width, height } = resizeRouteCanvas();
+      routeCtx.save();
+      routeCtx.setTransform(1, 0, 0, 1, 0, 0);
+      routeCtx.clearRect(0, 0, routeCanvas.width, routeCanvas.height);
+      routeCtx.restore();
+      if (!Array.isArray(currentRouteCoords) || currentRouteCoords.length < 2) return;
+      routeCtx.save();
+      routeCtx.beginPath();
+      let started = false;
+      for (const coord of currentRouteCoords) {
+        const p = map.project(coord);
+        if (!started) { routeCtx.moveTo(p.x, p.y); started = true; }
+        else routeCtx.lineTo(p.x, p.y);
+      }
+      routeCtx.strokeStyle = '#52d17c';
+      routeCtx.lineWidth = 4;
+      routeCtx.lineCap = 'round';
+      routeCtx.lineJoin = 'round';
+      routeCtx.globalAlpha = 0.95;
+      routeCtx.shadowColor = '#52d17c';
+      routeCtx.shadowBlur = 6;
+      routeCtx.stroke();
+      routeCtx.restore();
+    }
+
+    function drawFog() {
+      if (!map) return;
+      const { width, height } = resizeFogCanvas();
+      fogCtx.save();
+      fogCtx.setTransform(1, 0, 0, 1, 0, 0);
+      fogCtx.clearRect(0, 0, fogCanvas.width, fogCanvas.height);
+      fogCtx.restore();
+
+      // 1) black unexplored mask
+      fogCtx.save();
+      fogCtx.fillStyle = 'rgba(0,0,0,0.96)';
+      fogCtx.fillRect(0, 0, width, height);
+
+      // 2) explored areas (partially revealed)
+      fogCtx.globalCompositeOperation = 'destination-out';
+      for (const pt of exploredPoints) {
+        const p = map.project([pt.lon, pt.lat]);
+        if (p.x < -300 || p.y < -300 || p.x > width + 300 || p.y > height + 300) continue;
+        const r = metersToPixelsAt(pt.lat, EXPLORED_RADIUS_M);
+        fogCtx.fillStyle = 'rgba(0,0,0,0.55)'; // removes 55% of black => dimmed map
+        fogCtx.beginPath();
+        fogCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        fogCtx.fill();
+      }
+
+      // 3) current line of sight (fully revealed)
+      if (player) {
+        const p = map.project([player.lon, player.lat]);
+        const r = metersToPixelsAt(player.lat, LOS_RADIUS_M);
+        fogCtx.fillStyle = 'rgba(0,0,0,1)';
+        fogCtx.beginPath();
+        fogCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        fogCtx.fill();
+      }
+
+      fogCtx.globalCompositeOperation = 'source-over';
+      fogCtx.restore();
+      drawRouteOverlay();
+    }
+
+    function setStatus(text) { statusEl.textContent = text; }
+    function setHint(text) { hintEl.textContent = text; }
+    function setModalError(text) { modalError.textContent = text || ''; }
+
+    function addLog(message, type = '') {
+      const line = document.createElement('div');
+      line.className = 'console-line' + (type ? ' ' + type : '');
+      const time = document.createElement('span');
+      time.className = 'time';
+      const now = new Date();
+      time.textContent = `[${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}]`;
+      line.appendChild(time);
+      line.appendChild(document.createTextNode(message));
+      consoleLog.appendChild(line);
+      consoleLog.scrollTop = consoleLog.scrollHeight;
+      while (consoleLog.children.length > 300) consoleLog.removeChild(consoleLog.firstChild);
+      return line;
+    }
+
+    function addLogAction(label, onClick) {
+      const line = addLog('');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.padding = '4px 8px';
+      btn.style.fontSize = '11px';
+      btn.style.marginLeft = '4px';
+      btn.addEventListener('click', onClick);
+      line.appendChild(btn);
+      consoleLog.scrollTop = consoleLog.scrollHeight;
+      return btn;
+    }
+
+    function makePlayerElement() {
+      const el = document.createElement('div');
+      el.className = 'player-marker';
+      el.title = 'Player';
+      el.textContent = 'P';
+      el.style.cursor = 'pointer';
+      el.style.pointerEvents = 'auto';
+      const selectPlayer = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!player) return;
+        player.selected = !player.selected;
+        updatePlayerMarker();
+        setHint(player.selected ? 'Player selected. Click anywhere on the map to set a destination.' : 'Player unselected.');
+        addLog(player.selected ? 'Player selected.' : 'Player deselected.');
+        updateFlyDroneButton();
+      };
+      el.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      el.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+      el.addEventListener('click', selectPlayer);
+      return el;
+    }
+
+    function updatePlayerMarker() {
+      if (!player || !map) return;
+      if (!player.marker) {
+        const el = makePlayerElement();
+        player.marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([player.lon, player.lat])
+          .addTo(map);
+      } else {
+        player.marker.setLngLat([player.lon, player.lat]);
+      }
+      const el = player.marker.getElement();
+      if (el) el.classList.toggle('selected', !!player.selected);
+    }
+
+    function renderPlayer() { updatePlayerMarker(); }
+
+    function clearRoute() {
+      if (destinationMarker) { destinationMarker.remove(); destinationMarker = null; }
+      currentRouteCoords = [];
+      if (map && map.getLayer && map.getLayer('route-line')) map.removeLayer('route-line');
+      if (map && map.getSource && map.getSource('route-line')) map.removeSource('route-line');
+      drawRouteOverlay();
+    }
+
+    function drawRoute(coords) {
+      clearRoute();
+      updateRouteLine(coords);
+      const dest = coords[coords.length - 1];
+      const el = document.createElement('div');
+      el.className = 'waypoint-marker';
+      destinationMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(dest).addTo(map);
+    }
+
+    async function routeToDestination(destLat, destLon) {
+      if (!player) return;
+      const start = `${player.lon},${player.lat}`;
+      const end = `${destLon},${destLat}`;
+      // Support both base URL (https://host) and full profile base (https://host/routed-foot/route/v1/driving)
+      const base = osrmUrl.replace(/\/$/, '');
+      const url = base.includes('/route/v1/')
+        ? `${base}/${start};${end}?overview=full&geometries=geojson`
+        : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
+      addLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
+      setStatus('Calculating route…');
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Routing failed (${res.status})`);
+      const data = await res.json();
+      const coords = data?.routes?.[0]?.geometry?.coordinates;
+      if (!Array.isArray(coords) || coords.length < 2) throw new Error('No route found.');
+      drawRoute(coords);
+      animateAlongRoute(coords);
+      setStatus('Moving…');
+      setHint('Player is moving to the destination.');
+      addLog(`Route found (${coords.length} points). Player moving.`, 'good');
+    }
+
+    function updateRouteLine(coords) {
+      currentRouteCoords = Array.isArray(coords) ? coords : [];
+      drawRouteOverlay();
+    }
+
+    function animateAlongRoute(coords) {
+      if (moveAnimation) cancelAnimationFrame(moveAnimation);
+      const speedMetersPerSec = 20; // game speed
+      // build segments with distances
+      const segments = [];
+      let total = 0;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const a = coords[i], b = coords[i+1];
+        const d = haversine(a[1], a[0], b[1], b[0]);
+        segments.push({ a, b, d, index: i });
+        total += d;
+      }
+      if (total <= 0) return;
+      let traveled = 0;
+      let last = performance.now();
+      function step(now) {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        traveled += speedMetersPerSec * dt;
+        if (traveled >= total) {
+          const lastPt = coords[coords.length - 1];
+          player.lon = lastPt[0]; player.lat = lastPt[1];
+          renderPlayer();
+          maybeAddExploredPoint(player.lat, player.lon);
+          clearRoute();
+          drawFog();
+          updateFlyDroneButton();
+          setStatus('Arrived');
+          setHint('Destination reached. Select the player and click another destination to move again.');
+          addLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
+          moveAnimation = null;
+          return;
+        }
+        let remaining = traveled;
+        for (let s = 0; s < segments.length; s++) {
+          const seg = segments[s];
+          if (remaining <= seg.d) {
+            const t = seg.d === 0 ? 1 : remaining / seg.d;
+            player.lon = seg.a[0] + (seg.b[0] - seg.a[0]) * t;
+            player.lat = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
+            renderPlayer();
+            maybeAddExploredPoint(player.lat, player.lon);
+            // Keep route line from current player position to destination (remaining path)
+            const remainingCoords = [[player.lon, player.lat], seg.b, ...coords.slice(seg.index + 2)];
+            updateRouteLine(remainingCoords);
+            drawFog();
+            updateFlyDroneButton();
+            break;
+          }
+          remaining -= seg.d;
+        }
+        moveAnimation = requestAnimationFrame(step);
+      }
+      moveAnimation = requestAnimationFrame(step);
+    }
+
+    function haversine(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (v) => v * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+      return 2 * R * Math.asin(Math.sqrt(a));
+    }
+
+    async function loadWorldFootprints() {
+      try {
+        const res = await fetch('/api/world-footprints');
+        const data = await res.json();
+        worldFootprints = Array.isArray(data.worlds) ? data.worlds : [];
+      } catch (e) {
+        console.warn('Failed to load world footprints', e);
+        worldFootprints = [];
+      }
+    }
+
+    function addWorldFootprints() {
+      if (!map || !worldFootprints.length) return;
+      const features = worldFootprints.map((w) => ({ type: 'Feature', properties: { name: w.name, path: w.path }, geometry: w.footprint }));
+      const fc = { type: 'FeatureCollection', features };
+      if (map.getSource('world-footprints')) {
+        map.getSource('world-footprints').setData(fc);
+        return;
+      }
+      map.addSource('world-footprints', { type: 'geojson', data: fc });
+      map.addLayer({
+        id: 'world-footprints-fill',
+        type: 'fill',
+        source: 'world-footprints',
+        paint: { 'fill-color': '#ffd166', 'fill-opacity': 0.08 }
+      });
+      map.addLayer({
+        id: 'world-footprints-line',
+        type: 'line',
+        source: 'world-footprints',
+        paint: { 'line-color': '#ffd166', 'line-width': 2, 'line-opacity': 0.9 }
+      });
+    }
+
+    function ensureMap(centerLat, centerLon) {
+      if (map) {
+        map.jumpTo({ center: [centerLon, centerLat], zoom: 16 });
+        return;
+      }
+      map = new maplibregl.Map({
+        container: 'map',
+        style: {
+          version: 8,
+          sources: {
+            imagery: {
+              type: 'raster',
+              tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+              tileSize: 256,
+              maxzoom: 18,
+              attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community'
+            }
+          },
+          layers: [{ id: 'imagery', type: 'raster', source: 'imagery' }]
+        },
+        center: [centerLon, centerLat],
+        zoom: 16,
+        maxZoom: 21
+      });
+      map.addControl(new maplibregl.NavigationControl(), 'top-right');
+      map.on('load', () => {
+        addWorldFootprints();
+        renderPlayer();
+        drawFog();
+      });
+      map.on('move', drawFog);
+      map.on('resize', drawFog);
+      map.on('zoom', drawFog);
+      map.on('click', async (e) => {
+        if (suppressNextMapClick) { suppressNextMapClick = false; return; }
+        if (selectMode) return;
+        if (!player || !player.selected) return;
+        const destLat = e.lngLat.lat;
+        const destLon = e.lngLat.lng;
+        player.selected = false;
+        renderPlayer();
+        try {
+          await routeToDestination(destLat, destLon);
+        } catch (err) {
+          console.error(err);
+          setStatus('Route failed');
+          setHint(`Could not calculate route: ${err.message}`);
+          addLog(`Route failed: ${err.message}`, 'warn');
+        }
+      });
+    }
+
+    function setSelectMode(enabled) {
+      selectMode = enabled;
+      if (map) {
+        const handlers = [map.dragPan, map.dragRotate, map.scrollZoom, map.boxZoom, map.doubleClickZoom, map.keyboard, map.touchZoomRotate, map.touchPitch];
+        for (const handler of handlers) {
+          if (!handler) continue;
+          enabled ? handler.disable() : handler.enable();
+        }
+      }
+      mapStage.classList.toggle('box-selection-mode', enabled);
+      selectModeBtn.classList.toggle('active', enabled);
+      selectModeBtn.setAttribute('aria-pressed', String(enabled));
+      selectModeBtn.textContent = enabled ? 'Select box (active)' : 'Select box';
+      if (!enabled) {
+        if (activeSelectionPointer !== null && mapStage.hasPointerCapture(activeSelectionPointer)) {
+          mapStage.releasePointerCapture(activeSelectionPointer);
+        }
+        activeSelectionPointer = null;
+        hideSelectionBox();
+      }
+    }
+
+    function hideSelectionBox() {
+      selectionBox.style.display = 'none';
+      selectionStart = null;
+      selectionEnd = null;
+    }
+
+    function localPointerPosition(event) {
+      const rect = mapStage.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
+        y: Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
+      };
+    }
+
+    function drawSelectionBox() {
+      if (!selectionStart || !selectionEnd) return;
+      const left = Math.min(selectionStart.x, selectionEnd.x);
+      const top = Math.min(selectionStart.y, selectionEnd.y);
+      selectionBox.style.left = `${left}px`;
+      selectionBox.style.top = `${top}px`;
+      selectionBox.style.width = `${Math.abs(selectionEnd.x - selectionStart.x)}px`;
+      selectionBox.style.height = `${Math.abs(selectionEnd.y - selectionStart.y)}px`;
+      selectionBox.style.display = 'block';
+    }
+
+    function applyBoxSelection(minX, minY, maxX, maxY) {
+      if (!map || !player) return;
+      const p = map.project([player.lon, player.lat]);
+      const inside = p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+      player.selected = inside;
+      renderPlayer();
+      setHint(inside ? 'Player selected by box. Click a destination on the map.' : 'No player inside selection box.');
+      updateFlyDroneButton();
+    }
+
+    mapStage.addEventListener('pointerdown', (event) => {
+      if (!selectMode || event.button !== 0 || event.target.closest('#selectModeBtn,.maplibregl-ctrl')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      activeSelectionPointer = event.pointerId;
+      selectionStart = localPointerPosition(event);
+      selectionEnd = selectionStart;
+      mapStage.setPointerCapture(event.pointerId);
+      drawSelectionBox();
+    }, true);
+
+    mapStage.addEventListener('pointermove', (event) => {
+      if (!selectMode || activeSelectionPointer !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectionEnd = localPointerPosition(event);
+      drawSelectionBox();
+    }, true);
+
+    mapStage.addEventListener('pointerup', (event) => {
+      if (activeSelectionPointer !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectionEnd = localPointerPosition(event);
+      const width = Math.abs(selectionEnd.x - selectionStart.x);
+      const height = Math.abs(selectionEnd.y - selectionStart.y);
+      if (width >= 3 || height >= 3) {
+        applyBoxSelection(
+          Math.min(selectionStart.x, selectionEnd.x),
+          Math.min(selectionStart.y, selectionEnd.y),
+          Math.max(selectionStart.x, selectionEnd.x),
+          Math.max(selectionStart.y, selectionEnd.y)
+        );
+      } else {
+        if (player) { player.selected = false; renderPlayer(); }
+        setHint('Selection cleared.');
+      }
+      activeSelectionPointer = null;
+      hideSelectionBox();
+      suppressNextMapClick = true;
+      setTimeout(() => { suppressNextMapClick = false; }, 0);
+      setSelectMode(false);
+    }, true);
+
+    mapStage.addEventListener('pointercancel', (event) => {
+      if (activeSelectionPointer !== event.pointerId) return;
+      activeSelectionPointer = null;
+      hideSelectionBox();
+      setSelectMode(false);
+    }, true);
+
+    mapStage.addEventListener('click', (event) => {
+      if (suppressNextMapClick) {
+        suppressNextMapClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!selectMode || event.target.closest('#selectModeBtn,.maplibregl-ctrl')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+
+    async function startAt(lat, lon) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        throw new Error('Enter valid latitude and longitude.');
+      }
+      if (player && player.marker) { try { player.marker.remove(); } catch {} }
+      player = { lat, lon, selected: false, marker: null };
+      locationModal.style.display = 'none';
+      setStatus('Placing player…');
+      ensureMap(lat, lon);
+      renderPlayer();
+      addWorldFootprints();
+      maybeAddExploredPoint(lat, lon);
+      setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
+      drawFog();
+      updateFlyDroneButton();
+      setStatus(`Ready (${lat.toFixed(5)}, ${lon.toFixed(5)})`);
+      setHint('Player placed. Click the player to select it, then click the map to calculate a route and move.');
+      document.getElementById('latInput').value = lat.toFixed(6);
+      document.getElementById('lonInput').value = lon.toFixed(6);
+      addLog(`Player spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
+      addLog('Map initialized. Fog of war active.');
+    }
+
+    async function useBrowserLocation() {
+      setModalError('');
+      setStatus('Requesting location…');
+      if (!navigator.geolocation) {
+        const msg = 'Geolocation is not available in this browser.';
+        setModalError(msg);
+        setStatus(msg);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        try {
+          await startAt(pos.coords.latitude, pos.coords.longitude);
+        } catch (e) {
+          setModalError(e.message);
+        }
+      }, (err) => {
+        const msg = `Location unavailable: ${err.message}. You can enter coordinates manually.`;
+        setModalError(msg);
+        setStatus('Location denied/unavailable');
+      }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+    }
+
+    async function useManualCoordinates(latStr, lonStr) {
+      setModalError('');
+      try {
+        await startAt(Number(latStr), Number(lonStr));
+      } catch (e) {
+        setModalError(e.message);
+        setStatus('Invalid coordinates');
+      }
+    }
+
+    selectModeBtn.addEventListener('click', () => setSelectMode(!selectMode));
+
+    flyDroneBtn.addEventListener('click', async () => {
+      const worldPath = flyDroneBtn.dataset.worldPath;
+      const worldName = flyDroneBtn.dataset.worldName || worldPath;
+      if (!worldPath || !player) return;
+      flyDroneBtn.disabled = true;
+      setStatus(`Starting Gazebo world ${worldName}...`);
+      addLog(`Fly drone requested in ${worldName}. Starting Gazebo world container...`, 'warn');
+      try {
+        const res = await fetch('/api/fly-drone', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPath, lat: player.lat, lon: player.lon, model: 'x500_mono_cam' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Fly drone failed');
+        addLog(`Gazebo world selected: ${worldName}.`, 'good');
+        const gz = data.groundZ == null ? 'unknown' : Number(data.groundZ).toFixed(2);
+        addLog(`Ground Z: ${gz}. Drone spawn requested at local (${Number(data.local?.x).toFixed(2)}, ${Number(data.local?.y).toFixed(2)}, ${Number(data.local?.z).toFixed(2)}).`, 'good');
+        setStatus(`Drone spawning in ${worldName}`);
+        setHint(`Drone spawn requested in ${worldName}. Gazebo/drone containers are starting.`);
+        addLogAction('Control drone', () => { void startDroneControl(); });
+      } catch (err) {
+        console.error(err);
+        addLog(`Fly drone failed: ${err.message}`, 'warn');
+        setStatus('Fly drone failed');
+        setHint(err.message);
+      } finally {
+        flyDroneBtn.disabled = false;
+        updateFlyDroneButton();
+      }
+    });
+
+    document.getElementById('modalGeoBtn').addEventListener('click', useBrowserLocation);
+    document.getElementById('geoBtn').addEventListener('click', useBrowserLocation);
+    document.getElementById('modalCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('modalLat').value, document.getElementById('modalLon').value));
+    document.getElementById('useCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('latInput').value, document.getElementById('lonInput').value));
+
+    // --- Drone control (video + virtual joysticks) ---
+    const videoPanel = document.getElementById('videoPanel');
+    const videoFeed = document.getElementById('videoFeed');
+    const videoStatus = document.getElementById('videoStatus');
+    const joysticks = document.getElementById('joysticks');
+    const armBtn = document.getElementById('armBtn');
+    const disarmBtn = document.getElementById('disarmBtn');
+    let controlActive = false;
+    let manualControlTimer = null;
+    const stickState = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } }; // -1..1
+
+    function showControlUi(show) {
+      videoPanel.style.display = show ? 'block' : 'none';
+      joysticks.style.display = show ? 'flex' : 'none';
+    }
+
+    async function startDroneControl() {
+      try {
+        addLog('Starting drone control...');
+        const res = await fetch('/api/control/start', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Control start failed');
+        controlActive = true;
+        showControlUi(true);
+        videoStatus.textContent = 'connecting';
+        // start MJPEG stream
+        videoFeed.src = `/api/video-stream?instance=${data.instance}&t=${Date.now()}`;
+        videoFeed.onload = () => { videoStatus.textContent = 'live'; };
+        videoFeed.onerror = () => { videoStatus.textContent = 'no video'; };
+        videoStatus.textContent = 'live';
+        startManualControlLoop();
+        addLog(`Drone control active for ${data.droneId}.`, 'good');
+        addLog('Virtual joysticks enabled (Mode 2: left=throttle/yaw, right=pitch/roll).');
+      } catch (err) {
+        addLog(`Control failed: ${err.message}`, 'warn');
+      }
+    }
+
+    function startManualControlLoop() {
+      if (manualControlTimer) clearInterval(manualControlTimer);
+      manualControlTimer = setInterval(async () => {
+        if (!controlActive) return;
+        // Mode 2:
+        // left Y: throttle up = positive (0..1000)
+        // left X: yaw
+        // right Y: pitch (up = forward = positive X in MANUAL_CONTROL)
+        // right X: roll
+        const throttle = Math.round(((-stickState.left.y) + 1) / 2 * 1000); // -1(up)..1(down) => 1000..0
+        const yaw = Math.round(stickState.left.x * 1000);
+        const pitch = Math.round((-stickState.right.y) * 1000); // up = forward
+        const roll = Math.round(stickState.right.x * 1000);
+        try {
+          await fetch('/api/control/manual', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ x: pitch, y: roll, z: throttle, r: yaw, buttons: 0 })
+          });
+        } catch {}
+      }, 100); // 10Hz
+    }
+
+    function setupJoystick(containerId, stickId, key, opts = {}) {
+      const container = document.getElementById(containerId);
+      const stick = document.getElementById(stickId);
+      if (!container || !stick) return;
+      let active = false;
+      let pointerId = null;
+      const maxR = 47;
+      function setStick(nx, ny) {
+        stickState[key].x = nx;
+        stickState[key].y = ny;
+        stick.style.left = (47 + nx * maxR) + 'px';
+        stick.style.top = (47 + ny * maxR) + 'px';
+      }
+      function updateFromEvent(e) {
+        const rect = container.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        let dx = e.clientX - cx;
+        let dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) { dx = dx / dist * maxR; dy = dy / dist * maxR; }
+        let nx = dx / maxR;
+        let ny = dy / maxR;
+        if (opts.springY) ny = 0; // not used
+        setStick(nx, ny);
+      }
+      container.addEventListener('pointerdown', (e) => {
+        active = true; pointerId = e.pointerId; container.setPointerCapture(e.pointerId);
+        updateFromEvent(e); e.preventDefault();
+      });
+      container.addEventListener('pointermove', (e) => {
+        if (!active || e.pointerId !== pointerId) return;
+        updateFromEvent(e); e.preventDefault();
+      });
+      function end(e) {
+        if (!active || (pointerId !== null && e.pointerId !== pointerId)) return;
+        active = false; pointerId = null;
+        // spring back: yaw/roll/pitch spring to center, throttle stays
+        if (opts.stickyY) {
+          setStick(0, stickState[key].y);
+        } else {
+          setStick(0, 0);
+        }
+      }
+      container.addEventListener('pointerup', end);
+      container.addEventListener('pointercancel', end);
+      setStick(0, opts.initialY ?? 0);
+    }
+
+    setupJoystick('joyLeft', 'stickLeft', 'left', { stickyY: true, initialY: 1 }); // throttle starts down (0)
+    setupJoystick('joyRight', 'stickRight', 'right', { stickyY: false, initialY: 0 });
+
+    armBtn.addEventListener('click', async () => {
+      try { await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:true}) }); addLog('Arm command sent.','warn'); } catch (e) { addLog('Arm failed: '+e.message,'warn'); }
+    });
+    disarmBtn.addEventListener('click', async () => {
+      try { await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:false}) }); addLog('Disarm command sent.'); } catch (e) { addLog('Disarm failed: '+e.message,'warn'); }
+    });
+
+    // Mobile console pull-up/down
+    (function setupConsoleDrag() {
+      const panel = document.getElementById('consolePanel');
+      const head = document.getElementById('consoleHead');
+      if (!panel || !head) return;
+      let dragging = false;
+      let startY = 0;
+      let startH = 0;
+      function isMobile() { return window.matchMedia('(max-width: 1100px)').matches; }
+      function setDefaultHeight() {
+        if (!isMobile()) { panel.style.height = ''; return; }
+        const mapStage = document.getElementById('mapStage');
+        const h = mapStage ? mapStage.getBoundingClientRect().height * 0.2 : window.innerHeight * 0.2;
+        panel.style.height = Math.max(90, h) + 'px';
+      }
+      setDefaultHeight();
+      window.addEventListener('resize', () => { if (!dragging) setDefaultHeight(); });
+      head.addEventListener('pointerdown', (e) => {
+        if (!isMobile()) return;
+        dragging = true;
+        startY = e.clientY;
+        startH = panel.getBoundingClientRect().height;
+        head.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      head.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dy = startY - e.clientY;
+        const mapStage = document.getElementById('mapStage');
+        const maxH = mapStage ? mapStage.getBoundingClientRect().height * 0.75 : window.innerHeight * 0.75;
+        const next = Math.max(80, Math.min(maxH, startH + dy));
+        panel.style.height = next + 'px';
+      });
+      function endDrag(e) {
+        if (!dragging) return;
+        dragging = false;
+        try { head.releasePointerCapture(e.pointerId); } catch {}
+      }
+      head.addEventListener('pointerup', endDrag);
+      head.addEventListener('pointercancel', endDrag);
+    })();
+
+    async function boot() {
+      try {
+        const cfg = await fetch('/api/config').then(r => r.json());
+        if (cfg && cfg.osrmUrl) osrmUrl = cfg.osrmUrl;
+      } catch {}
+      await loadWorldFootprints();
+      await loadRevealedMap();
+      window.addEventListener('beforeunload', () => { void flushRevealedMap(); });
+      document.addEventListener('visibilitychange', () => { if (document.hidden) void flushRevealedMap(); });
+      // Don't auto-request geolocation without user gesture in modal; modal provides buttons.
+      addLog('SMDR console online.');
+      addLog('Waiting for player start location...');
+      setStatus('Choose location to start');
+    }
+
+    boot();
+  </script>
+</body>
+</html>
