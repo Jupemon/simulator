@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Super Mega Drone RPG Maker</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    :root { --bg:#081417; --panel:#102126; --line:#244448; --text:#e7f3ef; --muted:#8fa7a0; --accent:#7ee0a3; --warn:#ffd166; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; background:radial-gradient(circle at top,#123038 0%,#081417 45%,#050d10 100%); color:var(--text); }
+    .shell { max-width:1500px; margin:0 auto; padding:24px; }
+    .title { margin:0; font-size:30px; }
+    .subtitle { margin:6px 0 0; color:var(--muted); }
+    .layout { margin-top:18px; display:grid; grid-template-columns:minmax(0,1fr) 360px; gap:16px; align-items:stretch; }
+    .card { background:linear-gradient(180deg,rgba(17,38,43,.96),rgba(10,24,28,.96)); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.28); }
+    .card-head { padding:14px 18px 0; display:flex; justify-content:space-between; gap:10px; align-items:flex-start; }
+    .kicker { font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:#8fc9b5; }
+    .status { font-size:12px; color:var(--muted); }
+    .map-wrap { padding:14px 18px 18px; }
+    #map { height:min(72vh,760px); min-height:520px; border-radius:14px; border:1px solid #244448; }
+    .panel { padding:14px 16px; display:flex; flex-direction:column; gap:12px; min-height:520px; }
+    label { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--muted); }
+    input, select { background:#091d21; color:var(--text); border:1px solid #2a565d; border-radius:10px; padding:10px 12px; }
+    button { background:#16353a; color:var(--text); border:1px solid #2f676f; border-radius:10px; padding:10px 14px; cursor:pointer; font-weight:600; }
+    button:hover { background:#1a4248; }
+    button.danger { background:#3a1a1a; border-color:#7a3a3a; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:end; }
+    .hint { font-size:12px; color:var(--muted); line-height:1.45; }
+    .list { flex:1; overflow:auto; border:1px solid #244448; border-radius:10px; background:#091417; min-height:180px; }
+    .npc-item { padding:10px 12px; border-bottom:1px solid rgba(255,255,255,.06); cursor:pointer; }
+    .npc-item:hover { background:#112227; }
+    .npc-item.active { outline:1px solid #7ee0a3; background:#122b2a; }
+    .npc-name { font-weight:700; font-size:13px; }
+    .npc-meta { font-size:11px; color:var(--muted); margin-top:3px; }
+    .npc-marker { width:28px; height:28px; border-radius:50%; background:#ffd166; border:2px solid #fff2bf; color:#3a2a00; display:flex; align-items:center; justify-content:center; font-size:14px; box-shadow:0 0 0 3px rgba(255,209,102,.2); cursor:pointer; }
+    .npc-marker.wander { background:#7ee0a3; border-color:#d9ffe8; color:#0f3a24; box-shadow:0 0 0 3px rgba(126,224,163,.2); }
+    .npc-marker.selected { outline:3px solid #4fc3f7; outline-offset:2px; }
+    .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:10px; background:#16353a; color:#bfe6d5; margin-left:6px; }
+    @media (max-width: 1100px) { .layout { grid-template-columns:1fr; } #map { min-height:56vh; height:60vh; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <h1 class="title">Super Mega Drone RPG Maker</h1>
+    <p class="subtitle">Place and configure map objects. NPCs are saved to <code>simulator/map_objects/npcs.json</code>. <a href="/" style="color:#7ee0a3">Back to game</a></p>
+    <div class="layout">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="kicker">Map editor</div>
+            <div class="status" id="status">Loading worlds…</div>
+          </div>
+          <div class="status" id="coordsLabel"></div>
+        </div>
+        <div class="map-wrap">
+          <div id="map"></div>
+          <p class="hint" style="margin:10px 2px 0;">Click the map to place/move the selected NPC (or set coordinates for a new NPC). Yellow outlines show world areas. Green NPCs wander; yellow NPCs stand.</p>
+        </div>
+      </section>
+      <aside class="card">
+        <div class="panel">
+          <div class="kicker">NPC editor</div>
+          <div class="row">
+            <button id="newNpcBtn">+ New NPC</button>
+            <button id="saveNpcBtn">Save NPC</button>
+            <button id="deleteNpcBtn" class="danger">Delete</button>
+          </div>
+          <label>Name <input id="npcName" placeholder="Villager" /></label>
+          <label>Mode
+            <select id="npcMode">
+              <option value="stand">Stand in place</option>
+              <option value="wander">Wander around</option>
+            </select>
+          </label>
+          <label>Wander radius (meters) <input id="npcRadius" type="number" min="5" max="500" value="30" /></label>
+          <div class="row">
+            <label style="flex:1">Lat <input id="npcLat" placeholder="65.0123" /></label>
+            <label style="flex:1">Lon <input id="npcLon" placeholder="25.4654" /></label>
+          </div>
+          <div class="hint" id="hint">Create a new NPC, then click the map to place it.</div>
+          <div class="kicker" style="margin-top:4px;">Placed NPCs</div>
+          <div class="list" id="npcList"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script>
+    const statusEl = document.getElementById('status');
+    const hintEl = document.getElementById('hint');
+    const npcListEl = document.getElementById('npcList');
+    const coordsLabel = document.getElementById('coordsLabel');
+    const nameEl = document.getElementById('npcName');
+    const modeEl = document.getElementById('npcMode');
+    const radiusEl = document.getElementById('npcRadius');
+    const latEl = document.getElementById('npcLat');
+    const lonEl = document.getElementById('npcLon');
+
+    let map;
+    let worlds = [];
+    let npcs = [];
+    let selectedId = null;
+    let markers = new Map(); // id -> marker
+    let draft = null; // {lat,lon} for unsaved new NPC placement
+
+    function setStatus(msg) { statusEl.textContent = msg; }
+    function setHint(msg) { hintEl.textContent = msg; }
+    function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+    function selectedNpc() { return npcs.find(n => n.id === selectedId) || null; }
+
+    function syncFormFromSelection() {
+      const n = selectedNpc();
+      if (n) {
+        nameEl.value = n.name || '';
+        modeEl.value = n.mode || 'stand';
+        radiusEl.value = n.wanderRadiusM ?? 30;
+        latEl.value = Number(n.lat).toFixed(6);
+        lonEl.value = Number(n.lon).toFixed(6);
+      } else if (draft) {
+        latEl.value = Number(draft.lat).toFixed(6);
+        lonEl.value = Number(draft.lon).toFixed(6);
+      } else {
+        latEl.value = ''; lonEl.value = '';
+      }
+    }
+
+    function renderList() {
+      if (!npcs.length) {
+        npcListEl.innerHTML = '<div class="npc-item" style="cursor:default;color:#8fa7a0;">No NPCs yet. Click "New NPC" then click the map.</div>';
+        return;
+      }
+      npcListEl.innerHTML = npcs.map(n => `
+        <div class="npc-item ${n.id === selectedId ? 'active' : ''}" data-id="${esc(n.id)}">
+          <div class="npc-name">${esc(n.name || 'NPC')} <span class="badge">${esc(n.mode)}</span></div>
+          <div class="npc-meta">${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}${n.mode === 'wander' ? ` · radius ${n.wanderRadiusM}m` : ''}</div>
+        </div>`).join('');
+      npcListEl.querySelectorAll('.npc-item[data-id]').forEach(el => {
+        el.addEventListener('click', () => {
+          selectedId = el.dataset.id;
+          draft = null;
+          renderList();
+          renderMarkers();
+          syncFormFromSelection();
+          const n = selectedNpc();
+          if (n) { map && map.easeTo({ center: [n.lon, n.lat], zoom: Math.max(map.getZoom(), 16) }); setHint(`Selected "${n.name}". Click map to move it, or edit fields and Save.`); }
+        });
+      });
+    }
+
+    function makeMarkerEl(npc) {
+      const el = document.createElement('div');
+      el.className = `npc-marker ${npc.mode === 'wander' ? 'wander' : ''} ${npc.id === selectedId ? 'selected' : ''}`;
+      el.textContent = '☺';
+      el.title = npc.name || 'NPC';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        selectedId = npc.id;
+        draft = null;
+        renderList(); renderMarkers(); syncFormFromSelection();
+        setHint(`Selected "${npc.name}". Click map to move it, or edit fields and Save.`);
+      });
+      return el;
+    }
+
+    function renderMarkers() {
+      const seen = new Set();
+      for (const npc of npcs) {
+        seen.add(npc.id);
+        let marker = markers.get(npc.id);
+        if (!marker) {
+          marker = new maplibregl.Marker({ element: makeMarkerEl(npc), anchor: 'center' }).setLngLat([npc.lon, npc.lat]).addTo(map);
+          markers.set(npc.id, marker);
+        } else {
+          marker.setLngLat([npc.lon, npc.lat]);
+          // replace element to refresh class/title
+          const el = makeMarkerEl(npc);
+          marker.getElement().replaceWith(el);
+          // maplibre keeps its own ref; easiest is recreate
+          marker.remove();
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([npc.lon, npc.lat]).addTo(map);
+          markers.set(npc.id, marker);
+        }
+      }
+      for (const [id, marker] of markers.entries()) {
+        if (!seen.has(id)) { try { marker.remove(); } catch {} markers.delete(id); }
+      }
+      // draft marker
+      if (draft && !selectedId) {
+        if (!markers.has('__draft__')) {
+          const el = document.createElement('div');
+          el.className = 'npc-marker selected';
+          el.textContent = '+';
+          const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([draft.lon, draft.lat]).addTo(map);
+          markers.set('__draft__', m);
+        } else {
+          markers.get('__draft__').setLngLat([draft.lon, draft.lat]);
+        }
+      } else if (markers.has('__draft__')) {
+        try { markers.get('__draft__').remove(); } catch {}
+        markers.delete('__draft__');
+      }
+    }
+
+    function collectForm() {
+      return {
+        name: nameEl.value.trim() || 'NPC',
+        mode: modeEl.value === 'wander' ? 'wander' : 'stand',
+        wanderRadiusM: Math.max(5, Math.min(500, Number(radiusEl.value) || 30)),
+        lat: Number(latEl.value),
+        lon: Number(lonEl.value),
+      };
+    }
+
+    async function loadNpcs() {
+      const res = await fetch('/api/map-objects/npcs');
+      const data = await res.json();
+      npcs = Array.isArray(data.npcs) ? data.npcs : [];
+      if (selectedId && !npcs.find(n => n.id === selectedId)) selectedId = null;
+      renderList(); renderMarkers(); syncFormFromSelection();
+      setStatus(`Loaded ${npcs.length} NPC(s), ${worlds.length} world area(s).`);
+    }
+
+    async function saveNpc() {
+      const form = collectForm();
+      if (!Number.isFinite(form.lat) || !Number.isFinite(form.lon)) { setHint('Place the NPC on the map (or enter lat/lon) before saving.'); return; }
+      try {
+        if (selectedId) {
+          const res = await fetch(`/api/map-objects/npcs/${encodeURIComponent(selectedId)}`, {
+            method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(form)
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Save failed');
+          npcs = data.npcs || npcs;
+          setHint(`Saved "${form.name}".`);
+        } else {
+          const res = await fetch('/api/map-objects/npcs', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(form)
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Create failed');
+          npcs = data.npcs || npcs;
+          selectedId = data.npc?.id || null;
+          draft = null;
+          setHint(`Created "${form.name}".`);
+        }
+        renderList(); renderMarkers(); syncFormFromSelection();
+        setStatus(`Saved. ${npcs.length} NPC(s) total.`);
+      } catch (e) {
+        setHint(`Error: ${e.message}`);
+      }
+    }
+
+    async function deleteNpc() {
+      if (!selectedId) { setHint('Select an NPC to delete.'); return; }
+      const n = selectedNpc();
+      if (!n || !confirm(`Delete NPC "${n.name}"?`)) return;
+      try {
+        const res = await fetch(`/api/map-objects/npcs/${encodeURIComponent(selectedId)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Delete failed');
+        npcs = data.npcs || npcs.filter(x => x.id !== selectedId);
+        selectedId = null; draft = null;
+        renderList(); renderMarkers(); syncFormFromSelection();
+        setHint('NPC deleted.');
+        setStatus(`Deleted. ${npcs.length} NPC(s) total.`);
+      } catch (e) { setHint(`Error: ${e.message}`); }
+    }
+
+    function newNpc() {
+      selectedId = null;
+      draft = null;
+      nameEl.value = 'NPC ' + (npcs.length + 1);
+      modeEl.value = 'stand';
+      radiusEl.value = 30;
+      latEl.value = '';
+      lonEl.value = '';
+      renderList(); renderMarkers();
+      setHint('New NPC: click the map to place it, then press Save NPC.');
+    }
+
+    function onMapClick(e) {
+      const lat = e.lngLat.lat;
+      const lon = e.lngLat.lng;
+      coordsLabel.textContent = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+      if (selectedId) {
+        // move selected NPC locally; user saves
+        const n = selectedNpc();
+        if (n) {
+          n.lat = lat; n.lon = lon;
+          latEl.value = lat.toFixed(6); lonEl.value = lon.toFixed(6);
+          renderMarkers(); renderList();
+          setHint(`Moved "${n.name}" (not saved yet). Press Save NPC to persist.`);
+        }
+      } else {
+        draft = { lat, lon };
+        latEl.value = lat.toFixed(6); lonEl.value = lon.toFixed(6);
+        if (!nameEl.value.trim()) nameEl.value = 'NPC ' + (npcs.length + 1);
+        renderMarkers();
+        setHint('Placement set for new NPC. Press Save NPC to create it.');
+      }
+    }
+
+    function addWorldFootprints() {
+      const features = worlds.filter(w => w.footprint).map(w => ({ type:'Feature', properties:{name:w.name}, geometry:w.footprint }));
+      const data = { type:'FeatureCollection', features };
+      if (map.getSource('world-footprints')) {
+        map.getSource('world-footprints').setData(data);
+      } else {
+        map.addSource('world-footprints', { type:'geojson', data });
+        map.addLayer({ id:'world-footprints-fill', type:'fill', source:'world-footprints', paint:{ 'fill-color':'#ffd166', 'fill-opacity':0.08 } });
+        map.addLayer({ id:'world-footprints-line', type:'line', source:'world-footprints', paint:{ 'line-color':'#ffd166', 'line-width':2, 'line-opacity':0.8 } });
+      }
+      if (features.length) {
+        const bounds = new maplibregl.LngLatBounds();
+        for (const f of features) for (const c of f.geometry.coordinates[0]) bounds.extend(c);
+        if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 40, maxZoom: 16, duration: 0 });
+      }
+    }
+
+    async function init() {
+      map = new maplibregl.Map({
+        container: 'map',
+        style: {
+          version: 8,
+          sources: { osm: { type:'raster', tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize:256, attribution:'&copy; OpenStreetMap contributors' } },
+          layers: [{ id:'osm', type:'raster', source:'osm' }]
+        },
+        center: [25.465, 65.012],
+        zoom: 13
+      });
+      map.addControl(new maplibregl.NavigationControl(), 'top-right');
+
+      map.on('load', async () => {
+        try {
+          const res = await fetch('/api/world-footprints');
+          const data = await res.json();
+          worlds = Array.isArray(data.worlds) ? data.worlds : [];
+          addWorldFootprints();
+          await loadNpcs();
+          setHint('Click "New NPC" (or select one), then click the map to place/move it. Press Save NPC to persist.');
+        } catch (e) {
+          setStatus('Failed to load: ' + e.message);
+        }
+      });
+      map.on('click', onMapClick);
+      map.on('mousemove', (e) => { coordsLabel.textContent = `${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`; });
+    }
+
+    document.getElementById('newNpcBtn').addEventListener('click', newNpc);
+    document.getElementById('saveNpcBtn').addEventListener('click', saveNpc);
+    document.getElementById('deleteNpcBtn').addEventListener('click', deleteNpc);
+
+    init();
+  </script>
+</body>
+</html>

@@ -6,8 +6,10 @@ import { spawn } from 'node:child_process';
 import { startGazeboWorldContainer } from './gazebo.js';
 import dgram from 'node:dgram';
 import * as mavlink from './mavlink.js';
+import { Px4Telemetry } from './px4-telemetry.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const makerPublicDir = path.resolve(here, '../super-mega-drone-rpg-maker/public');
 const config = {
   port: Number(process.env.PORT || 8091),
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
@@ -28,6 +30,7 @@ const config = {
   qgcHost: process.env.QGC_HOST || '127.0.0.1',
   display: process.env.DISPLAY || '',
   revealedMapDir: process.env.REVEALED_MAP_DIR || '/opt/simulator/revealed_map',
+  mapObjectsDir: process.env.MAP_OBJECTS_DIR || '/opt/simulator/map_objects',
 };
 
 function xmlValue(xml, tag) {
@@ -152,11 +155,11 @@ function contentType(filePath) {
   return 'application/octet-stream';
 }
 
-async function serveStatic(req, res) {
+async function serveStatic(req, res, publicDirOverride = null) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   let pathname = url.pathname === '/' ? '/index.html' : url.pathname;
-  const filePath = path.normalize(path.join(here, 'public', pathname));
-  const publicDir = path.normalize(path.join(here, 'public'));
+  const publicDir = path.normalize(publicDirOverride || path.join(here, 'public'));
+  const filePath = path.normalize(path.join(publicDir, pathname));
   if (!filePath.startsWith(publicDir)) { res.writeHead(403); res.end('Forbidden'); return; }
   try {
     const data = readFileSync(filePath);
@@ -190,8 +193,21 @@ async function containerExists(name) {
 }
 
 async function stopAndRemoveContainer(name) {
-  if (!await containerExists(name)) return;
-  await runDocker(['rm', '-f', name], { timeoutMs: 30000 }).catch(() => {});
+  // Always attempt removal so stale/conflicting containers don't block spawn (same idea as drone-master).
+  try {
+    await runDocker(['stop', '-t', '5', name], { timeoutMs: 15000 });
+  } catch (error) {
+    if (!/No such container|is not running/i.test(error.message || '')) {
+      console.warn(`[smdr] stop ${name}: ${error.message}`);
+    }
+  }
+  try {
+    await runDocker(['rm', '-f', name], { timeoutMs: 30000 });
+  } catch (error) {
+    if (!/No such container|already in progress|removal of container/i.test(error.message || '')) {
+      throw new Error(`Failed to remove existing container ${name}: ${error.message}`);
+    }
+  }
 }
 
 let nextDroneInstance = 0;
@@ -254,14 +270,13 @@ async function getGroundZAt(worldSdf, x, y) {
 
 async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0, opts = {}) {
   const containerName = `simulator-drone-${instance}`;
-  if (await containerExists(containerName)) {
-    await stopAndRemoveContainer(containerName);
-  }
+  // Remove any stale container with the same name before spawning (matches drone-master behavior).
+  await stopAndRemoveContainer(containerName);
   const pose = `${x},${y},${z},0,0,${yawRad}`;
   const mavSysId = instance + 1;
   const gazeboModelName = `${model}_${instance}`;
-  const videoInputPort = 5600 + instance;
-  const videoOutputPort = Number(opts.videoOutputPort) || (5600 + instance);
+  const videoInputPort = 5600 + instance; // GstCameraSystem UDP out for this instance
+  const videoOutputPort = Number(opts.videoOutputPort) || (5600 + instance); // where video_text_overlay forwards (SMDR bridge listens here)
   const tcpCommandPort = 9999 + instance * 10;
   const mavlinkLocalPort = 18571 + instance * 10;
 
@@ -287,7 +302,9 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0, 
     '-e', `MAV_SYS_ID=${mavSysId}`,
     '-e', `PX4_GZ_MODEL_POSE=${pose}`,
     '-e', `PX4_GZ_MODEL=${model}`,
+    '-e', `PX4_GZ_MODEL_NAME=${gazeboModelName}`,
     '-e', `DRONE_GAZEBO_MODEL_NAME=${gazeboModelName}`,
+    '-e', `PX4_GZ_WORLD=${config.world}`,
     '-e', `GZ_PARTITION=${config.gzPartition}`,
     '-e', `GZ_WORLD=${config.world}`,
     '-e', `GZ_WORLD_SDF=${config.worldSdf || ''}`,
@@ -298,6 +315,8 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0, 
     '-e', `TCP_COMMAND_PORT=${tcpCommandPort}`,
     '-e', `MAVLINK_LOCAL_PORT=${mavlinkLocalPort}`,
     '-e', `QGC_HOST=${config.qgcHost}`,
+    '-e', `VIDEO_EXTRA_OUTPUT_HOST=127.0.0.1`,
+    '-e', `VIDEO_EXTRA_OUTPUT_PORT=${videoOutputPort}`,
     '-e', `LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs`,
     '-e', `DRONE_GAZEBO_SPAWN_MODE=container`,
     '-e', `CREATE_FROM_SNAPSHOT=false`,
@@ -343,6 +362,37 @@ async function waitForGazeboReady(worldName, timeoutMs = 120000) {
   throw new Error(`Gazebo world ${worldName} did not become ready in time`);
 }
 
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\''`)}'`;
+}
+
+async function removeGazeboModel(worldName, modelName) {
+  const cmd = [
+    'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true',
+    'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true',
+    `gz service -s /world/${worldName}/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(`type: 2, name: "${modelName}"`)}`
+  ].join('; ');
+  try { await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd], { timeoutMs: 15000 }); } catch {}
+}
+
+async function runGazeboSpawn(worldName, modelName, model, x, y, z, yawRad = 0) {
+  const modelPath = `/opt/PX4-Autopilot/Tools/simulation/gz/models/${model}/model.sdf`;
+  const halfYaw = yawRad / 2;
+  const qz = Math.sin(halfYaw);
+  const qw = Math.cos(halfYaw);
+  const request = `sdf_filename: "${modelPath}", name: "${modelName}", pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { z: ${qz} w: ${qw} } }`;
+  const cmd = [
+    'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true',
+    'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true',
+    `gz service -s /world/${worldName}/create --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(request)}`
+  ].join('; ');
+  const out = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd], { timeoutMs: 20000 });
+  if (!/data:\s*true/i.test(out)) {
+    throw new Error(`Gazebo did not confirm model creation for ${modelName}: ${(out || '').trim() || 'empty response'}`);
+  }
+  console.log(`[smdr] Gazebo model spawned: ${modelName} (${model}) at (${x},${y},${z})`);
+}
+
 function gpsToLocal(georef, lat, lon) {
   const { originLat, originLon, elevation, headingDeg, primeVertical, meridional, latRad } = georef;
   const heading = headingDeg * Math.PI / 180;
@@ -362,6 +412,42 @@ async function readJsonBody(req) {
 
 function revealedMapFile() {
   return path.join(config.revealedMapDir, 'revealed_map.json');
+}
+
+function normalizeNpc(input) {
+  if (!input || typeof input !== 'object') return null;
+  const lat = Number(input.lat);
+  const lon = Number(input.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  const mode = input.mode === 'wander' ? 'wander' : 'stand';
+  const wanderRadiusM = Math.max(5, Math.min(500, Number(input.wanderRadiusM) || 30));
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id : `npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    name: String(input.name || 'NPC').slice(0, 60),
+    lat, lon,
+    mode,
+    wanderRadiusM,
+  };
+}
+
+function loadNpcs() {
+  try {
+    const file = path.join(config.mapObjectsDir, 'npcs.json');
+    if (!existsSync(file)) return { version: 1, npcs: [] };
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const npcs = Array.isArray(data.npcs) ? data.npcs.map(normalizeNpc).filter(Boolean) : [];
+    return { version: 1, npcs };
+  } catch {
+    return { version: 1, npcs: [] };
+  }
+}
+
+function saveNpcs(data) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = path.join(config.mapObjectsDir, 'npcs.json');
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), npcs: data.npcs }, null, 2));
+  renameSync(tmp, file);
 }
 
 function loadRevealedMap() {
@@ -430,7 +516,9 @@ async function postJson(url, payload) {
   return data;
 }
 
-let activeDrone = null; // { droneId, instance, model, x,y,z, videoOutputPort, mavlinkCommandPort, mavlinkReceivePort }
+let activeDrone = null; // { droneId, instance, model, x,y,z, videoOutputPort, mavlinkCommandPort, mavlinkReceivePort, worldName, worldPath }
+let activeDroneTelemetry = null;
+let activeDronePose = null;
 let controlSocket = null;
 let controlSeq = 0;
 let controlHeartbeatTimer = null;
@@ -493,11 +581,16 @@ function sendControlMavlink(msgId, payload) {
   if (!activeDrone) return;
   const frame = mavlink.encodeFrame(msgId, payload, 255, 0, controlSeq & 0xff);
   controlSeq = (controlSeq + 1) & 0xff;
-  if (!controlSocket) {
-    controlSocket = dgram.createSocket('udp4');
-    try { controlSocket.bind(activeDrone.mavlinkReceivePort); } catch {}
+  // Prefer telemetry client's socket so PX4 keeps streaming telemetry to one address.
+  const sock = activeDroneTelemetry?.socket || controlSocket;
+  if (!activeDroneTelemetry?.socket) {
+    if (!controlSocket) {
+      controlSocket = dgram.createSocket('udp4');
+      try { controlSocket.bind(0); } catch {}
+    }
   }
-  controlSocket.send(frame, 0, frame.length, activeDrone.mavlinkCommandPort, '127.0.0.1');
+  const useSock = activeDroneTelemetry?.socket || controlSocket;
+  try { useSock.send(frame, 0, frame.length, activeDrone.mavlinkCommandPort, '127.0.0.1'); } catch (e) { console.warn('[smdr] mavlink send failed:', e.message); }
 }
 
 function startControlHeartbeat() {
@@ -513,8 +606,15 @@ function stopControlHeartbeat() {
   if (controlHeartbeatTimer) { clearInterval(controlHeartbeatTimer); controlHeartbeatTimer = null; }
 }
 
+function stopVideoBridge() {
+  if (videoBridgeProcess) {
+    try { videoBridgeProcess.kill('SIGKILL'); } catch {}
+    videoBridgeProcess = null;
+  }
+}
+
 function startVideoBridge(instance) {
-  if (videoBridgeProcess) { try { videoBridgeProcess.kill('SIGKILL'); } catch {} videoBridgeProcess = null; }
+  stopVideoBridge();
   const udpPort = 15600 + instance; // where drone video_text_overlay forwards
   const httpPort = 18080 + instance;
   const py = path.join(here, 'video_bridge.py');
@@ -528,6 +628,56 @@ function startVideoBridge(instance) {
   return { udpPort, httpPort };
 }
 
+async function stopSimulation() {
+  const stopped = { gazebo: false, drone: false, walkers: 0, telemetry: false, video: false };
+
+  stopControlHeartbeat();
+  stopVideoBridge();
+  stopped.video = true;
+
+  if (activeDroneTelemetry) {
+    try { activeDroneTelemetry.stop(); } catch {}
+    activeDroneTelemetry = null;
+    stopped.telemetry = true;
+  }
+  if (controlSocket) {
+    try { controlSocket.close(); } catch {}
+    controlSocket = null;
+  }
+
+  const droneName = activeDrone?.droneId ? `simulator-drone-${activeDrone.instance}` : null;
+  if (droneName) {
+    await stopAndRemoveContainer(droneName);
+    stopped.drone = true;
+  }
+
+  // Remove walker containers associated with sim sessions (best effort)
+  try {
+    const out = await runDocker(['ps', '-a', '--filter', 'name=^/simulator-walker-', '--format', '{{.Names}}'], { timeoutMs: 10000 });
+    const names = out.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    for (const n of names) { await stopAndRemoveContainer(n); stopped.walkers++; }
+  } catch {}
+
+  // Stop gazebo container
+  try {
+    await runDocker(['stop', '-t', '5', config.gazeboContainerName], { timeoutMs: 20000 });
+    stopped.gazebo = true;
+  } catch (e) {
+    if (!/No such container|is not running/i.test(e.message || '')) console.warn('[smdr] stop gazebo:', e.message);
+  }
+  try {
+    await runDocker(['rm', '-f', config.gazeboContainerName], { timeoutMs: 20000 });
+  } catch (e) {
+    if (!/No such container|already in progress|removal of container/i.test(e.message || '')) console.warn('[smdr] rm gazebo:', e.message);
+  }
+
+  activeDrone = null;
+  activeDronePose = null;
+  controlSeq = 0;
+
+  return stopped;
+}
+
 function getControlStatus() {
   if (!activeDrone) return { active: false };
   return {
@@ -537,7 +687,44 @@ function getControlStatus() {
     model: activeDrone.model,
     videoHttpPort: 18080 + activeDrone.instance,
     videoPath: `/api/video-stream?instance=${activeDrone.instance}`,
+    pose: activeDronePose,
+    worldName: activeDrone.worldName || null,
+    worldPath: activeDrone.worldPath || null,
   };
+}
+
+async function startActiveDroneTelemetry(drone) {
+  if (activeDroneTelemetry) { try { activeDroneTelemetry.stop(); } catch {} activeDroneTelemetry = null; }
+  const telemetry = new Px4Telemetry({
+    droneId: drone.droneId,
+    targetSystemId: drone.instance + 1,
+    commandPort: drone.mavlinkCommandPort,
+    receivePort: drone.mavlinkReceivePort,
+    host: '127.0.0.1',
+  });
+  telemetry.onLog = (msg) => console.log(`[smdr-telemetry:${drone.droneId}] ${msg}`);
+  telemetry.onPosition = (pos) => {
+    // Convert GPS to local using world georef if available.
+    try {
+      const worlds = scanWorldFootprints();
+      const world = worlds.find(w => w.name === drone.worldName || w.path === drone.worldPath);
+      let local = null;
+      if (world && world.georef && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+        local = gpsToLocal(world.georef, pos.lat, pos.lon);
+      }
+      activeDronePose = {
+        x: local ? local.x : activeDronePose?.x ?? null,
+        y: local ? local.y : activeDronePose?.y ?? null,
+        z: Number.isFinite(pos.relativeAlt) ? pos.relativeAlt : (Number.isFinite(pos.alt) ? pos.alt : activeDronePose?.z ?? null),
+        lat: pos.lat, lon: pos.lon,
+        heading: Number.isFinite(pos.hdg) ? pos.hdg : (activeDronePose?.heading ?? 0),
+        updatedAt: new Date().toISOString(),
+      };
+    } catch {}
+  };
+  await telemetry.start();
+  activeDroneTelemetry = telemetry;
+  console.log(`[smdr] telemetry client started for ${drone.droneId}`);
 }
 
 const { server, protocol } = await createWebServer({
@@ -546,6 +733,14 @@ const { server, protocol } = await createWebServer({
   name: 'super-mega-drone-rpg',
   handler: async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    // Serve RPG Maker UI from the same container: /maker
+    if (req.method === 'GET' && (url.pathname === '/maker' || url.pathname === '/maker/')) {
+      return serveStatic({ url: '/index.html', headers: req.headers }, res, makerPublicDir);
+    }
+    if (url.pathname.startsWith('/maker/')) {
+      return serveStatic({ url: url.pathname.slice('/maker'.length) || '/', headers: req.headers }, res, makerPublicDir);
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, { osrmUrl: config.osrmUrl });
     }
@@ -561,6 +756,45 @@ const { server, protocol } = await createWebServer({
       const data = loadRevealedMap();
       return sendJson(res, 200, data);
     }
+    if (req.method === 'GET' && url.pathname === '/api/map-objects/npcs') {
+      return sendJson(res, 200, loadNpcs());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map-objects/npcs') {
+      try {
+        const payload = await readJsonBody(req);
+        const npc = normalizeNpc(payload);
+        if (!npc) return sendJson(res, 400, { error: 'Invalid NPC (lat/lon required)' });
+        const data = loadNpcs();
+        data.npcs.push(npc);
+        saveNpcs(data);
+        return sendJson(res, 200, { ok: true, npc, npcs: data.npcs });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/map-objects/npcs/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const payload = await readJsonBody(req);
+        const data = loadNpcs();
+        const idx = data.npcs.findIndex(n => n.id === id);
+        if (idx < 0) return sendJson(res, 404, { error: 'NPC not found' });
+        const npc = normalizeNpc({ ...data.npcs[idx], ...payload, id });
+        if (!npc) return sendJson(res, 400, { error: 'Invalid NPC' });
+        data.npcs[idx] = npc;
+        saveNpcs(data);
+        return sendJson(res, 200, { ok: true, npc, npcs: data.npcs });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/npcs/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const data = loadNpcs();
+        const before = data.npcs.length;
+        data.npcs = data.npcs.filter(n => n.id !== id);
+        if (data.npcs.length === before) return sendJson(res, 404, { error: 'NPC not found' });
+        saveNpcs(data);
+        return sendJson(res, 200, { ok: true, npcs: data.npcs });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
     if (req.method === 'POST' && url.pathname === '/api/revealed-map') {
       try {
         const payload = await readJsonBody(req);
@@ -575,6 +809,14 @@ const { server, protocol } = await createWebServer({
     }
     if (req.method === 'GET' && url.pathname === '/api/control/status') {
       return sendJson(res, 200, getControlStatus());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/stop-simulation') {
+      try {
+        const stopped = await stopSimulation();
+        return sendJson(res, 200, { ok: true, stopped });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
     }
     if (req.method === 'POST' && url.pathname === '/api/control/start') {
       try {
@@ -652,8 +894,8 @@ const { server, protocol } = await createWebServer({
         } catch (err) {
           console.warn('[smdr] Ground raycast failed, using fallback z:', err.message);
         }
-        const spawnHeightAboveGround = 2;
-        const z = groundZ !== null ? groundZ + spawnHeightAboveGround : (Number.isFinite(Number(payload.z)) ? Number(payload.z) : 2);
+        const spawnHeightAboveGround = 5;
+        const z = groundZ !== null ? groundZ + spawnHeightAboveGround : (Number.isFinite(Number(payload.z)) ? Number(payload.z) : 5);
 
         console.log(`[smdr] Fly drone requested: world=${world.path} gps=(${lat},${lon}) local=(${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}) groundZ=${groundZ}`);
 
@@ -664,18 +906,27 @@ const { server, protocol } = await createWebServer({
         // 2) Wait for Gazebo world to be ready
         await waitForGazeboReady(world.name, 120000);
 
-        // 3) Spawn drone container at mapped position
+        // 3) Spawn drone model in Gazebo, then start PX4 container to attach to it.
         const instance = nextDroneInstance++;
         const droneId = `${model}_${instance}`;
-        const videoOutputPort = 15600 + instance; // SMDR video bridge listens here
-        const spawnResult = await startPx4Container(instance, model, x, y, z, droneId, 0, { videoOutputPort });
+        // Clean any stale model with same name, then create it (drone-master pattern).
+        await removeGazeboModel(world.name, droneId);
+        await runGazeboSpawn(world.name, droneId, model, x, y, z, 0);
+        // GstCameraSystem outputs on UDP 5600+instance; video_text_overlay reads VIDEO_INPUT_PORT and forwards to VIDEO_OUTPUT_PORT.
+        // SMDR's MJPEG bridge listens on 15600+instance.
+        const videoBridgeOutputPort = 15600 + instance; // where SMDR bridge listens
+        const spawnResult = await startPx4Container(instance, model, x, y, z, droneId, 0, { videoOutputPort: videoBridgeOutputPort });
 
         activeDrone = {
           droneId, instance, model, x, y, z,
-          videoOutputPort,
+          videoOutputPort: videoBridgeOutputPort,
           mavlinkCommandPort: 18600 + instance * 10,
           mavlinkReceivePort: 14600 + instance * 10,
+          worldName: world.name,
+          worldPath: world.path,
         };
+        activeDronePose = { x, y, z, lat, lon, heading: 0, updatedAt: new Date().toISOString() };
+        startActiveDroneTelemetry(activeDrone).catch((e) => console.warn('[smdr] telemetry start failed:', e.message));
 
         return sendJson(res, 200, { ok: true, world: { name: world.name, path: world.path }, local: { x, y, z }, groundZ, gazeboResult, spawnResult, control: getControlStatus() });
       } catch (error) {

@@ -227,6 +227,7 @@ services:
       - SSL_CERT_PATH=${SSL_CERT_PATH:-}
       - LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs
       - REVEALED_MAP_DIR=/opt/simulator/revealed_map
+      - MAP_OBJECTS_DIR=/opt/simulator/map_objects
       - DRONE_IMAGE=${DRONE_IMAGE:-simulator-drone}
       - GZ_PARTITION=${GZ_PARTITION:-oulu-simulation}
       - GZ_WORLD=${GZ_WORLD:-Oulu_market_square}
@@ -250,6 +251,7 @@ services:
       - ./certs:/opt/simulator/certs:ro
       - ./snapshots:/opt/simulator/snapshots:rw
       - ./revealed_map:/opt/simulator/revealed_map:rw
+      - ./map_objects:/opt/simulator/map_objects:rw
       - ./logs:/var/log/oulu-simulation
       - /var/run/docker.sock:/var/run/docker.sock
       - /tmp/.X11-unix:/tmp/.X11-unix:rw

@@ -27,6 +27,8 @@ class Settings:
     input_port: int
     output_host: str
     output_port: int
+    extra_output_host: str
+    extra_output_port: int
     port_number: int
     status_port: int
 
@@ -87,9 +89,13 @@ def parse_args() -> Settings:
     parser.add_argument("--input-port", type=int, default=5600,
                         help="UDP port receiving RTP/H.264 from Gazebo")
     parser.add_argument("--output-host", default="127.0.0.1",
-                        help="QGroundControl host")
+                        help="Primary output host (QGroundControl / receiver)")
     parser.add_argument("--output-port", type=int, default=5600,
-                        help="UDP port for RTP/H.264 output to QGC")
+                        help="UDP port for RTP/H.264 output to primary host")
+    parser.add_argument("--extra-output-host", default="",
+                        help="Optional extra output host (e.g. SMDR)")
+    parser.add_argument("--extra-output-port", type=int, default=0,
+                        help="Optional extra UDP port for RTP/H.264 output")
     parser.add_argument("--port-number", type=int, default=5600,
                         help="Port number to display as overlay text")
     parser.add_argument("--status-port", type=int, default=8762,
@@ -98,7 +104,10 @@ def parse_args() -> Settings:
     for name in ("input_port", "output_port", "status_port"):
         if not 1 <= getattr(args, name) <= 65535:
             parser.error(f"--{name.replace('_', '-')} must be between 1 and 65535")
+    if args.extra_output_port and not 1 <= args.extra_output_port <= 65535:
+        parser.error("--extra-output-port must be between 1 and 65535")
     return Settings(args.input_port, args.output_host, args.output_port,
+                    args.extra_output_host, args.extra_output_port,
                     args.port_number, args.status_port)
 
 
@@ -148,15 +157,38 @@ def make_input_pipeline(port: int) -> Gst.Pipeline:
 
 
 def make_output_pipeline(width: int, height: int, fps_n: int, fps_d: int,
-                         host: str, port: int) -> tuple[Gst.Pipeline, Gst.Element]:
-    description = (
-        f"appsrc name=framesrc is-live=true block=true format=time do-timestamp=true "
-        f"caps=video/x-raw,format=BGR,width={width},height={height},framerate={fps_n}/{fps_d} ! "
-        "queue leaky=downstream max-size-buffers=2 ! videoconvert ! "
-        f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 ! "
-        "h264parse config-interval=-1 ! rtph264pay pt=96 config-interval=1 ! "
-        f"udpsink host={host} port={port} sync=false async=false"
-    )
+                         host: str, port: int,
+                         extra_host: str = "", extra_port: int = 0) -> tuple[Gst.Pipeline, Gst.Element]:
+    sink = f"udpsink host={host} port={port} sync=false async=false"
+    if extra_host and extra_port:
+        sink += f" t. ! queue ! udpsink host={extra_host} port={extra_port} sync=false async=false"
+        description = (
+            f"appsrc name=framesrc is-live=true block=true format=time do-timestamp=true "
+            f"caps=video/x-raw,format=BGR,width={width},height={height},framerate={fps_n}/{fps_d} ! "
+            "queue leaky=downstream max-size-buffers=2 ! videoconvert ! "
+            f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 ! "
+            "h264parse config-interval=-1 ! rtph264pay pt=96 config-interval=1 ! tee name=t "
+            f"t. ! queue ! {sink.split(' t. ! queue ! ',1)[0]}"
+        )
+        # rebuild cleanly
+        description = (
+            f"appsrc name=framesrc is-live=true block=true format=time do-timestamp=true "
+            f"caps=video/x-raw,format=BGR,width={width},height={height},framerate={fps_n}/{fps_d} ! "
+            "queue leaky=downstream max-size-buffers=2 ! videoconvert ! "
+            f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 ! "
+            "h264parse config-interval=-1 ! rtph264pay pt=96 config-interval=1 ! tee name=t "
+            f"t. ! queue ! udpsink host={host} port={port} sync=false async=false "
+            f"t. ! queue ! udpsink host={extra_host} port={extra_port} sync=false async=false"
+        )
+    else:
+        description = (
+            f"appsrc name=framesrc is-live=true block=true format=time do-timestamp=true "
+            f"caps=video/x-raw,format=BGR,width={width},height={height},framerate={fps_n}/{fps_d} ! "
+            "queue leaky=downstream max-size-buffers=2 ! videoconvert ! "
+            f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 ! "
+            "h264parse config-interval=-1 ! rtph264pay pt=96 config-interval=1 ! "
+            f"udpsink host={host} port={port} sync=false async=false"
+        )
     pipeline = Gst.parse_launch(description)
     source = pipeline.get_by_name("framesrc")
     if source is None:
@@ -191,6 +223,8 @@ def run(settings: Settings) -> int:
     input_pipeline.set_state(Gst.State.PLAYING)
     LOG.info("Listening for Gazebo RTP/H.264 on UDP %d", settings.input_port)
     LOG.info("Sending processed RTP/H.264 to %s:%d", settings.output_host, settings.output_port)
+    if settings.extra_output_host and settings.extra_output_port:
+        LOG.info("Also sending processed RTP/H.264 to %s:%d", settings.extra_output_host, settings.extra_output_port)
 
     frame_number = 0
     last_log = 0
@@ -233,7 +267,7 @@ def run(settings: Settings) -> int:
             if output_pipeline is None:
                 output_pipeline, source = make_output_pipeline(
                     width, height, fps_n, fps_d, settings.output_host,
-                    settings.output_port)
+                    settings.output_port, settings.extra_output_host, settings.extra_output_port)
                 output_pipeline.set_state(Gst.State.PLAYING)
                 LOG.info("Video format: %dx%d at %d/%d fps", width, height, fps_n, fps_d)
 

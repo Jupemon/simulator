@@ -206,10 +206,15 @@ VIDEO_PID=""
 VIDEO_CONTROLS_PID=""
 if [ "$has_camera" = true ]; then
   echo "[$DRONE_NAME] Model $DRONE_MODEL has camera; starting video_text_overlay (in=$VIDEO_INPUT_PORT -> ${QGC_HOST}:${VIDEO_OUTPUT_PORT})"
+  OVERLAY_EXTRA_ARGS=()
+  if [ -n "${VIDEO_EXTRA_OUTPUT_HOST:-}" ] && [ -n "${VIDEO_EXTRA_OUTPUT_PORT:-}" ]; then
+    OVERLAY_EXTRA_ARGS+=(--extra-output-host "${VIDEO_EXTRA_OUTPUT_HOST}" --extra-output-port "${VIDEO_EXTRA_OUTPUT_PORT}")
+  fi
   python3 /opt/simulator/apps/drone/video_text_overlay.py \
     --input-port "$VIDEO_INPUT_PORT" \
     --output-host "$QGC_HOST" \
     --output-port "$VIDEO_OUTPUT_PORT" \
+    "${OVERLAY_EXTRA_ARGS[@]}" \
     --port-number "$VIDEO_OUTPUT_PORT" \
     --status-port $((VIDEO_INPUT_PORT + 1000)) \
     &

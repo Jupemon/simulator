@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Super Mega Drone RPG</title>
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
@@ -66,11 +66,21 @@
     .player-marker { width:28px; height:28px; border-radius:50%; background:#4fc3f7; border:3px solid #dff7ff; box-shadow:0 0 0 3px rgba(79,195,247,.25); display:flex; align-items:center; justify-content:center; font-size:14px; }
     .player-marker.selected { outline:3px solid #ffd166; outline-offset:2px; background:#ffd166; }
     .waypoint-marker { width:14px; height:14px; border-radius:50%; background:#52d17c; border:2px solid #d8ffe6; box-shadow:0 0 0 2px rgba(82,209,124,.25); }
+    .npc-marker { width:24px; height:24px; border-radius:50%; background:#ffd166; border:2px solid #fff2bf; display:flex; align-items:center; justify-content:center; font-size:13px; box-shadow:0 0 0 2px rgba(255,209,102,.2); }
+    .npc-marker.wander { background:#7ee0a3; border-color:#d9ffe8; box-shadow:0 0 0 2px rgba(126,224,163,.2); }
+    .quest-npc-marker { width:30px; height:30px; border-radius:50%; background:#ffb347; border:2px solid #ffe2a8; display:flex; align-items:center; justify-content:center; font-size:16px; box-shadow:0 0 0 3px rgba(255,179,71,.25); position:relative; }
+    .quest-npc-marker::after { content: attr(data-badge); position:absolute; top:-56px; left:50%; transform:translateX(-50%); color:#ffd166; font-weight:900; font-size:60px; line-height:1; text-shadow:0 2px 8px rgba(0,0,0,.9); pointer-events:none; }
+    .npc-dialog-bubble { position:absolute; z-index:20; max-width:260px; background:rgba(16,33,38,.97); color:#e7f3ef; border:1px solid #7ee0a3; border-radius:12px; padding:10px 12px; font-size:13px; line-height:1.4; box-shadow:0 8px 24px rgba(0,0,0,.35); cursor:pointer; display:none; transform:translate(-50%, -100%); }
+    .npc-dialog-bubble::after { content:''; position:absolute; left:50%; bottom:-8px; transform:translateX(-50%); border-width:8px 8px 0 8px; border-style:solid; border-color:#7ee0a3 transparent transparent transparent; }
+    .npc-dialog-bubble .hintline { display:block; margin-top:6px; font-size:10px; color:#8fa7a0; }
     .maplibregl-marker { z-index: 10 !important; }
-    .video-panel { position:absolute; left:12px; bottom:12px; width:min(320px, 40vw); background:rgba(7,20,23,.94); border:1px solid #2a565d; border-radius:10px; overflow:hidden; z-index:12; display:none; }
+    .video-panel { position:absolute; left:50%; transform:translateX(-50%); bottom:12px; width:min(320px, 38vw); background:rgba(7,20,23,.94); border:1px solid #2a565d; border-radius:10px; overflow:hidden; z-index:12; display:none; }
     .video-panel .head { padding:8px 10px; font-size:12px; color:#d8efe6; border-bottom:1px solid #244448; display:flex; justify-content:space-between; }
     .video-panel img { display:block; width:100%; aspect-ratio:16/9; background:#000; object-fit:cover; }
-    .joysticks { position:absolute; right:12px; bottom:12px; display:none; gap:18px; z-index:12; align-items:flex-end; }
+    .joysticks { position:absolute; inset:0; display:none; z-index:12; pointer-events:none; }
+    .joysticks .joystick-wrap { position:absolute; bottom:12px; width:150px; text-align:center; pointer-events:auto; }
+    .joysticks .joystick-wrap.left { left:12px; }
+    .joysticks .joystick-wrap.right { right:12px; }
     .joystick-wrap { width:150px; text-align:center; }
     .joystick-label { font-size:11px; color:#b9d7cc; margin-bottom:6px; }
     .joystick { width:150px; height:150px; border-radius:50%; background:rgba(10,30,34,.72); border:2px solid #4f7e86; position:relative; touch-action:none; }
@@ -85,9 +95,24 @@
     .modal p { color:var(--muted); line-height:1.5; }
     .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
     .error { color:#ff9b9b; font-size:13px; min-height:1.2em; margin-top:10px; }
+    @media (hover: none) and (pointer: coarse) and (orientation: portrait) {
+      html, body { overflow: hidden; background: #050d10; }
+      #rotateRoot {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100dvh;
+        height: 100dvw;
+        transform: rotate(90deg) translateY(-100%);
+        transform-origin: top left;
+        overflow: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
   </style>
 </head>
 <body>
+  <div id="rotateRoot">
   <div class="shell">
     <div class="kicker">Browser RPG prototype</div>
     <h1 class="title">Super Mega Drone RPG</h1>
@@ -113,23 +138,27 @@
           <canvas id="fogCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4"></canvas>
           <canvas id="routeCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:6"></canvas>
           <button id="selectModeBtn" class="overlay-ui select-btn" type="button">Select box</button>
-          <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:12px;right:12px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12">Fly drone</button>
+
+          <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:52px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12;max-width:240px;">Fly drone</button>
+          <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
+          <div id="droneLockHint" class="overlay-ui" style="display:none;top:178px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
+          <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
             <img id="videoFeed" alt="Drone video feed" />
           </div>
           <div id="joysticks" class="joysticks">
-            <div class="joystick-wrap">
+            <div class="joystick-wrap left">
               <div class="joystick-label">Throttle / Yaw</div>
-              <div class="joystick" id="joyLeft"><div class="stick" id="stickLeft"></div></div>
+              <div class="joystick" id="joyLeft"><div class="stick" id="stickLeft" style="left:47px;top:47px;"></div></div>
             </div>
-            <div class="joystick-wrap">
-              <div class="joystick-label">Pitch / Roll</div>
-              <div class="joystick" id="joyRight"><div class="stick" id="stickRight"></div></div>
-              <div class="control-bar">
+            <div class="joystick-wrap right">
+              <div class="control-bar" style="margin-top:0;margin-bottom:8px;">
                 <button id="armBtn" type="button">Arm</button>
                 <button id="disarmBtn" type="button">Disarm</button>
               </div>
+              <div class="joystick-label">Pitch / Roll</div>
+              <div class="joystick" id="joyRight"><div class="stick" id="stickRight" style="left:47px;top:47px;"></div></div>
             </div>
           </div>
           <div id="selectionBox" class="selection-box"></div>
@@ -155,6 +184,47 @@
         <span><span class="dot" style="background:#4fc3f7"></span>Player</span>
         <span><span class="dot" style="background:#52d17c"></span>Destination / route</span>
         <span><span class="dot" style="background:#ffd166"></span>World area outline</span>
+        <span><span class="dot" style="background:#7ee0a3"></span>NPC</span>
+        <span><a href="/maker/" style="color:#8fc9b5">Open RPG Maker</a></span>
+      </div>
+      <div style="padding:0 20px 20px;">
+        <div class="card" style="margin-top:0;">
+          <div class="card-head">
+            <div>
+              <div class="kicker">Store</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px">Equipment shop</div>
+            </div>
+            <div class="status">Explored: <span id="currencyValue" style="color:#7ee0a3;font-weight:700">0.000 km²</span></div>
+          </div>
+          <div style="padding:14px 20px 18px; display:flex; gap:14px; flex-wrap:wrap;">
+            <div style="border:1px solid #2a565d; border-radius:12px; background:#091d21; padding:14px; min-width:260px; max-width:360px;">
+              <div style="display:flex; justify-content:space-between; gap:10px; align-items:center;">
+                <div style="font-weight:700; font-size:16px;">Scout Drone</div>
+                <div style="color:#7ee0a3; font-weight:700;">Available</div>
+              </div>
+              <div style="color:#8fa7a0; font-size:12px; margin-top:6px; line-height:1.45;">A small drone that lets you fly inside discovered world areas (yellow map zones). Earn it by exploring the map.</div>
+              <div style="margin-top:12px; display:flex; gap:10px; align-items:center;">
+                <button id="buyDroneBtn" type="button">Buy drone</button>
+                <span id="droneOwnedLabel" class="status"></span>
+              </div>
+              <div id="storeHint" style="margin-top:8px; font-size:12px; color:#8fa7a0;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="padding:0 20px 20px;">
+        <div class="card" style="margin-top:0;">
+          <div class="card-head">
+            <div>
+              <div class="kicker">Quests</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px">Quest log</div>
+            </div>
+            <div class="status">Active & completed</div>
+          </div>
+          <div id="questLogList" style="padding:14px 20px 18px; display:flex; flex-direction:column; gap:10px;">
+            <div style="color:#8fa7a0;font-size:12px;">No active quests.</div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -185,6 +255,7 @@
     const selectionBox = document.getElementById('selectionBox');
     const selectModeBtn = document.getElementById('selectModeBtn');
     const flyDroneBtn = document.getElementById('flyDroneBtn');
+    const stopSimBtn = document.getElementById('stopSimBtn');
     const locationModal = document.getElementById('locationModal');
     const modalError = document.getElementById('modalError');
     const fogCanvas = document.getElementById('fogCanvas');
@@ -199,7 +270,530 @@
     let routeLine = null;
     let moveAnimation = null;
     let worldFootprints = [];
+    let npcs = [];
+    let npcMarkers = new Map();
+    let npcWanderTimer = null;
     let selectMode = false;
+
+    // Fog of war / exploration (also used as store currency)
+    const exploredPoints = []; // {lat, lon}
+    const LOS_RADIUS_M = 120;      // fully visible around player
+    const EXPLORED_RADIUS_M = 120; // remembered explored area
+    const EXPLORE_SAMPLE_M = 25;
+    let unsavedExploredPoints = [];
+    let revealedSaveTimer = null;
+
+    // Story NPCs / quests
+    const npcDialogBubble = () => document.getElementById('npcDialogBubble');
+    const storyNpcs = [];
+    let activeDialogNpcId = null;
+
+    function makeStoryNpc(def) {
+      return {
+        id: def.id,
+        name: def.name || 'NPC',
+        lat: def.lat,
+        lon: def.lon,
+        dialogLines: def.dialogLines || [],
+        quest: def.quest || null, // { id, title, description, type, accepted, completed }
+        marker: null,
+        dialogIndex: -1,
+        dialogActive: false,
+        dialogExhausted: false,
+        spawned: false,
+      };
+    }
+
+    function getStoryNpc(id) { return storyNpcs.find(n => n.id === id) || null; }
+    function getActiveDialogNpc() { return activeDialogNpcId ? getStoryNpc(activeDialogNpcId) : null; }
+
+    // Drone state (when spawned via Fly drone)
+    let droneSim = null; // { droneId, instance, model, lat, lon, heading, worldName, worldPath }
+    let droneMarker = null;
+    let dronePoseTimer = null;
+    function ensureStoryNpcs() {
+      if (!player) return;
+      // Starter NPC 200m from player (once)
+      if (!getStoryNpc('starter')) {
+        const angle = Math.random() * Math.PI * 2;
+        const pos = offsetLatLon(player.lat, player.lon, Math.cos(angle) * 200, Math.sin(angle) * 200);
+        storyNpcs.push(makeStoryNpc({
+          id: 'starter',
+          name: 'Guide',
+          lat: pos.lat, lon: pos.lon,
+          dialogLines: [
+            'Hello, welcome to the world.',
+            'You can fly around in the yellow marked areas of the map.',
+            'Your Objective is to map out the entire world.',
+            'Just select your player, go to the yellow marked area and launch your drone.',
+            'Have fun!'
+          ],
+          quest: {
+            id: 'map_entire_world',
+            title: 'Map out the entire world',
+            description: 'Reveal the whole world by exploring. No black unexplored areas should remain.',
+            type: 'map_entire_world',
+            promptYesNo: false,
+            accepted: false,
+            completed: false,
+            completionDialogSeen: false,
+            completionDialogLines: [
+              'Amazing! You mapped out the entire world.',
+              'Every corner is revealed. Great work, explorer!'
+            ],
+          },
+        }));
+        addLog('A mysterious NPC appeared 200m away (marked with ?).', 'warn');
+      }
+      // Fixed quest NPC
+      if (!getStoryNpc('yellow_guide')) {
+        storyNpcs.push(makeStoryNpc({
+          id: 'yellow_guide',
+          name: 'Surveyor',
+          lat: 65.00973, lon: 25.46165,
+          dialogLines: [
+            'hello',
+            'These yellow map areas are simulation areas',
+            'You can walk inside the yellow area, and click the fly drone button',
+            'Could you explore then entire yellow area for me?',
+            'Do you accept this quest?'
+          ],
+          quest: {
+            id: 'explore_yellow_area',
+            title: 'Explore the Yellow Area',
+            description: 'Explore the yellow map area until there are no black unexplored areas inside the yellow map boundary.',
+            type: 'explore_yellow_area',
+            promptYesNo: true,
+            accepted: false,
+            completed: false,
+            completionDialogSeen: false,
+            completionDialogLines: [
+              'You explored the entire yellow area!',
+              'Thank you for your help.'
+            ],
+          },
+        }));
+      }
+      for (const npc of storyNpcs) npc.spawned = true;
+      renderStoryNpcs();
+      renderQuestLog();
+      checkQuestCompletion();
+    }
+    function npcBadge(npc) {
+      if (!npc) return '?';
+      if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) return '!';
+      if (npc.quest && npc.quest.completed && npc.quest.completionDialogSeen) return '✓';
+      return '?';
+    }
+
+    function isDialogChoiceLine(npc, idx) {
+      return !!(npc && npc.quest && !npc.quest.accepted && !npc.quest.completed && idx === npc.dialogLines.length - 1 && npc.quest.promptYesNo);
+    }
+
+    function getWorldExploredProgress() {
+      const pct = getExploredWorldPct();
+      const km2 = getExploredKm2();
+      const totalKm2 = getWorldTotalKm2();
+      return { pct, km2, totalKm2 };
+    }
+
+    function renderQuestLog() {
+      const el = document.getElementById('questLogList');
+      if (!el) return;
+      const active = storyNpcs.filter(n => n.quest && n.quest.accepted && !n.quest.completed);
+      const completed = storyNpcs.filter(n => n.quest && n.quest.completed);
+      if (!active.length && !completed.length) {
+        el.innerHTML = '<div style="color:#8fa7a0;font-size:12px;">No active quests.</div>';
+        return;
+      }
+      const renderQ = (n, done) => {
+        let progressHtml = '';
+        if (n.quest.type === 'map_entire_world' || n.quest.type === 'explore_yellow_area') {
+          const p = getWorldExploredProgress();
+          const pctText = p.pct === null ? `${p.km2.toFixed(3)} km² explored` : `${p.pct.toFixed(2)}% explored`;
+          const detail = p.totalKm2 > 0 ? `${p.km2.toFixed(3)} / ${p.totalKm2.toFixed(3)} km² of world` : `${p.km2.toFixed(3)} km² explored`;
+          progressHtml = `
+            <div style="margin-top:8px;">
+              <div style="font-size:13px;color:#7ee0a3;font-weight:700;">${escapeHtml(pctText)}</div>
+              <div style="font-size:11px;color:#8fa7a0;margin-top:2px;">${escapeHtml(detail)}</div>
+              <div style="margin-top:6px;height:8px;background:#173238;border-radius:999px;overflow:hidden;border:1px solid #2a565d;">
+                <div style="height:100%;width:${Math.max(0, Math.min(100, p.pct || 0)).toFixed(2)}%;background:#7ee0a3;"></div>
+              </div>
+            </div>`;
+        }
+        return `
+        <div style="border:1px solid ${done ? '#2f6f4f' : '#4a6b72'};border-radius:10px;padding:10px 12px;background:#091d21;">
+          <div style="font-weight:700;color:${done ? '#7ee0a3' : '#ffd166'};">${done ? '✅' : '🧭'} ${escapeHtml(n.quest.title)}</div>
+          <div style="font-size:12px;color:#b9d7cc;margin-top:4px;">${escapeHtml(n.quest.description)}</div>
+          ${progressHtml}
+          <div style="font-size:11px;color:#8fa7a0;margin-top:6px;">${done ? 'Completed' : 'Active'}</div>
+        </div>`;
+      };
+      el.innerHTML = [...active.map(n => renderQ(n,false)), ...completed.map(n => renderQ(n,true))].join('');
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function acceptQuest(npcId) {
+      const npc = getStoryNpc(npcId);
+      if (!npc || !npc.quest || npc.quest.accepted) return;
+      npc.quest.accepted = true;
+      npc.dialogActive = false;
+      npc.dialogIndex = -1;
+      npc.dialogExhausted = true;
+      activeDialogNpcId = null;
+      renderStoryNpc(npc);
+      updateNpcDialogBubble();
+      renderQuestLog();
+      addLog(`Quest accepted: ${npc.quest.title}`, 'good');
+      setHint(`Quest accepted: ${npc.quest.title}`);
+      checkQuestCompletion();
+    }
+
+    function declineQuest(npcId) {
+      const npc = getStoryNpc(npcId);
+      if (!npc) return;
+      npc.dialogActive = false;
+      npc.dialogIndex = -1;
+      activeDialogNpcId = null;
+      updateNpcDialogBubble();
+      setHint('Quest declined. You can talk to the NPC again later.');
+      addLog(`Quest declined: ${npc.quest?.title || 'quest'}`);
+    }
+
+    function updateNpcDialogBubble() {
+      const bubble = npcDialogBubble();
+      if (!bubble) return;
+      const npc = getActiveDialogNpc();
+      const lines = npc?._activeDialogLines || npc?.dialogLines || [];
+      if (!npc || !npc.dialogActive || !map || npc.dialogIndex < 0 || npc.dialogIndex >= lines.length) {
+        bubble.style.display = 'none';
+        bubble.onclick = null;
+        return;
+      }
+      const p = map.project([npc.lon, npc.lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+      bubble.innerHTML = '';
+
+      const text = document.createElement('div');
+      text.textContent = lines[npc.dialogIndex];
+      bubble.appendChild(text);
+
+      if (isDialogChoiceLine(npc, npc.dialogIndex)) {
+        const actions = document.createElement('div');
+        actions.style.display = 'flex';
+        actions.style.gap = '8px';
+        actions.style.marginTop = '10px';
+        const yes = document.createElement('button');
+        yes.type = 'button';
+        yes.textContent = 'Accept quest';
+        yes.style.padding = '6px 10px'; yes.style.fontSize = '12px';
+        yes.onclick = (e) => { e.preventDefault(); e.stopPropagation(); acceptQuest(npc.id); };
+        const no = document.createElement('button');
+        no.type = 'button';
+        no.textContent = 'No';
+        no.style.padding = '6px 10px'; no.style.fontSize = '12px';
+        no.onclick = (e) => { e.preventDefault(); e.stopPropagation(); declineQuest(npc.id); };
+        actions.appendChild(yes); actions.appendChild(no);
+        bubble.appendChild(actions);
+        const hint = document.createElement('span');
+        hint.className = 'hintline'; hint.textContent = 'Choose an option';
+        bubble.appendChild(hint);
+        bubble.onclick = null;
+      } else {
+        const lines = npc._activeDialogLines || npc.dialogLines || [];
+        const hint = document.createElement('span');
+        hint.className = 'hintline';
+        hint.textContent = npc.dialogIndex < lines.length - 1 ? 'Tap to continue' : 'Tap to close';
+        bubble.appendChild(hint);
+        bubble.onclick = (e) => { e.preventDefault(); e.stopPropagation(); advanceQuestDialog(); };
+      }
+      bubble.style.display = 'block';
+    }
+
+    function getNpcDialogLines(npc) {
+      if (npc && npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) {
+        return npc.quest.completionDialogLines || ['Thank you! Quest complete.'];
+      }
+      return npc?.dialogLines || [];
+    }
+
+    function openNpcDialog(npc) {
+      if (!npc) return;
+      if (npc.dialogActive) { updateNpcDialogBubble(); return; }
+      if (activeDialogNpcId && activeDialogNpcId !== npc.id) {
+        const prev = getActiveDialogNpc();
+        if (prev) { prev.dialogActive = false; prev.dialogIndex = -1; }
+      }
+      const lines = getNpcDialogLines(npc);
+      if (!lines.length) return;
+      activeDialogNpcId = npc.id;
+      npc.dialogIndex = 0;
+      npc.dialogActive = true;
+      npc._activeDialogLines = lines;
+      setStatus('Talking to NPC…');
+      setHint('Dialog open. Tap the bubble to continue (you can still move).');
+      updateNpcDialogBubble();
+      addLog(`${npc.name}: ${lines[0]}`);
+    }
+
+    function advanceQuestDialog() {
+      const npc = getActiveDialogNpc();
+      if (!npc || !npc.dialogActive) return;
+      if (isDialogChoiceLine(npc, npc.dialogIndex)) return; // wait for choice
+      const lines = npc._activeDialogLines || npc.dialogLines || [];
+      npc.dialogIndex += 1;
+      if (npc.dialogIndex >= lines.length) {
+        npc.dialogActive = false;
+        npc.dialogIndex = -1;
+        npc.dialogExhausted = true;
+        const wasCompletionDialog = !!(npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen && npc._activeDialogLines === (npc.quest.completionDialogLines || npc._activeDialogLines));
+        if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) {
+          npc.quest.completionDialogSeen = true;
+          setHint('Quest reward dialog completed.');
+        } else if (npc.quest && !npc.quest.accepted && !npc.quest.completed && !npc.quest.promptYesNo) {
+          // Auto-accept quest on dialog completion when no yes/no prompt is used.
+          npc.quest.accepted = true;
+          addLog(`Quest accepted: ${npc.quest.title}`, 'good');
+          setHint(`Quest accepted: ${npc.quest.title}`);
+        } else {
+          setHint('Dialog closed. Select the player and click the map to move.');
+        }
+        npc._activeDialogLines = null;
+        activeDialogNpcId = null;
+        renderStoryNpc(npc);
+        updateNpcDialogBubble();
+        renderQuestLog();
+        checkQuestCompletion(true);
+        setStatus('Ready');
+        return;
+      }
+      updateNpcDialogBubble();
+      addLog(`${npc.name}: ${lines[npc.dialogIndex]}`);
+    }
+
+    function checkQuestNpcProximity() {
+      if (!player) return;
+      for (const npc of storyNpcs) {
+        if (!npc.spawned) continue;
+        if (npc.dialogActive) continue;
+        // Allow dialog when: not exhausted yet, OR quest completed but completion dialog not seen.
+        const canTalk = (!npc.dialogExhausted && !(npc.quest && npc.quest.accepted))
+          || (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen);
+        if (!canTalk) continue;
+        const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
+        if (d <= 25) { openNpcDialog(npc); break; }
+      }
+    }
+
+    function renderStoryNpc(npc) {
+      if (!map || !npc || !npc.spawned) return;
+      const badge = npcBadge(npc);
+      if (!npc.marker) {
+        const el = document.createElement('div');
+        el.className = 'quest-npc-marker';
+        el.title = npc.name || 'NPC';
+        el.textContent = 'NPC';
+        el.style.fontSize = '9px';
+        el.style.fontWeight = '800';
+        el.dataset.badge = badge;
+        npc.marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([npc.lon, npc.lat])
+          .addTo(map);
+      } else {
+        npc.marker.setLngLat([npc.lon, npc.lat]);
+        const el = npc.marker.getElement();
+        if (el) el.dataset.badge = badge;
+        // If marker was created before map style loaded, ensure it's attached.
+        if (el && !el.isConnected) {
+          try { npc.marker.remove(); } catch {}
+          const el2 = document.createElement('div');
+          el2.className = 'quest-npc-marker';
+          el2.title = npc.name || 'NPC';
+          el2.textContent = 'NPC';
+          el2.style.fontSize = '9px';
+          el2.style.fontWeight = '800';
+          el2.dataset.badge = badge;
+          npc.marker = new maplibregl.Marker({ element: el2, anchor: 'center' })
+            .setLngLat([npc.lon, npc.lat])
+            .addTo(map);
+        }
+      }
+      if (activeDialogNpcId === npc.id) updateNpcDialogBubble();
+    }
+
+    function renderStoryNpcs() {
+      for (const npc of storyNpcs) renderStoryNpc(npc);
+    }
+
+    function isWorldAreaExplored() {
+      // Consider yellow/world footprint areas explored when no sampled cell inside them remains unrevealed.
+      // Approximation: sample grid points inside each footprint and ensure each is within explored radius of a revealed point.
+      if (!Array.isArray(worldFootprints) || worldFootprints.length === 0) return false;
+      const radiusM = (typeof EXPLORED_RADIUS_M === 'number') ? EXPLORED_RADIUS_M : 120;
+      const stepM = 60; // sample spacing
+      for (const w of worldFootprints) {
+        const ring = w?.footprint?.coordinates?.[0];
+        if (!Array.isArray(ring) || ring.length < 3) continue;
+        let minLon=Infinity,maxLon=-Infinity,minLat=Infinity,maxLat=-Infinity;
+        for (const c of ring) { const lon=Number(c[0]), lat=Number(c[1]); if(!Number.isFinite(lat)||!Number.isFinite(lon)) continue; minLon=Math.min(minLon,lon); maxLon=Math.max(maxLon,lon); minLat=Math.min(minLat,lat); maxLat=Math.max(maxLat,lat); }
+        if (!isFinite(minLon)) continue;
+        const latStep = stepM / 111320;
+        const midLat = (minLat+maxLat)/2;
+        const lonStep = stepM / (111320 * Math.cos(midLat*Math.PI/180) || 1);
+        for (let lat=minLat; lat<=maxLat; lat+=latStep) {
+          for (let lon=minLon; lon<=maxLon; lon+=lonStep) {
+            if (!pointInPolygon(lon, lat, w.footprint)) continue;
+            // is this point revealed?
+            let revealed = false;
+            for (let i=exploredPoints.length-1; i>=0; i--) {
+              const p = exploredPoints[i];
+              if (haversineMetersLocal(lat, lon, p.lat, p.lon) <= radiusM) { revealed = true; break; }
+            }
+            if (!revealed) return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    let lastQuestCheckAt = 0;
+    function checkQuestCompletion(force = false) {
+      const now = Date.now();
+      if (!force && now - lastQuestCheckAt < 3000) return;
+      lastQuestCheckAt = now;
+      const hasActive = storyNpcs.some(n => n.quest && n.quest.accepted && !n.quest.completed);
+      if (!hasActive) return;
+      let changed = false;
+      for (const npc of storyNpcs) {
+        const q = npc.quest;
+        if (!q || !q.accepted || q.completed) continue;
+        if (q.type === 'explore_yellow_area') {
+          if (isWorldAreaExplored()) {
+            q.completed = true;
+            changed = true;
+            addLog(`Quest completed: ${q.title}`, 'good');
+            setHint(`Quest completed: ${q.title}`);
+            renderStoryNpc(npc);
+          }
+        } else if (q.type === 'map_entire_world') {
+          const p = getWorldExploredProgress();
+          if (p.pct !== null && p.pct >= 100) {
+            q.completed = true;
+            changed = true;
+            addLog(`Quest completed: ${q.title}`, 'good');
+            setHint(`Quest completed: ${q.title}`);
+            renderStoryNpc(npc);
+          }
+        }
+      }
+      if (changed || force) renderQuestLog();
+    }
+
+    function renderDroneMarker() {
+      if (!map || !droneSim || !Number.isFinite(droneSim.lat) || !Number.isFinite(droneSim.lon)) return;
+      if (!droneMarker) {
+        const el = document.createElement('div');
+        el.style.width = '28px';
+        el.style.height = '28px';
+        el.style.borderRadius = '50%';
+        el.style.background = '#2ecc71';
+        el.style.border = '2px solid #d8ffe6';
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.fontSize = '14px';
+        el.style.boxShadow = '0 0 0 3px rgba(46,204,113,.25)';
+        el.textContent = '🚁';
+        el.title = 'Drone';
+        droneMarker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([droneSim.lon, droneSim.lat])
+          .addTo(map);
+      } else {
+        droneMarker.setLngLat([droneSim.lon, droneSim.lat]);
+      }
+    }
+
+    async function pollDronePose() {
+      try {
+        const res = await fetch('/api/control/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.active || !data.pose) return;
+        const pose = data.pose;
+        if (Number.isFinite(Number(pose.lat)) && Number.isFinite(Number(pose.lon))) {
+          droneSim = {
+            droneId: data.droneId,
+            instance: data.instance,
+            model: data.model,
+            lat: Number(pose.lat),
+            lon: Number(pose.lon),
+            heading: Number(pose.heading) || 0,
+            worldName: data.worldName || null,
+            worldPath: data.worldPath || null,
+          };
+          renderDroneMarker();
+            // Drone camera reveals fog (same mechanism as player movement)
+          maybeAddExploredPoint(droneSim.lat, droneSim.lon);
+          // add a few points in front of camera heading to approximate camera cone / line of sight
+          const hdg = (Number(droneSim.heading) || 0) * Math.PI / 180;
+          for (const dist of [30, 60, 100, 150]) {
+            const dLat = (Math.cos(hdg) * dist) / 111320;
+            const dLon = (Math.sin(hdg) * dist) / (111320 * Math.cos(droneSim.lat * Math.PI/180) || 1);
+            maybeAddExploredPoint(droneSim.lat + dLat, droneSim.lon + dLon);
+          }
+          drawFog();
+        }
+      } catch {}
+    }
+
+    function startDronePosePolling() {
+      if (dronePoseTimer) return;
+      dronePoseTimer = setInterval(pollDronePose, 1000);
+      pollDronePose();
+    }
+
+    // Store / progression (currency = explored map km2)
+    const GAME_STATE_KEY = 'smdr_game_state_v3';
+    const DRONE_COST_KM2 = 0.25; // km2 of explored map required
+    let gameState = { droneOwned: true };
+    function loadGameState() {
+      // Scout drone is available by default.
+      gameState.droneOwned = true;
+    }
+    function saveGameState() {
+      try { localStorage.setItem(GAME_STATE_KEY, JSON.stringify(gameState)); } catch {}
+    }
+    function getExploredPct() {
+      const count = Array.isArray(exploredPoints) ? exploredPoints.length : 0;
+      const radius = (typeof EXPLORED_RADIUS_M === 'number') ? EXPLORED_RADIUS_M : 120;
+      const exploredM2 = count * Math.PI * radius * radius;
+      const refM2 = 1000 * 1000; // 1 km^2 reference
+      return (exploredM2 / refM2) * 100;
+    }
+    function updateStoreUi() {
+      const pct = getExploredPct();
+      const currencyEl = document.getElementById('currencyValue');
+      const ownedEl = document.getElementById('droneOwnedLabel');
+      const buyBtn = document.getElementById('buyDroneBtn');
+      const storeHint = document.getElementById('storeHint');
+      const km2 = getExploredKm2();
+      const worldPct = getExploredWorldPct();
+      const costKm2 = DRONE_COST_KM2;
+      if (currencyEl) currencyEl.textContent = worldPct === null ? `${km2.toFixed(3)} km²` : `${worldPct.toFixed(2)}% of world`;
+      if (ownedEl) ownedEl.textContent = gameState.droneOwned ? 'Owned' : '';
+      if (storeHint) {
+        storeHint.textContent = 'Scout drone is already available. Enter a yellow map area to fly it.';
+      }
+      if (buyBtn) {
+        buyBtn.disabled = true;
+        buyBtn.textContent = 'Available';
+      }
+      updateFlyDroneButton();
+    }
     let activeSelectionPointer = null;
     let selectionStart = null;
     let selectionEnd = null;
@@ -238,22 +832,129 @@
       return null;
     }
 
+    function updateSimButtons() {
+      if (stopSimBtn) stopSimBtn.style.display = droneSim ? 'block' : 'none';
+    }
+
     function updateFlyDroneButton() {
       const world = getCurrentWorldForPlayer();
-      const show = !!(player && player.selected && world);
+      const inZone = !!world;
+      const show = !!(player && player.selected && inZone);
       flyDroneBtn.style.display = show ? 'block' : 'none';
       flyDroneBtn.dataset.worldPath = world?.path || '';
       flyDroneBtn.dataset.worldName = world?.name || '';
-      flyDroneBtn.textContent = world ? `Fly drone (${world.name})` : 'Fly drone';
+
+      updateSimButtons();
+
+      const lockHint = document.getElementById('droneLockHint');
+      if (!show) { if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; } return; }
+      if (!gameState.droneOwned) {
+        flyDroneBtn.disabled = true;
+        flyDroneBtn.style.background = 'rgba(70,70,70,.92)';
+        flyDroneBtn.style.borderColor = '#888';
+        flyDroneBtn.style.color = '#ddd';
+        flyDroneBtn.style.cursor = 'not-allowed';
+        flyDroneBtn.textContent = `Fly drone (${world.name})`;
+        flyDroneBtn.title = 'You need to buy a drone from store first';
+        if (lockHint) { lockHint.style.display = 'block'; lockHint.textContent = 'You need to buy a drone from store first'; }
+      } else {
+        flyDroneBtn.disabled = false;
+        flyDroneBtn.style.background = 'rgba(20,60,40,.95)';
+        flyDroneBtn.style.borderColor = '#52d17c';
+        flyDroneBtn.style.color = '#d8ffe6';
+        flyDroneBtn.style.cursor = 'pointer';
+        flyDroneBtn.textContent = `Fly drone (${world.name})`;
+        flyDroneBtn.title = '';
+        if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; }
+      }
     }
 
-    // Fog of war
-    const exploredPoints = []; // {lat, lon}
-    const LOS_RADIUS_M = 120;      // fully visible around player
-    const EXPLORED_RADIUS_M = 120; // remembered explored area
-    const EXPLORE_SAMPLE_M = 25;
-    let unsavedExploredPoints = [];
-    let revealedSaveTimer = null;
+    // (exploration state declared above)
+
+    function ringAreaM2(ring) {
+      // Approximate geodesic area for small/medium polygons using local projection.
+      if (!Array.isArray(ring) || ring.length < 3) return 0;
+      let area = 0;
+      const lat0 = ring.reduce((sum, p) => sum + (Number(p[1]) || 0), 0) / ring.length;
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * Math.cos(lat0 * Math.PI / 180);
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = (Number(ring[i][0]) || 0) * mPerDegLon;
+        const yi = (Number(ring[i][1]) || 0) * mPerDegLat;
+        const xj = (Number(ring[j][0]) || 0) * mPerDegLon;
+        const yj = (Number(ring[j][1]) || 0) * mPerDegLat;
+        area += xj * yi - xi * yj;
+      }
+      return Math.abs(area) / 2;
+    }
+
+    function geometryAreaM2(geometry) {
+      if (!geometry) return 0;
+      if (geometry.type === 'Polygon') {
+        const ring = geometry.coordinates?.[0] || [];
+        return ringAreaM2(ring);
+      }
+      if (geometry.type === 'MultiPolygon') {
+        return (geometry.coordinates || []).reduce((sum, poly) => sum + ringAreaM2(poly?.[0] || []), 0);
+      }
+      return 0;
+    }
+
+    function getWorldTotalKm2() {
+      const totalM2 = (worldFootprints || []).reduce((sum, w) => sum + geometryAreaM2(w.footprint), 0);
+      return totalM2 / 1_000_000;
+    }
+
+    function isPointInAnyWorld(lat, lon) {
+      if (!Array.isArray(worldFootprints) || worldFootprints.length === 0) return true;
+      for (const w of worldFootprints) {
+        if (pointInPolygon(lon, lat, w.footprint)) return true;
+      }
+      return false;
+    }
+
+    function getExploredKm2() {
+      // Use grid-cell area (deduped by EXPLORE_SAMPLE_M) to avoid overlap overcounting.
+      const cellM = (typeof EXPLORE_SAMPLE_M === 'number') ? EXPLORE_SAMPLE_M : 25;
+      const sampleAreaM2 = cellM * cellM;
+      const points = Array.isArray(exploredPoints) ? exploredPoints : [];
+      const hasWorlds = Array.isArray(worldFootprints) && worldFootprints.length > 0;
+      let count = 0;
+      for (const p of points) {
+        if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+        if (hasWorlds && !isPointInAnyWorld(p.lat, p.lon)) continue;
+        count++;
+      }
+      return (count * sampleAreaM2) / 1_000_000;
+    }
+
+    function getExploredWorldPct() {
+      const totalKm2 = getWorldTotalKm2();
+      if (!(totalKm2 > 0)) return null;
+      const pct = (getExploredKm2() / totalKm2) * 100;
+      return Math.max(0, Math.min(100, pct));
+    }
+
+    function updateExploredStat() {
+      const pctEl = document.getElementById('exploredPct');
+      const areaEl = document.getElementById('exploredArea');
+      const km2 = getExploredKm2();
+      const worldPct = getExploredWorldPct();
+      if (pctEl) {
+        pctEl.textContent = worldPct === null ? `${km2.toFixed(3)} km²` : `${worldPct.toFixed(2)}%`;
+      }
+      if (areaEl) {
+        if (worldPct === null) {
+          areaEl.textContent = `${km2.toFixed(3)} km² explored`;
+        } else {
+          const totalKm2 = getWorldTotalKm2();
+          areaEl.textContent = `${km2.toFixed(3)} / ${totalKm2.toFixed(3)} km² of world`;
+        }
+      }
+      // Keep store/currency in sync with exploration.
+      updateStoreUi();
+    }
+
 
     function metersToPixelsAt(lat, meters) {
       // approximate meters-per-pixel at latitude/zoom
@@ -271,10 +972,13 @@
         for (const p of points) {
           const lat = Number(p.lat), lon = Number(p.lon);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const key = exploredCellKey(lat, lon);
+          if (exploredCells.has(key)) continue;
+          exploredCells.add(key);
           exploredPoints.push({ lat, lon });
         }
-        if (exploredPoints.length > 10000) exploredPoints.splice(0, exploredPoints.length - 10000);
         if (exploredPoints.length) addLog(`Loaded ${exploredPoints.length} revealed map points.`);
+        updateExploredStat();
       } catch (e) {
         console.warn('Failed to load revealed map', e);
       }
@@ -304,15 +1008,34 @@
       }, 3000);
     }
 
+    const exploredCells = new Set();
+    function exploredCellKey(lat, lon) {
+      // ~25m grid cell dedupe so revisiting explored territory doesn't increase count
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * Math.cos(lat * Math.PI / 180) || 1;
+      const y = Math.round((lat * mPerDegLat) / EXPLORE_SAMPLE_M);
+      const x = Math.round((lon * mPerDegLon) / EXPLORE_SAMPLE_M);
+      return `${x}:${y}`;
+    }
+    function rebuildExploredCells() {
+      exploredCells.clear();
+      for (const pt of exploredPoints) exploredCells.add(exploredCellKey(pt.lat, pt.lon));
+    }
     function maybeAddExploredPoint(lat, lon) {
-      const last = exploredPoints[exploredPoints.length - 1];
-      if (!last || haversine(last.lat, last.lon, lat, lon) >= EXPLORE_SAMPLE_M) {
-        const pt = { lat, lon };
-        exploredPoints.push(pt);
-        unsavedExploredPoints.push(pt);
-        if (exploredPoints.length > 10000) exploredPoints.shift();
-        scheduleRevealSave();
+      const key = exploredCellKey(lat, lon);
+      if (exploredCells.has(key)) return;
+      exploredCells.add(key);
+      const pt = { lat, lon };
+      exploredPoints.push(pt);
+      unsavedExploredPoints.push(pt);
+      if (exploredPoints.length > 10000) {
+        exploredPoints.shift();
+        rebuildExploredCells();
       }
+      updateExploredStat();
+      scheduleRevealSave();
+      renderQuestLog();
+      checkQuestCompletion();
     }
 
     function resizeFogCanvas() {
@@ -343,11 +1066,61 @@
 
     function drawRouteOverlay() {
       if (!map) return;
-      const { width, height } = resizeRouteCanvas();
+      resizeRouteCanvas();
       routeCtx.save();
       routeCtx.setTransform(1, 0, 0, 1, 0, 0);
       routeCtx.clearRect(0, 0, routeCanvas.width, routeCanvas.height);
       routeCtx.restore();
+
+      // World area outlines drawn above fog so they remain visible in unexplored areas.
+      if (Array.isArray(worldFootprints) && worldFootprints.length) {
+        routeCtx.save();
+        routeCtx.strokeStyle = '#ffd166';
+        routeCtx.lineWidth = 2;
+        routeCtx.globalAlpha = 0.95;
+        routeCtx.shadowColor = '#ffd166';
+        routeCtx.shadowBlur = 4;
+        for (const w of worldFootprints) {
+          const ring = w?.footprint?.coordinates?.[0];
+          if (!Array.isArray(ring) || ring.length < 3) continue;
+          routeCtx.beginPath();
+          let started = false;
+          for (const coord of ring) {
+            const p = map.project(coord);
+            if (!started) { routeCtx.moveTo(p.x, p.y); started = true; }
+            else routeCtx.lineTo(p.x, p.y);
+          }
+          routeCtx.closePath();
+          routeCtx.stroke();
+        }
+        routeCtx.restore();
+      }
+
+
+      // Drone camera cone (visual line of sight) when drone is active.
+      if (droneSim && Number.isFinite(droneSim.lat) && Number.isFinite(droneSim.lon)) {
+        const origin = map.project([droneSim.lon, droneSim.lat]);
+        const heading = (Number(droneSim.heading) || 0) * Math.PI / 180;
+        const rangeM = 180;
+        const halfAngle = 28 * Math.PI / 180;
+        const left = { lat: droneSim.lat + Math.cos(heading - halfAngle) * rangeM / 111320, lon: droneSim.lon + Math.sin(heading - halfAngle) * rangeM / (111320 * Math.cos(droneSim.lat*Math.PI/180) || 1) };
+        const right = { lat: droneSim.lat + Math.cos(heading + halfAngle) * rangeM / 111320, lon: droneSim.lon + Math.sin(heading + halfAngle) * rangeM / (111320 * Math.cos(droneSim.lat*Math.PI/180) || 1) };
+        const lp = map.project([left.lon, left.lat]);
+        const rp = map.project([right.lon, right.lat]);
+        routeCtx.save();
+        routeCtx.beginPath();
+        routeCtx.moveTo(origin.x, origin.y);
+        routeCtx.lineTo(lp.x, lp.y);
+        routeCtx.arc(origin.x, origin.y, Math.hypot(lp.x-origin.x, lp.y-origin.y), Math.atan2(lp.y-origin.y, lp.x-origin.x), Math.atan2(rp.y-origin.y, rp.x-origin.x));
+        routeCtx.closePath();
+        routeCtx.fillStyle = 'rgba(80, 220, 255, 0.10)';
+        routeCtx.fill();
+        routeCtx.strokeStyle = 'rgba(80, 220, 255, 0.55)';
+        routeCtx.lineWidth = 1.5;
+        routeCtx.stroke();
+        routeCtx.restore();
+      }
+
       if (!Array.isArray(currentRouteCoords) || currentRouteCoords.length < 2) return;
       routeCtx.save();
       routeCtx.beginPath();
@@ -381,13 +1154,13 @@
       fogCtx.fillStyle = 'rgba(0,0,0,0.96)';
       fogCtx.fillRect(0, 0, width, height);
 
-      // 2) explored areas (partially revealed)
+      // 2) explored areas (partially revealed, darker than LOS so player line-of-sight is clearer)
       fogCtx.globalCompositeOperation = 'destination-out';
       for (const pt of exploredPoints) {
         const p = map.project([pt.lon, pt.lat]);
         if (p.x < -300 || p.y < -300 || p.x > width + 300 || p.y > height + 300) continue;
         const r = metersToPixelsAt(pt.lat, EXPLORED_RADIUS_M);
-        fogCtx.fillStyle = 'rgba(0,0,0,0.55)'; // removes 55% of black => dimmed map
+        fogCtx.fillStyle = 'rgba(0,0,0,0.50)'; // removes 50% of black => explored area (darker than LOS)
         fogCtx.beginPath();
         fogCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
         fogCtx.fill();
@@ -480,6 +1253,107 @@
 
     function renderPlayer() { updatePlayerMarker(); }
 
+    function haversineMetersLocal(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (v) => v * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+      return 2 * R * Math.asin(Math.sqrt(a));
+    }
+
+    function offsetLatLon(lat, lon, dxMeters, dyMeters) {
+      const latRad = lat * Math.PI / 180;
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * Math.cos(latRad) || 1;
+      return { lat: lat + dyMeters / mPerDegLat, lon: lon + dxMeters / mPerDegLon };
+    }
+
+    function makeNpcMarkerEl(npc) {
+      const el = document.createElement('div');
+      el.className = `npc-marker ${npc.mode === 'wander' ? 'wander' : ''}`;
+      el.textContent = '☺';
+      el.title = npc.name || 'NPC';
+      return el;
+    }
+
+    function renderNpcs() {
+      if (!map) return;
+      const seen = new Set();
+      for (const npc of npcs) {
+        if (!Number.isFinite(npc.lat) || !Number.isFinite(npc.lon)) continue;
+        const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        seen.add(npc.id);
+        let marker = npcMarkers.get(npc.id);
+        if (!marker) {
+          marker = new maplibregl.Marker({ element: makeNpcMarkerEl(npc), anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+          npcMarkers.set(npc.id, marker);
+        } else {
+          marker.setLngLat([lon, lat]);
+          const el = makeNpcMarkerEl(npc);
+          marker.getElement().replaceWith(el);
+          marker.remove();
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+          npcMarkers.set(npc.id, marker);
+        }
+      }
+      for (const [id, marker] of npcMarkers.entries()) {
+        if (!seen.has(id)) { try { marker.remove(); } catch {} npcMarkers.delete(id); }
+      }
+    }
+
+    function startNpcWander() {
+      if (npcWanderTimer) return;
+      npcWanderTimer = setInterval(() => {
+        let changed = false;
+        const now = Date.now();
+        for (const npc of npcs) {
+          if (npc.mode !== 'wander') {
+            if (npc.renderLat !== undefined || npc.renderLon !== undefined) { npc.renderLat = npc.lat; npc.renderLon = npc.lon; changed = true; }
+            continue;
+          }
+          if (!Number.isFinite(npc.renderLat)) npc.renderLat = npc.lat;
+          if (!Number.isFinite(npc.renderLon)) npc.renderLon = npc.lon;
+          if (!npc._nextMoveAt || now >= npc._nextMoveAt) {
+            const r = Math.max(5, Number(npc.wanderRadiusM) || 30);
+            const ang = Math.random() * Math.PI * 2;
+            const dist = Math.random() * r;
+            const target = offsetLatLon(npc.lat, npc.lon, Math.cos(ang) * dist, Math.sin(ang) * dist);
+            npc._targetLat = target.lat;
+            npc._targetLon = target.lon;
+            npc._moveDuration = 1500 + Math.random() * 2500;
+            npc._moveStart = now;
+            npc._startLat = npc.renderLat;
+            npc._startLon = npc.renderLon;
+            npc._nextMoveAt = now + npc._moveDuration + 800 + Math.random() * 2000;
+          }
+          if (npc._targetLat != null && now <= (npc._moveStart + npc._moveDuration)) {
+            const t = Math.max(0, Math.min(1, (now - npc._moveStart) / npc._moveDuration));
+            const ease = t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t+2,2)/2;
+            npc.renderLat = npc._startLat + (npc._targetLat - npc._startLat) * ease;
+            npc.renderLon = npc._startLon + (npc._targetLon - npc._startLon) * ease;
+            changed = true;
+          }
+        }
+        if (changed) renderNpcs();
+      }, 200);
+    }
+
+    async function loadNpcs() {
+      try {
+        const res = await fetch('/api/map-objects/npcs');
+        const data = await res.json();
+        npcs = Array.isArray(data.npcs) ? data.npcs : [];
+        for (const npc of npcs) { npc.renderLat = npc.lat; npc.renderLon = npc.lon; }
+        renderNpcs();
+        startNpcWander();
+        if (npcs.length) addLog(`Loaded ${npcs.length} NPC(s) on the map.`);
+      } catch (e) {
+        console.warn('Failed to load NPCs', e);
+      }
+    }
+
     function clearRoute() {
       if (destinationMarker) { destinationMarker.remove(); destinationMarker = null; }
       currentRouteCoords = [];
@@ -499,6 +1373,16 @@
 
     async function routeToDestination(destLat, destLon) {
       if (!player) return;
+      // If drone sim is active, confine player movement to the active yellow world area.
+      if (droneSim && (droneSim.worldPath || droneSim.worldName)) {
+        const world = worldFootprints.find(w => (droneSim.worldPath && w.path === droneSim.worldPath) || (droneSim.worldName && w.name === droneSim.worldName));
+        if (world && world.footprint && !pointInPolygon(destLon, destLat, world.footprint)) {
+          addLog('Movement blocked: player cannot leave the yellow map area while drone simulator is active.', 'warn');
+          setHint('Drone simulator active: stay inside the yellow map area (stop simulator to leave).');
+          setStatus('Movement blocked');
+          return;
+        }
+      }
       const start = `${player.lon},${player.lat}`;
       const end = `${destLon},${destLat}`;
       // Support both base URL (https://host) and full profile base (https://host/routed-foot/route/v1/driving)
@@ -552,6 +1436,7 @@
           clearRoute();
           drawFog();
           updateFlyDroneButton();
+          checkQuestNpcProximity();
           setStatus('Arrived');
           setHint('Destination reached. Select the player and click another destination to move again.');
           addLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
@@ -572,6 +1457,7 @@
             updateRouteLine(remainingCoords);
             drawFog();
             updateFlyDroneButton();
+            checkQuestNpcProximity();
             break;
           }
           remaining -= seg.d;
@@ -599,6 +1485,10 @@
         console.warn('Failed to load world footprints', e);
         worldFootprints = [];
       }
+      // Redraw so world outlines (drawn above fog on route canvas) appear.
+      try { if (map) drawFog(); } catch {}
+      try { updateExploredStat(); } catch {}
+      try { renderQuestLog(); } catch {}
     }
 
     function addWorldFootprints() {
@@ -627,6 +1517,8 @@
     function ensureMap(centerLat, centerLon) {
       if (map) {
         map.jumpTo({ center: [centerLon, centerLat], zoom: 16 });
+        renderStoryNpcs();
+        renderDroneMarker();
         return;
       }
       map = new maplibregl.Map({
@@ -650,13 +1542,17 @@
       });
       map.addControl(new maplibregl.NavigationControl(), 'top-right');
       map.on('load', () => {
-        addWorldFootprints();
-        renderPlayer();
-        drawFog();
+        try { addWorldFootprints(); } catch (e) { console.warn(e); }
+        try { if (player) ensureStoryNpcs(); } catch (e) { console.warn(e); }
+        try { renderPlayer(); } catch (e) { console.warn(e); }
+        try { renderStoryNpcs(); } catch (e) { console.warn(e); }
+        try { renderDroneMarker(); } catch (e) { console.warn(e); }
+        try { drawFog(); } catch (e) { console.warn(e); }
+        try { drawRouteOverlay(); } catch (e) { console.warn(e); }
       });
-      map.on('move', drawFog);
-      map.on('resize', drawFog);
-      map.on('zoom', drawFog);
+      map.on('move', () => { drawFog(); updateNpcDialogBubble(); });
+      map.on('resize', () => { drawFog(); updateNpcDialogBubble(); });
+      map.on('zoom', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('click', async (e) => {
         if (suppressNextMapClick) { suppressNextMapClick = false; return; }
         if (selectMode) return;
@@ -808,9 +1704,14 @@
       renderPlayer();
       addWorldFootprints();
       maybeAddExploredPoint(lat, lon);
+      ensureStoryNpcs();
       setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
       drawFog();
+      drawRouteOverlay();
+      startDronePosePolling();
+      updateExploredStat();
       updateFlyDroneButton();
+      loadNpcs();
       setStatus(`Ready (${lat.toFixed(5)}, ${lon.toFixed(5)})`);
       setHint('Player placed. Click the player to select it, then click the map to calculate a route and move.');
       document.getElementById('latInput').value = lat.toFixed(6);
@@ -853,10 +1754,43 @@
 
     selectModeBtn.addEventListener('click', () => setSelectMode(!selectMode));
 
+
+    stopSimBtn.addEventListener('click', async () => {
+      stopSimBtn.disabled = true;
+      addLog('Stopping simulation...');
+      try {
+        const res = await fetch('/api/stop-simulation', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Stop simulation failed');
+        // Clear drone/sim state
+        droneSim = null;
+        if (droneMarker) { try { droneMarker.remove(); } catch {} droneMarker = null; }
+        stopDroneControlUi();
+        updateSimButtons();
+        updateFlyDroneButton();
+        drawFog();
+        drawRouteOverlay();
+        setStatus('Simulation stopped');
+        setHint('Simulation stopped. You can move outside the yellow area again.');
+        addLog('Simulation stopped. Gazebo/drone/walker containers taken down.', 'good');
+      } catch (e) {
+        addLog(`Stop simulation failed: ${e.message}`, 'warn');
+        setStatus('Stop simulation failed');
+      } finally {
+        stopSimBtn.disabled = false;
+      }
+    });
+
     flyDroneBtn.addEventListener('click', async () => {
       const worldPath = flyDroneBtn.dataset.worldPath;
       const worldName = flyDroneBtn.dataset.worldName || worldPath;
       if (!worldPath || !player) return;
+      if (!gameState.droneOwned) {
+        addLog('You need to buy a drone from store first.', 'warn');
+        setHint('You need to buy a drone from store first.');
+        updateFlyDroneButton();
+        return;
+      }
       flyDroneBtn.disabled = true;
       setStatus(`Starting Gazebo world ${worldName}...`);
       addLog(`Fly drone requested in ${worldName}. Starting Gazebo world container...`, 'warn');
@@ -873,6 +1807,18 @@
         addLog(`Ground Z: ${gz}. Drone spawn requested at local (${Number(data.local?.x).toFixed(2)}, ${Number(data.local?.y).toFixed(2)}, ${Number(data.local?.z).toFixed(2)}).`, 'good');
         setStatus(`Drone spawning in ${worldName}`);
         setHint(`Drone spawn requested in ${worldName}. Gazebo/drone containers are starting.`);
+        // mark drone sim active immediately (confines player to yellow area)
+        droneSim = {
+          droneId: data?.spawnResult?.droneId || null,
+          instance: data?.spawnResult?.instance ?? null,
+          model: data?.spawnResult?.model || 'x500_mono_cam',
+          lat: player.lat, lon: player.lon, heading: 0,
+          worldName: data?.world?.name || worldName,
+          worldPath: data?.world?.path || worldPath,
+        };
+        renderDroneMarker();
+        startDronePosePolling();
+        updateSimButtons();
         addLogAction('Control drone', () => { void startDroneControl(); });
       } catch (err) {
         console.error(err);
@@ -890,6 +1836,28 @@
     document.getElementById('modalCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('modalLat').value, document.getElementById('modalLon').value));
     document.getElementById('useCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('latInput').value, document.getElementById('lonInput').value));
 
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => { try { if (map) { map.resize(); drawFog(); drawRouteOverlay(); } } catch {} }, 250);
+    });
+
+    document.getElementById('buyDroneBtn').addEventListener('click', () => {
+      if (gameState.droneOwned) return;
+      const pct = getExploredPct();
+      if (pct < DRONE_COST_PCT) {
+        addLog(`Not enough explored map to buy drone (${pct.toFixed(1)}% / ${DRONE_COST_PCT.toFixed(1)}%).`, 'warn');
+        updateStoreUi();
+        return;
+      }
+      gameState.droneOwned = true;
+      saveGameState();
+      updateStoreUi();
+      addLog('Scout Drone purchased! You can now fly drones in yellow map areas.', 'good');
+    });
+
+    loadGameState();
+    updateExploredStat();
+    updateSimButtons();
+
     // --- Drone control (video + virtual joysticks) ---
     const videoPanel = document.getElementById('videoPanel');
     const videoFeed = document.getElementById('videoFeed');
@@ -901,9 +1869,28 @@
     let manualControlTimer = null;
     const stickState = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } }; // -1..1
 
+    function resetJoysticks() {
+      stickState.left.x = 0; stickState.left.y = 0;
+      stickState.right.x = 0; stickState.right.y = 0;
+      const sl = document.getElementById('stickLeft');
+      const sr = document.getElementById('stickRight');
+      if (sl) { sl.style.left = '47px'; sl.style.top = '47px'; }
+      if (sr) { sr.style.left = '47px'; sr.style.top = '47px'; }
+    }
+
     function showControlUi(show) {
       videoPanel.style.display = show ? 'block' : 'none';
       joysticks.style.display = show ? 'flex' : 'none';
+      if (show) resetJoysticks();
+    }
+
+    function stopDroneControlUi() {
+      controlActive = false;
+      if (manualControlTimer) { clearInterval(manualControlTimer); manualControlTimer = null; }
+      resetJoysticks();
+      showControlUi(false);
+      try { videoFeed.removeAttribute('src'); videoFeed.load(); } catch {}
+      videoStatus.textContent = 'offline';
     }
 
     async function startDroneControl() {
@@ -933,11 +1920,12 @@
       manualControlTimer = setInterval(async () => {
         if (!controlActive) return;
         // Mode 2:
-        // left Y: throttle up = positive (0..1000)
-        // left X: yaw
-        // right Y: pitch (up = forward = positive X in MANUAL_CONTROL)
-        // right X: roll
-        const throttle = Math.round(((-stickState.left.y) + 1) / 2 * 1000); // -1(up)..1(down) => 1000..0
+        // Mode 2:
+        // left Y: throttle up = positive (0..1000), centered = 50%
+        // left X: yaw (auto-centers)
+        // right Y: pitch (auto-centers)
+        // right X: roll (auto-centers)
+        const throttle = Math.round(((-stickState.left.y) + 1) / 2 * 1000); // -1(up)=1000, 0(center)=500, 1(down)=0
         const yaw = Math.round(stickState.left.x * 1000);
         const pitch = Math.round((-stickState.right.y) * 1000); // up = forward
         const roll = Math.round(stickState.right.x * 1000);
@@ -988,20 +1976,18 @@
       function end(e) {
         if (!active || (pointerId !== null && e.pointerId !== pointerId)) return;
         active = false; pointerId = null;
-        // spring back: yaw/roll/pitch spring to center, throttle stays
-        if (opts.stickyY) {
-          setStick(0, stickState[key].y);
-        } else {
-          setStick(0, 0);
-        }
+        // Auto-center both axes on release (fixes stuck throttle/yaw stick).
+        setStick(0, 0);
       }
       container.addEventListener('pointerup', end);
       container.addEventListener('pointercancel', end);
-      setStick(0, opts.initialY ?? 0);
+      container.addEventListener('lostpointercapture', () => { active = false; pointerId = null; setStick(0, opts.restY ?? 0); });
+      setStick(0, opts.restY ?? 0);
     }
 
-    setupJoystick('joyLeft', 'stickLeft', 'left', { stickyY: true, initialY: 1 }); // throttle starts down (0)
-    setupJoystick('joyRight', 'stickRight', 'right', { stickyY: false, initialY: 0 });
+    // Both sticks auto-center on release.
+    setupJoystick('joyLeft', 'stickLeft', 'left', { stickyY: false, initialY: 0, restY: 0 });
+    setupJoystick('joyRight', 'stickRight', 'right', { stickyY: false, initialY: 0, restY: 0 });
 
     armBtn.addEventListener('click', async () => {
       try { await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:true}) }); addLog('Arm command sent.','warn'); } catch (e) { addLog('Arm failed: '+e.message,'warn'); }
@@ -1069,5 +2055,6 @@
 
     boot();
   </script>
+  </div>
 </body>
 </html>
