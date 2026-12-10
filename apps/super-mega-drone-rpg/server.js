@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, rename
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import { startGazeboWorldContainer } from './gazebo.js';
 import dgram from 'node:dgram';
 import * as mavlink from './mavlink.js';
@@ -254,14 +255,24 @@ async function getGroundZAt(worldSdf, x, y) {
   const script = path.resolve(here, '../../tools/world_raycast_down.py');
   const result = await runPythonJson(script, [worldSdf, '--x', String(x), '--y', String(y), '--z', String(highest.highestZ + 10), '--json']);
   const intersections = Array.isArray(result.intersections) ? result.intersections : [];
+  // For spawn ground we prefer the lowest intersection (actual terrain/ground), not first hit (which may be a roof/canopy).
+  let groundHit = null;
+  if (intersections.length) {
+    groundHit = intersections.reduce((best, hit) => {
+      const z = Number(hit?.z);
+      if (!Number.isFinite(z)) return best;
+      if (!best || z < Number(best.z)) return hit;
+      return best;
+    }, null);
+  }
   return {
     ok: Boolean(result.ok),
     x, y,
     highestWorldZ: highest.highestZ,
     highestWorldZSource: highest.source,
     originZ: Number(result.originZ),
-    groundZ: intersections.length ? Number(intersections[0].z) : null,
-    source: intersections.length ? intersections[0].source : null,
+    groundZ: groundHit ? Number(groundHit.z) : null,
+    source: groundHit ? groundHit.source : null,
     intersections,
     warnings: [...(highest.warnings || []), ...(result.warnings || [])],
     error: result.ok ? null : (result.error || 'No downward intersection found below origin.'),
@@ -353,7 +364,7 @@ async function waitForGazeboReady(worldName, timeoutMs = 120000) {
   while (Date.now() < deadline) {
     try {
       const out = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc',
-        `source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true; source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true; gz service -i -s /world/${worldName}/scene/info >/dev/null 2>&1 && echo ready || true`
+        `export GZ_PARTITION=${shellQuote(config.gzPartition)}; source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true; source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true; gz service -i -s /world/${worldName}/scene/info >/dev/null 2>&1 && echo ready || true`
       ], { timeoutMs: 10000 });
       if (out.includes('ready')) return true;
     } catch {}
@@ -368,9 +379,10 @@ function shellQuote(value) {
 
 async function removeGazeboModel(worldName, modelName) {
   const cmd = [
+    `export GZ_PARTITION=${shellQuote(config.gzPartition)}`,
     'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true',
     'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true',
-    `gz service -s /world/${worldName}/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(`type: 2, name: "${modelName}"`)}`
+    `gz service -s /world/${worldName}/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(`type: 2, name: \"${modelName}\"`)}`
   ].join('; ');
   try { await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd], { timeoutMs: 15000 }); } catch {}
 }
@@ -380,8 +392,9 @@ async function runGazeboSpawn(worldName, modelName, model, x, y, z, yawRad = 0) 
   const halfYaw = yawRad / 2;
   const qz = Math.sin(halfYaw);
   const qw = Math.cos(halfYaw);
-  const request = `sdf_filename: "${modelPath}", name: "${modelName}", pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { z: ${qz} w: ${qw} } }`;
+  const request = `sdf_filename: \"${modelPath}\", name: \"${modelName}\", pose: { position: { x: ${x} y: ${y} z: ${z} } orientation: { z: ${qz} w: ${qw} } }`;
   const cmd = [
+    `export GZ_PARTITION=${shellQuote(config.gzPartition)}`,
     'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true',
     'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true',
     `gz service -s /world/${worldName}/create --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(request)}`
@@ -525,6 +538,21 @@ let controlHeartbeatTimer = null;
 let videoBridgeProcess = null;
 const controlClients = new Set();
 
+// Global event-log chat (used when no active drone/PX4 shell connection).
+const chatClients = new Set(); // SSE response objects
+let chatNextId = 1;
+const chatHistory = []; // {id, at, name, text}
+const CHAT_HISTORY_MAX = 200;
+
+function broadcastChat(msg) {
+  chatHistory.push(msg);
+  while (chatHistory.length > CHAT_HISTORY_MAX) chatHistory.shift();
+  const data = `data: ${JSON.stringify(msg)}\n\n`;
+  for (const res of chatClients) {
+    try { res.write(data); } catch { try { chatClients.delete(res); } catch {} }
+  }
+}
+
 function buildManualControl(x, y, z, r, buttons = 0, target = 1) {
   // MANUAL_CONTROL (69): x,y,z,r int16, buttons uint16, target uint8
   const buf = Buffer.alloc(11);
@@ -579,18 +607,22 @@ function sendArmDisarm(arm) {
 
 function sendControlMavlink(msgId, payload) {
   if (!activeDrone) return;
+  sendControlMavlinkToPort(msgId, payload, activeDrone.mavlinkCommandPort, { preferTelemetrySocket: true });
+}
+
+function sendControlMavlinkToPort(msgId, payload, port, opts = {}) {
+  if (!activeDrone || !port) return;
   const frame = mavlink.encodeFrame(msgId, payload, 255, 0, controlSeq & 0xff);
   controlSeq = (controlSeq + 1) & 0xff;
-  // Prefer telemetry client's socket so PX4 keeps streaming telemetry to one address.
-  const sock = activeDroneTelemetry?.socket || controlSocket;
-  if (!activeDroneTelemetry?.socket) {
-    if (!controlSocket) {
-      controlSocket = dgram.createSocket('udp4');
-      try { controlSocket.bind(0); } catch {}
-    }
+  const preferTelemetrySocket = opts.preferTelemetrySocket !== false;
+  if (!controlSocket) {
+    controlSocket = dgram.createSocket('udp4');
+    try { controlSocket.bind(0); } catch {}
   }
-  const useSock = activeDroneTelemetry?.socket || controlSocket;
-  try { useSock.send(frame, 0, frame.length, activeDrone.mavlinkCommandPort, '127.0.0.1'); } catch (e) { console.warn('[smdr] mavlink send failed:', e.message); }
+  // For the DM link, prefer telemetry client's socket so PX4 streams to the port we're already bound to.
+  // For other links (e.g. primary QGC link), use controlSocket to avoid confusing the DM link's reply port.
+  const useSock = (preferTelemetrySocket && activeDroneTelemetry?.socket) ? activeDroneTelemetry.socket : controlSocket;
+  try { useSock.send(frame, 0, frame.length, port, '127.0.0.1'); } catch (e) { console.warn('[smdr] mavlink send failed:', e.message); }
 }
 
 function startControlHeartbeat() {
@@ -598,8 +630,27 @@ function startControlHeartbeat() {
   controlHeartbeatTimer = setInterval(() => {
     try {
       sendControlMavlink(mavlink.MAV_MSG_ID.HEARTBEAT, mavlink.buildHeartbeat(255, 0));
+      // Also heartbeat on PX4's primary GCS MAVLink link so PX4 preflight sees a GCS
+      // even if the DM link is unavailable/misconfigured.
+      if (activeDrone?.mavlinkPrimaryCommandPort) {
+        sendControlMavlinkToPort(mavlink.MAV_MSG_ID.HEARTBEAT, mavlink.buildHeartbeat(255, 0), activeDrone.mavlinkPrimaryCommandPort, { preferTelemetrySocket: false });
+      }
     } catch {}
   }, 1000);
+}
+
+async function sendPx4ShellCommand(command) {
+  if (!activeDrone) throw new Error('No active drone');
+  const port = 9999 + Number(activeDrone.instance) * 10;
+  const payload = String(command || '').endsWith('\n') ? String(command) : `${String(command)}\n`;
+  await new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.end(payload, 'utf8');
+    });
+    const timeout = setTimeout(() => { try { socket.destroy(); } catch {} reject(new Error(`Timed out sending PX4 command on 127.0.0.1:${port}`)); }, 3000);
+    socket.on('close', () => { clearTimeout(timeout); resolve(); });
+    socket.on('error', (error) => { clearTimeout(timeout); reject(new Error(`PX4 command failed on 127.0.0.1:${port}: ${error.message}`)); });
+  });
 }
 
 function stopControlHeartbeat() {
@@ -744,6 +795,39 @@ const { server, protocol } = await createWebServer({
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, { osrmUrl: config.osrmUrl });
     }
+    if (req.method === 'GET' && url.pathname === '/api/chat/events') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        'connection': 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      res.write(`: connected\n\n`);
+      // Send recent history so newly opened clients see context.
+      for (const msg of chatHistory.slice(-50)) {
+        try { res.write(`data: ${JSON.stringify(msg)}\n\n`); } catch {}
+      }
+      chatClients.add(res);
+      req.on('close', () => { chatClients.delete(res); try { res.end(); } catch {} });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/chat/send') {
+      try {
+        // Chat is only available when no drone/PX4 shell connection is active.
+        if (activeDrone) {
+          return sendJson(res, 409, { error: 'Chat disabled while drone/PX4 session is active' });
+        }
+        const payload = await readJsonBody(req);
+        const text = String(payload.text || '').trim().slice(0, 500);
+        if (!text) return sendJson(res, 400, { error: 'text required' });
+        const name = String(payload.name || 'Player').trim().slice(0, 32) || 'Player';
+        const msg = { id: chatNextId++, at: new Date().toISOString(), name, text };
+        broadcastChat(msg);
+        return sendJson(res, 200, { ok: true, msg });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/api/world-footprints') {
       try {
         const worlds = scanWorldFootprints();
@@ -814,6 +898,17 @@ const { server, protocol } = await createWebServer({
       try {
         const stopped = await stopSimulation();
         return sendJson(res, 200, { ok: true, stopped });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/control/px4-command') {
+      try {
+        const payload = await readJsonBody(req);
+        const command = String(payload.command || '').trim();
+        if (!command) return sendJson(res, 400, { error: 'command required' });
+        await sendPx4ShellCommand(command);
+        return sendJson(res, 200, { ok: true });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }
@@ -920,13 +1015,16 @@ const { server, protocol } = await createWebServer({
         activeDrone = {
           droneId, instance, model, x, y, z,
           videoOutputPort: videoBridgeOutputPort,
-          mavlinkCommandPort: 18600 + instance * 10,
-          mavlinkReceivePort: 14600 + instance * 10,
+          mavlinkCommandPort: 18600 + instance * 10,        // DM/SMDR MAVLink link (PX4 listens)
+          mavlinkReceivePort: 14600 + instance * 10,        // DM/SMDR MAVLink link (PX4 streams to)
+          mavlinkPrimaryCommandPort: 18571 + instance * 10, // PX4 primary (QGC) link listen port
           worldName: world.name,
           worldPath: world.path,
         };
         activeDronePose = { x, y, z, lat, lon, heading: 0, updatedAt: new Date().toISOString() };
         startActiveDroneTelemetry(activeDrone).catch((e) => console.warn('[smdr] telemetry start failed:', e.message));
+        // Start GCS heartbeats immediately so PX4 preflight passes once the link is up.
+        startControlHeartbeat();
 
         return sendJson(res, 200, { ok: true, world: { name: world.name, path: world.path }, local: { x, y, z }, groundZ, gazeboResult, spawnResult, control: getControlStatus() });
       } catch (error) {

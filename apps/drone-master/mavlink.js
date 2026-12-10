@@ -220,11 +220,11 @@ function decodeFrames(buffer) {
 
 function buildHeartbeat(sysId, compId) {
   const p = Buffer.allocUnsafe(12);
-  p[0] = 0; // type: generic
-  p[1] = 0; // autopilot: invalid
+  p[0] = 6; // MAV_TYPE_GCS (ground control station) — required for PX4 preflight GCS-connection check
+  p[1] = 8; // MAV_AUTOPILOT_INVALID
   p[2] = 0; // base_mode
   p.writeUInt32LE(0, 3); // custom_mode
-  p[7] = 0; // system_status
+  p[7] = 4; // MAV_STATE_ACTIVE
   p.writeUInt32LE(3, 8); // mavlink_version = 3 (v2)
   return p;
 }

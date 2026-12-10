@@ -177,6 +177,10 @@
             </div>
           </div>
           <div id="consoleLog" class="console-log" aria-live="polite"></div>
+          <div style="padding:10px 12px;border-top:1px solid #244448;display:flex;gap:8px;align-items:center;">
+            <input id="px4CmdInput" type="text" placeholder="PX4 command (after Control drone)..." style="flex:1;min-width:0;background:#081417;color:#e7f3ef;border:1px solid #2a565d;border-radius:8px;padding:8px 10px;font-size:12px;" />
+            <button id="px4CmdSend" type="button" style="padding:8px 10px;font-size:12px;">Send</button>
+          </div>
         </aside>
       </div>
       <div class="hint" id="hint">Share your location or enter coordinates to place the player. Then select the player and click a destination on the map.</div>
@@ -360,15 +364,16 @@
           ],
           quest: {
             id: 'explore_yellow_area',
-            title: 'Explore the Yellow Area',
-            description: 'Explore the yellow map area until there are no black unexplored areas inside the yellow map boundary.',
+            title: 'Explore Oulu Market Square',
+            description: 'Explore the Oulu Market Square yellow map area until there are no black unexplored areas inside its boundary.',
             type: 'explore_yellow_area',
+            worldName: 'Oulu_market_square',
             promptYesNo: true,
             accepted: false,
             completed: false,
             completionDialogSeen: false,
             completionDialogLines: [
-              'You explored the entire yellow area!',
+              'You explored the entire Oulu Market Square area!',
               'Thank you for your help.'
             ],
           },
@@ -390,10 +395,33 @@
       return !!(npc && npc.quest && !npc.quest.accepted && !npc.quest.completed && idx === npc.dialogLines.length - 1 && npc.quest.promptYesNo);
     }
 
-    function getWorldExploredProgress() {
-      const pct = getExploredWorldPct();
-      const km2 = getExploredKm2();
-      const totalKm2 = getWorldTotalKm2();
+    function getWorldTotalKm2ForWorld(worldName) {
+      const totalM2 = (worldFootprints || [])
+        .filter(w => !worldName || w.name === worldName || w.path === worldName || (w.path||'').includes(worldName))
+        .reduce((sum, w) => sum + geometryAreaM2(w.footprint), 0);
+      return totalM2 / 1_000_000;
+    }
+
+    function getExploredKm2ForWorld(worldName) {
+      const cellM = (typeof EXPLORE_SAMPLE_M === 'number') ? EXPLORE_SAMPLE_M : 25;
+      const sampleAreaM2 = cellM * cellM;
+      const points = Array.isArray(exploredPoints) ? exploredPoints : [];
+      const footprints = (worldFootprints || []).filter(w => !worldName || w.name === worldName || w.path === worldName || (w.path||'').includes(worldName));
+      if (!footprints.length) return getExploredKm2();
+      let count = 0;
+      for (const p of points) {
+        if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+        let inside = false;
+        for (const w of footprints) { if (pointInPolygon(p.lon, p.lat, w.footprint)) { inside = true; break; } }
+        if (inside) count++;
+      }
+      return (count * sampleAreaM2) / 1_000_000;
+    }
+
+    function getWorldExploredProgress(worldName = null) {
+      const totalKm2 = worldName ? getWorldTotalKm2ForWorld(worldName) : getWorldTotalKm2();
+      const km2 = worldName ? getExploredKm2ForWorld(worldName) : getExploredKm2();
+      const pct = totalKm2 > 0 ? Math.max(0, Math.min(100, (km2 / totalKm2) * 100)) : null;
       return { pct, km2, totalKm2 };
     }
 
@@ -409,9 +437,10 @@
       const renderQ = (n, done) => {
         let progressHtml = '';
         if (n.quest.type === 'map_entire_world' || n.quest.type === 'explore_yellow_area') {
-          const p = getWorldExploredProgress();
+          const p = getWorldExploredProgress(n.quest.worldName || null);
           const pctText = p.pct === null ? `${p.km2.toFixed(3)} km² explored` : `${p.pct.toFixed(2)}% explored`;
-          const detail = p.totalKm2 > 0 ? `${p.km2.toFixed(3)} / ${p.totalKm2.toFixed(3)} km² of world` : `${p.km2.toFixed(3)} km² explored`;
+          const label = n.quest.worldName ? `${n.quest.worldName}` : 'world';
+          const detail = p.totalKm2 > 0 ? `${p.km2.toFixed(3)} / ${p.totalKm2.toFixed(3)} km² of ${label}` : `${p.km2.toFixed(3)} km² explored`;
           progressHtml = `
             <div style="margin-top:8px;">
               <div style="font-size:13px;color:#7ee0a3;font-weight:700;">${escapeHtml(pctText)}</div>
@@ -629,13 +658,14 @@
       for (const npc of storyNpcs) renderStoryNpc(npc);
     }
 
-    function isWorldAreaExplored() {
+    function isWorldAreaExplored(worldName = null) {
       // Consider yellow/world footprint areas explored when no sampled cell inside them remains unrevealed.
       // Approximation: sample grid points inside each footprint and ensure each is within explored radius of a revealed point.
-      if (!Array.isArray(worldFootprints) || worldFootprints.length === 0) return false;
+      const footprints = (worldFootprints || []).filter(w => !worldName || w.name === worldName || w.path === worldName || (w.path||'').includes(worldName));
+      if (!footprints.length) return false;
       const radiusM = (typeof EXPLORED_RADIUS_M === 'number') ? EXPLORED_RADIUS_M : 120;
       const stepM = 60; // sample spacing
-      for (const w of worldFootprints) {
+      for (const w of footprints) {
         const ring = w?.footprint?.coordinates?.[0];
         if (!Array.isArray(ring) || ring.length < 3) continue;
         let minLon=Infinity,maxLon=-Infinity,minLat=Infinity,maxLat=-Infinity;
@@ -672,7 +702,7 @@
         const q = npc.quest;
         if (!q || !q.accepted || q.completed) continue;
         if (q.type === 'explore_yellow_area') {
-          if (isWorldAreaExplored()) {
+          if (isWorldAreaExplored(q.worldName || null)) {
             q.completed = true;
             changed = true;
             addLog(`Quest completed: ${q.title}`, 'good');
@@ -1820,6 +1850,8 @@
         startDronePosePolling();
         updateSimButtons();
         addLogAction('Control drone', () => { void startDroneControl(); });
+        // Auto-start control/video so feed appears without extra click.
+        void startDroneControl();
       } catch (err) {
         console.error(err);
         addLog(`Fly drone failed: ${err.message}`, 'warn');
@@ -1835,6 +1867,124 @@
     document.getElementById('geoBtn').addEventListener('click', useBrowserLocation);
     document.getElementById('modalCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('modalLat').value, document.getElementById('modalLon').value));
     document.getElementById('useCoordsBtn').addEventListener('click', () => useManualCoordinates(document.getElementById('latInput').value, document.getElementById('lonInput').value));
+
+    const chatSeenIds = new Set();
+    const chatName = (() => {
+      try {
+        const k = 'smdr.chat.name';
+        const existing = localStorage.getItem(k);
+        if (existing && existing.trim()) return existing.trim().slice(0, 32);
+        const name = `Player-${Math.random().toString(36).slice(2, 6)}`;
+        localStorage.setItem(k, name);
+        return name;
+      } catch {
+        return `Player-${Math.random().toString(36).slice(2, 6)}`;
+      }
+    })();
+
+    function isPx4ConsoleMode() {
+      // PX4 shell mode only when a drone/control session is active.
+      return !!controlActive;
+    }
+
+    function updateConsoleInputMode() {
+      const input = document.getElementById('px4CmdInput');
+      if (!input) return;
+      input.placeholder = isPx4ConsoleMode()
+        ? 'PX4 command (drone control active)...'
+        : 'Global chat (no drone/PX4 session)...';
+      if (!isPx4ConsoleMode()) flushPendingChatMessages();
+    }
+
+    async function sendPx4ConsoleCommand() {
+      const input = document.getElementById('px4CmdInput');
+      const text = (input?.value || '').trim();
+      if (!text) return;
+
+      if (!isPx4ConsoleMode()) {
+        // Global chat mode (no active drone/PX4 shell connection).
+        try {
+          const res = await fetch('/api/chat/send', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: chatName, text })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Chat send failed');
+          if (input) input.value = '';
+        } catch (e) {
+          addLog(`Chat failed: ${e.message}`, 'warn');
+        }
+        return;
+      }
+
+      addLog(`pxh> ${text}`);
+      try {
+        const res = await fetch('/api/control/px4-command', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ command: text })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Command failed');
+        if (input) input.value = '';
+      } catch (e) {
+        addLog(`PX4 command failed: ${e.message}`, 'warn');
+      }
+    }
+    document.getElementById('px4CmdSend').addEventListener('click', () => { void sendPx4ConsoleCommand(); });
+    document.getElementById('px4CmdInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void sendPx4ConsoleCommand(); }
+    });
+
+    const pendingChatMessages = [];
+
+    function renderChatMessage(msg) {
+      const who = (msg.name || 'Player').toString().slice(0, 32);
+      addLog(`[chat] ${who}: ${msg.text}`);
+    }
+
+    function flushPendingChatMessages() {
+      if (!pendingChatMessages.length) return;
+      if (isPx4ConsoleMode()) return;
+      while (pendingChatMessages.length) {
+        const msg = pendingChatMessages.shift();
+        renderChatMessage(msg);
+      }
+    }
+
+    function initGlobalChat() {
+      try {
+        const es = new EventSource('/api/chat/events');
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (!msg || typeof msg.text !== 'string') return;
+            if (msg.id && chatSeenIds.has(msg.id)) return;
+            if (msg.id) {
+              chatSeenIds.add(msg.id);
+              if (chatSeenIds.size > 1000) {
+                const keep = Array.from(chatSeenIds).slice(-400);
+                chatSeenIds.clear();
+                keep.forEach(id => chatSeenIds.add(id));
+              }
+            }
+            // Show only when no drone/PX4 shell connection is active.
+            if (!isPx4ConsoleMode()) {
+              renderChatMessage(msg);
+            } else {
+              pendingChatMessages.push(msg);
+              if (pendingChatMessages.length > 200) pendingChatMessages.splice(0, pendingChatMessages.length - 200);
+            }
+          } catch {}
+        };
+        es.onerror = () => {
+          // EventSource auto-reconnects; nothing to do.
+        };
+      } catch (e) {
+        console.warn('Chat init failed', e);
+      }
+    }
 
     window.addEventListener('orientationchange', () => {
       setTimeout(() => { try { if (map) { map.resize(); drawFog(); drawRouteOverlay(); } } catch {} }, 250);
@@ -1857,6 +2007,8 @@
     loadGameState();
     updateExploredStat();
     updateSimButtons();
+    updateConsoleInputMode();
+    initGlobalChat();
 
     // --- Drone control (video + virtual joysticks) ---
     const videoPanel = document.getElementById('videoPanel');
@@ -1891,6 +2043,7 @@
       showControlUi(false);
       try { videoFeed.removeAttribute('src'); videoFeed.load(); } catch {}
       videoStatus.textContent = 'offline';
+      updateConsoleInputMode();
     }
 
     async function startDroneControl() {
@@ -1908,6 +2061,7 @@
         videoFeed.onerror = () => { videoStatus.textContent = 'no video'; };
         videoStatus.textContent = 'live';
         startManualControlLoop();
+        updateConsoleInputMode();
         addLog(`Drone control active for ${data.droneId}.`, 'good');
         addLog('Virtual joysticks enabled (Mode 2: left=throttle/yaw, right=pitch/roll).');
       } catch (err) {
