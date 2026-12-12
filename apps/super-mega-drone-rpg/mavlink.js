@@ -78,6 +78,7 @@ const CRC_EXTRA = {
   44: 221, // MISSION_COUNT
   47: 153, // MISSION_ACK
   51: 196, // MISSION_REQUEST_INT
+  69: 243, // MANUAL_CONTROL
   73: 38,  // MISSION_ITEM_INT
   75: 158, // COMMAND_INT
   76: 152, // COMMAND_LONG
@@ -219,13 +220,14 @@ function decodeFrames(buffer) {
 // ---------------------------------------------------------------------------
 
 function buildHeartbeat(sysId, compId) {
-  const p = Buffer.allocUnsafe(12);
-  p[0] = 6; // MAV_TYPE_GCS (ground control station) — required for PX4 preflight GCS-connection check
-  p[1] = 8; // MAV_AUTOPILOT_INVALID
-  p[2] = 0; // base_mode
-  p.writeUInt32LE(0, 3); // custom_mode
+  // HEARTBEAT wire order (common.xml): custom_mode(u32), type(u8), autopilot(u8), base_mode(u8), system_status(u8), mavlink_version(u8)
+  const p = Buffer.alloc(9);
+  p.writeUInt32LE(0, 0); // custom_mode
+  p[4] = 6; // MAV_TYPE_GCS (ground control station) — required for PX4 preflight GCS-connection check
+  p[5] = 8; // MAV_AUTOPILOT_INVALID
+  p[6] = 0; // base_mode
   p[7] = 4; // MAV_STATE_ACTIVE
-  p.writeUInt32LE(3, 8); // mavlink_version = 3 (v2)
+  p[8] = 3; // mavlink_version
   return p;
 }
 

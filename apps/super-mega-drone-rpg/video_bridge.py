@@ -14,34 +14,49 @@ last_frame_at = 0.0
 def capture_loop(port: int):
     global latest_jpeg, last_frame_at
     # H264 RTP from GstCameraSystem/video_text_overlay
-    pipeline = (
-        f"udpsrc port={port} caps=application/x-rtp,media=video,encoding-name=H264,"
-        f"payload=96,clock-rate=90000 ! rtph264depay ! avdec_h264 ! videoconvert ! "
-        f"video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
-    )
-    cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
-    if not cap.isOpened():
-        # fallback: try without explicit caps
-        pipeline2 = (
+    pipelines = [
+        (
+            f"udpsrc port={port} caps=application/x-rtp,media=video,encoding-name=H264,"
+            f"payload=96,clock-rate=90000 ! rtph264depay ! h264parse ! avdec_h264 ! "
+            f"videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
+        ),
+        (
             f"udpsrc port={port} ! application/x-rtp,encoding-name=H264,payload=96 ! "
-            f"rtph264depay ! avdec_h264 ! videoconvert ! appsink drop=true max-buffers=1 sync=false"
-        )
-        cap = cv2.VideoCapture(pipeline2, cv2.CAP_GSTREAMER)
+            f"rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! "
+            f"video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
+        ),
+        (
+            f"udpsrc port={port} ! application/x-rtp,encoding-name=H264 ! "
+            f"rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! appsink drop=true max-buffers=1 sync=false"
+        ),
+    ]
+    idx = 0
+    cap = cv2.VideoCapture(pipelines[idx], cv2.CAP_GSTREAMER)
+    if not cap.isOpened():
+        print(f"[video_bridge] pipeline {idx} failed to open, trying fallback", flush=True)
+        idx = 1
+        cap = cv2.VideoCapture(pipelines[idx], cv2.CAP_GSTREAMER)
     while True:
         if not cap.isOpened():
+            print(f"[video_bridge] capture not open, retrying pipeline {idx}", flush=True)
             time.sleep(1)
-            cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+            idx = (idx + 1) % len(pipelines)
+            cap = cv2.VideoCapture(pipelines[idx], cv2.CAP_GSTREAMER)
             continue
         ok, frame = cap.read()
         if not ok or frame is None:
+            # No frame yet; keep waiting (stream may not have started). Don't spam.
             time.sleep(0.05)
             continue
         ok, jpg = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
         if not ok:
             continue
         with frame_lock:
+            first = latest_jpeg is None
             latest_jpeg = jpg.tobytes()
             last_frame_at = time.time()
+        if first:
+            print(f"[video_bridge] first frame received on udp={port} size={frame.shape[1]}x{frame.shape[0]}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -68,6 +83,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(f'Content-Length: {len(jpg)}\r\n\r\n'.encode())
                 self.wfile.write(jpg)
                 self.wfile.write(b'\r\n')
+                self.wfile.flush()
                 time.sleep(0.05)
         except Exception:
             pass

@@ -202,11 +202,15 @@ async function stopAndRemoveContainer(name) {
       console.warn(`[smdr] stop ${name}: ${error.message}`);
     }
   }
-  try {
-    await runDocker(['rm', '-f', name], { timeoutMs: 30000 });
-  } catch (error) {
-    if (!/No such container|already in progress|removal of container/i.test(error.message || '')) {
-      throw new Error(`Failed to remove existing container ${name}: ${error.message}`);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await runDocker(['rm', '-f', name], { timeoutMs: 30000 });
+      return;
+    } catch (error) {
+      if (/No such container|already in progress|removal of container/i.test(error.message || '')) return;
+      console.warn(`[smdr] rm ${name} attempt ${attempt} failed: ${error.message}`);
+      if (attempt === 2) throw new Error(`Failed to remove existing container ${name}: ${error.message}`);
+      try { await runDocker(['kill', name], { timeoutMs: 10000 }); } catch {}
     }
   }
 }
@@ -397,13 +401,25 @@ async function runGazeboSpawn(worldName, modelName, model, x, y, z, yawRad = 0) 
     `export GZ_PARTITION=${shellQuote(config.gzPartition)}`,
     'source /opt/ros/jazzy/setup.bash >/dev/null 2>&1 || true',
     'source /opt/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh >/dev/null 2>&1 || true',
-    `gz service -s /world/${worldName}/create --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 5000 --req ${JSON.stringify(request)}`
+    `gz service -s /world/${worldName}/create --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean --timeout 10000 --req ${JSON.stringify(request)}`
   ].join('; ');
-  const out = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd], { timeoutMs: 20000 });
-  if (!/data:\s*true/i.test(out)) {
-    throw new Error(`Gazebo did not confirm model creation for ${modelName}: ${(out || '').trim() || 'empty response'}`);
+  let lastOut = '';
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const out = await runDocker(['exec', config.gazeboContainerName, 'bash', '-lc', cmd], { timeoutMs: 30000 });
+      lastOut = (out || '').trim();
+      if (/data:\s*true/i.test(out)) {
+        console.log(`[smdr] Gazebo model spawned: ${modelName} (${model}) at (${x},${y},${z}) (attempt ${attempt})`);
+        return;
+      }
+      console.warn(`[smdr] Spawn attempt ${attempt} not confirmed for ${modelName}: ${lastOut || 'empty response'}`);
+    } catch (err) {
+      lastOut = err.message;
+      console.warn(`[smdr] Spawn attempt ${attempt} failed for ${modelName}: ${err.message}`);
+    }
+    await new Promise(r => setTimeout(r, 2000));
   }
-  console.log(`[smdr] Gazebo model spawned: ${modelName} (${model}) at (${x},${y},${z})`);
+  throw new Error(`Gazebo did not confirm model creation for ${modelName}: ${lastOut || 'empty response'}`);
 }
 
 function gpsToLocal(georef, lat, lon) {
@@ -529,7 +545,8 @@ async function postJson(url, payload) {
   return data;
 }
 
-let activeDrone = null; // { droneId, instance, model, x,y,z, videoOutputPort, mavlinkCommandPort, mavlinkReceivePort, worldName, worldPath }
+let activeDrone = null; // currently selected/controlled drone
+const activeDrones = new Map(); // droneId -> drone object
 let activeDroneTelemetry = null;
 let activeDronePose = null;
 let controlSocket = null;
@@ -722,6 +739,7 @@ async function stopSimulation() {
     if (!/No such container|already in progress|removal of container/i.test(e.message || '')) console.warn('[smdr] rm gazebo:', e.message);
   }
 
+  activeDrones.clear();
   activeDrone = null;
   activeDronePose = null;
   controlSeq = 0;
@@ -776,6 +794,140 @@ async function startActiveDroneTelemetry(drone) {
   await telemetry.start();
   activeDroneTelemetry = telemetry;
   console.log(`[smdr] telemetry client started for ${drone.droneId}`);
+}
+
+const TERRAIN_GENERATOR_URL = process.env.TERRAIN_GENERATOR_URL || 'http://127.0.0.1:8080';
+const generateWorldJobs = new Map(); // id -> job
+
+function long2tile(lon, zoom) { return Math.floor((lon + 180) / 360 * Math.pow(2, zoom)); }
+function lat2tile(lat, zoom) { return Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, zoom)); }
+function tile2long(x, z) { return x / Math.pow(2, z) * 360 - 180; }
+function tile2lat(y, z) { const n = Math.PI - 2 * Math.PI * y / Math.pow(2, z); return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
+function getTileRect(x, y, zoom) { return [[tile2long(x,zoom),tile2lat(y+1,zoom)],[tile2long(x+1,zoom),tile2lat(y+1,zoom)],[tile2long(x+1,zoom),tile2lat(y,zoom)],[tile2long(x,zoom),tile2lat(y,zoom)],[tile2long(x,zoom),tile2lat(y+1,zoom)]]; }
+function ringBbox(r){ let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity; for(const p of r){minX=Math.min(minX,p[0]);maxX=Math.max(maxX,p[0]);minY=Math.min(minY,p[1]);maxY=Math.max(maxY,p[1]);} return {minX,minY,maxX,maxY}; }
+function bboxDisjoint(a,b){ const A=ringBbox(a),B=ringBbox(b); return A.maxX < B.minX || A.minX > B.maxX || A.maxY < B.minY || A.minY > B.maxY; }
+function getTilesForBounds(bounds, zoomLevel) {
+  const { west, south, east, north } = bounds;
+  const coords = [[west,south],[east,south],[east,north],[west,north],[west,south]];
+  const TY = lat2tile(north, zoomLevel);
+  const BY = lat2tile(south, zoomLevel);
+  const LX = long2tile(west, zoomLevel);
+  const RX = long2tile(east, zoomLevel);
+  const tiles = [];
+  for (let y = TY; y <= BY; y++) {
+    for (let x = LX; x <= RX; x++) {
+      const tileRect = getTileRect(x, y, zoomLevel);
+      if (!bboxDisjoint(tileRect, coords)) tiles.push({ x, y, z: zoomLevel });
+    }
+  }
+  return { tiles, polygonCoords: coords };
+}
+
+async function runGenerateWorldJob(jobId, opts) {
+  const job = generateWorldJobs.get(jobId);
+  if (!job) return;
+  const { bounds, mapName, mapboxApiKey = '' } = opts;
+  const zoomLevel = 17;
+  const source = 'https://mt0.google.com/vt?lyrs=s&x={x}&s=&y={y}&z={z}';
+  const gazeboVersion = 'harmonic';
+  const targetHeightmapSize = 'auto';
+  const outputFile = '{z}/{x}/{y}.png';
+  const timestamp = Date.now().toString();
+  const { tiles, polygonCoords } = getTilesForBounds(bounds, zoomLevel);
+  const centerLon = (bounds.west + bounds.east) / 2;
+  const centerLat = (bounds.south + bounds.north) / 2;
+  job.total = tiles.length;
+  job.progress = 0;
+  job.status = 'running';
+  job.message = `Starting generation (${tiles.length} tiles)...`;
+  try {
+    // quick reachability check
+    try {
+      const ping = await fetch(`${TERRAIN_GENERATOR_URL}/task-status`, { signal: AbortSignal.timeout(3000) });
+      void ping;
+    } catch (err) {
+      throw new Error(`Cannot reach terrain-generator service at ${TERRAIN_GENERATOR_URL}. Make sure gazebo-terrain-generator is running (docker compose up -d gazebo-terrain-generator).`);
+    }
+
+    const startData = new FormData();
+    startData.append('maxZoom', String(zoomLevel));
+    startData.append('mapName', mapName);
+    startData.append('outputFile', outputFile);
+    startData.append('timestamp', timestamp);
+    startData.append('polygonVertices', JSON.stringify(polygonCoords));
+    startData.append('launchLocation', `${centerLon},${centerLat}`);
+    startData.append('includeBuildings', 'true');
+    startData.append('includeHelipad', 'false');
+    startData.append('helipadHeight', '0');
+    startData.append('gazeboVersion', gazeboVersion);
+    startData.append('source', source);
+    const startResp = await fetch(`${TERRAIN_GENERATOR_URL}/start-download`, { method: 'POST', body: startData });
+    const startResult = await startResp.json().catch(() => ({}));
+    if (!startResp.ok || startResult.code !== 200) throw new Error(startResult.message || `start-download failed (${startResp.status})`);
+
+    let completed = 0;
+    const concurrency = 6;
+    let idx = 0;
+    async function worker() {
+      while (idx < tiles.length) {
+        const tile = tiles[idx++];
+        const td = new FormData();
+        td.append('x', String(tile.x)); td.append('y', String(tile.y)); td.append('z', String(tile.z));
+        td.append('mapName', mapName); td.append('source', source); td.append('mapboxApiKey', mapboxApiKey || '');
+        try {
+          const resp = await fetch(`${TERRAIN_GENERATOR_URL}/download-tile`, { method: 'POST', body: td });
+          await resp.json().catch(() => ({}));
+        } catch {}
+        completed++;
+        job.progress = completed;
+        job.message = `Downloaded tiles ${completed}/${tiles.length}...`;
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, tiles.length || 1) }, () => worker()));
+
+    job.message = 'Building Gazebo world...';
+    const endData = new FormData();
+    endData.append('mapName', mapName);
+    endData.append('maxZoom', String(zoomLevel));
+    endData.append('polygonVertices', JSON.stringify(polygonCoords));
+    endData.append('includeBuildings', 'true');
+    endData.append('includeHelipad', 'false');
+    endData.append('helipadHeight', '0');
+    endData.append('gazeboVersion', gazeboVersion);
+    endData.append('targetHeightmapSize', targetHeightmapSize);
+    endData.append('mapboxApiKey', mapboxApiKey || '');
+    const endResp = await fetch(`${TERRAIN_GENERATOR_URL}/end-download`, { method: 'POST', body: endData });
+    const endResult = await endResp.json().catch(() => ({}));
+    if (!endResp.ok || endResult.code !== 200) throw new Error(endResult.message || `end-download failed (${endResp.status})`);
+
+    // Poll generator task status until complete
+    for (let i = 0; i < 600; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      let st;
+      try {
+        const r = await fetch(`${TERRAIN_GENERATOR_URL}/task-status`);
+        st = await r.json();
+      } catch { continue; }
+      const s = st?.message?.status || st?.status;
+      const msgs = st?.message?.messages;
+      if (Array.isArray(msgs) && msgs.length) job.message = String(msgs[msgs.length - 1]);
+      if (s === 'failed') {
+        const errMsg = (Array.isArray(msgs) && msgs.filter(Boolean).join(' ')) || st?.error || 'Generation failed';
+        throw new Error(errMsg);
+      }
+      if (s === 'completed') {
+        job.status = 'completed';
+        job.message = `World "${mapName}" generated and installed to simulator assets.`;
+        job.worldName = mapName;
+        return;
+      }
+    }
+    throw new Error('Timed out waiting for terrain generation');
+  } catch (e) {
+    job.status = 'failed';
+    job.error = e.message;
+    job.message = e.message;
+  }
 }
 
 const { server, protocol } = await createWebServer({
@@ -913,11 +1065,39 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message });
       }
     }
+    if (req.method === 'GET' && url.pathname === '/api/drones') {
+      return sendJson(res, 200, {
+        ok: true,
+        activeDroneId: activeDrone?.droneId || null,
+        drones: Array.from(activeDrones.values()).map(d => ({
+          droneId: d.droneId, instance: d.instance, model: d.model, worldName: d.worldName, worldPath: d.worldPath,
+          lat: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lat : null,
+          lon: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lon : null,
+        })),
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/control/select') {
+      try {
+        const payload = await readJsonBody(req);
+        const droneId = String(payload.droneId || '');
+        const d = activeDrones.get(droneId);
+        if (!d) return sendJson(res, 404, { error: 'Drone not found' });
+        activeDrone = d;
+        startControlHeartbeat();
+        try { startVideoBridge(activeDrone.instance); } catch {}
+        return sendJson(res, 200, { ok: true, ...getControlStatus() });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/control/start') {
       try {
         if (!activeDrone) return sendJson(res, 400, { error: 'No active drone. Use Fly drone first.' });
         startControlHeartbeat();
         const video = startVideoBridge(activeDrone.instance);
+        // Prevent PX4 from auto-disarming on ground before the user applies throttle.
+        try { await sendPx4ShellCommand('param set COM_DISARM_PRFLT 0'); } catch {}
         return sendJson(res, 200, { ok: true, ...getControlStatus(), video });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
@@ -944,17 +1124,45 @@ const { server, protocol } = await createWebServer({
       }
     }
     if (req.method === 'GET' && url.pathname === '/api/video-stream') {
-      if (!activeDrone) { res.writeHead(404); res.end('No active drone'); return; }
-      const port = 18080 + activeDrone.instance;
-      const proxyReq = (await import('node:http')).default.request({ hostname: '127.0.0.1', port, path: '/stream', method: 'GET' }, (proxyRes) => {
-        res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+      const instanceParam = Number(url.searchParams.get('instance'));
+      const instance = Number.isFinite(instanceParam) ? instanceParam : (activeDrone?.instance ?? null);
+      if (instance === null) { res.writeHead(404); res.end('No active drone'); return; }
+      const port = 18080 + instance;
+      const http = (await import('node:http')).default;
+      const proxyReq = http.request({ hostname: '127.0.0.1', port, path: '/stream', method: 'GET' }, (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 200, {
+          ...proxyRes.headers,
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          'Pragma': 'no-cache',
+          'Expires': '0',
+          'X-Accel-Buffering': 'no',
+        });
         proxyRes.pipe(res);
       });
       proxyReq.on('error', (e) => { if (!res.headersSent) { res.writeHead(502); res.end(String(e.message)); } });
-      req.on('close', () => { try { proxyReq.destroy(); } catch {} });
+      req.on('close', () => { try { proxyReq.destroy(); } catch {} try { res.end(); } catch {} });
       proxyReq.end();
       return;
     }
+    if (req.method === 'POST' && url.pathname === '/api/prepare-simulation') {
+      try {
+        const payload = await readJsonBody(req);
+        const worldPath = String(payload.worldPath || '');
+        if (!worldPath) return sendJson(res, 400, { error: 'worldPath required' });
+        const worlds = scanWorldFootprints();
+        const world = worlds.find((w) => w.path === worldPath);
+        if (!world) return sendJson(res, 404, { error: `World not found: ${worldPath}` });
+        console.log(`[smdr] Preparing simulation world: ${world.path}`);
+        const gazeboResult = await ensureGazeboWorld(world);
+        console.log(`[smdr] Gazebo world start: ${JSON.stringify(gazeboResult)}`);
+        await waitForGazeboReady(world.name, 120000);
+        return sendJson(res, 200, { ok: true, world: { name: world.name, path: world.path }, gazeboResult });
+      } catch (error) {
+        console.error('[smdr] prepare-simulation failed:', error.message);
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/fly-drone') {
       try {
         const payload = await readJsonBody(req);
@@ -989,7 +1197,7 @@ const { server, protocol } = await createWebServer({
         } catch (err) {
           console.warn('[smdr] Ground raycast failed, using fallback z:', err.message);
         }
-        const spawnHeightAboveGround = 5;
+        const spawnHeightAboveGround = 15;
         const z = groundZ !== null ? groundZ + spawnHeightAboveGround : (Number.isFinite(Number(payload.z)) ? Number(payload.z) : 5);
 
         console.log(`[smdr] Fly drone requested: world=${world.path} gps=(${lat},${lon}) local=(${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}) groundZ=${groundZ}`);
@@ -1010,7 +1218,14 @@ const { server, protocol } = await createWebServer({
         // GstCameraSystem outputs on UDP 5600+instance; video_text_overlay reads VIDEO_INPUT_PORT and forwards to VIDEO_OUTPUT_PORT.
         // SMDR's MJPEG bridge listens on 15600+instance.
         const videoBridgeOutputPort = 15600 + instance; // where SMDR bridge listens
-        const spawnResult = await startPx4Container(instance, model, x, y, z, droneId, 0, { videoOutputPort: videoBridgeOutputPort });
+        let spawnResult;
+        try {
+          spawnResult = await startPx4Container(instance, model, x, y, z, droneId, 0, { videoOutputPort: videoBridgeOutputPort });
+        } catch (err) {
+          // Avoid leaving a spawned-but-uncontrolled model behind on PX4/container start failure.
+          try { await removeGazeboModel(world.name, droneId); } catch {}
+          throw err;
+        }
 
         activeDrone = {
           droneId, instance, model, x, y, z,
@@ -1021,10 +1236,13 @@ const { server, protocol } = await createWebServer({
           worldName: world.name,
           worldPath: world.path,
         };
+        activeDrones.set(droneId, activeDrone);
         activeDronePose = { x, y, z, lat, lon, heading: 0, updatedAt: new Date().toISOString() };
         startActiveDroneTelemetry(activeDrone).catch((e) => console.warn('[smdr] telemetry start failed:', e.message));
         // Start GCS heartbeats immediately so PX4 preflight passes once the link is up.
         startControlHeartbeat();
+        // Start video bridge early so feed is ready when frontend connects.
+        try { startVideoBridge(activeDrone.instance); } catch (e) { console.warn('[smdr] video bridge start failed:', e.message); }
 
         return sendJson(res, 200, { ok: true, world: { name: world.name, path: world.path }, local: { x, y, z }, groundZ, gazeboResult, spawnResult, control: getControlStatus() });
       } catch (error) {
@@ -1032,6 +1250,38 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message });
       }
     }
+    if (req.method === 'POST' && url.pathname === '/api/generate-world') {
+      try {
+        const payload = await readJsonBody(req);
+        const bounds = payload.bounds || {};
+        const west = Number(bounds.west), south = Number(bounds.south), east = Number(bounds.east), north = Number(bounds.north);
+        if (![west,south,east,north].every(Number.isFinite)) return sendJson(res, 400, { error: 'Invalid bounds' });
+        if (east <= west || north <= south) return sendJson(res, 400, { error: 'Invalid bounds (empty area)' });
+        // Prevent absurdly large requests
+        const latSpan = north - south;
+        const lonSpan = east - west;
+        if (latSpan > 0.2 || lonSpan > 0.2) return sendJson(res, 400, { error: 'Selected area is too large. Please draw a smaller box.' });
+        const rawName = String(payload.name || 'rpg_world').trim().slice(0, 64);
+        const mapName = rawName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || `rpg_world_${Date.now()}`;
+        const mapboxApiKey = String(payload.mapboxApiKey || '').trim();
+        const id = `gw_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+        const job = { id, status: 'queued', message: 'Queued...', progress: 0, total: 0, error: null, worldName: mapName };
+        generateWorldJobs.set(id, job);
+        runGenerateWorldJob(id, { bounds: { west, south, east, north }, mapName, mapboxApiKey }).catch((e) => {
+          job.status = 'failed'; job.error = e.message; job.message = e.message;
+        });
+        return sendJson(res, 200, { ok: true, jobId: id, status: job.status });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/generate-world/status') {
+      const id = String(url.searchParams.get('id') || '');
+      const job = generateWorldJobs.get(id);
+      if (!job) return sendJson(res, 404, { error: 'Job not found' });
+      return sendJson(res, 200, { ok: true, job });
+    }
+
     return serveStatic(req, res);
   },
 });

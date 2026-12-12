@@ -311,6 +311,9 @@ def process_end_download(map_name, bounds, zoom_level, dem_resolution, include_b
 			if os.path.isfile(cleanup_path):
 				os.remove(cleanup_path)
 
+		progress("Installing world into simulator assets...")
+		install_world_in_assets(map_name, map_dir)
+
 		task_status["status"] = "completed"
 		task_status["messages"].append("World generated successfully.")
 		print("Gazebo world generation completed successfully.")

@@ -19,9 +19,19 @@ async function stopAndRemoveContainer(name) {
   try { await runDocker(['rm', '-f', name]); } catch {}
 }
 
+async function inspectWorldContainer(name) {
+  try {
+    const out = await runDocker(['inspect', '--format', '{{.State.Running}}|{{index .Config.Labels "com.simulator.world"}}|{{.Id}}', name]);
+    const [running, world, id] = out.trim().split('|');
+    return { exists: true, running: running === 'true', world: world || '', id: (id || '').slice(0, 12) };
+  } catch {
+    return { exists: false, running: false, world: '', id: '' };
+  }
+}
+
 /**
- * Start (or replace) a Gazebo container for a given world.
- * Intended to be reusable by simulator apps that control Gazebo via docker.sock.
+ * Start (or reuse) a Gazebo container for a given world.
+ * Reuses an already-running container when it is serving the same world.
  */
 export async function startGazeboWorldContainer({
   containerName,
@@ -42,6 +52,11 @@ export async function startGazeboWorldContainer({
     throw new Error('hostAssetsPath and hostLogsPath are required to start Gazebo.');
   }
   if (!worldSdf || !worldName) throw new Error('worldSdf and worldName are required.');
+
+  const existing = await inspectWorldContainer(containerName);
+  if (existing.exists && existing.running && existing.world === worldName) {
+    return { containerName, containerId: existing.id, worldName, worldSdf, reused: true };
+  }
 
   await stopAndRemoveContainer(containerName);
 

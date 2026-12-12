@@ -131,6 +131,11 @@
         <label>Longitude <input id="lonInput" type="number" step="any" placeholder="25.4651" /></label>
         <button id="useCoordsBtn" type="button">Use coordinates</button>
         <button id="geoBtn" type="button">Use my location</button>
+        <label>World
+          <select id="worldSelect" style="min-width:220px;">
+            <option value="">Select world…</option>
+          </select>
+        </label>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
@@ -138,6 +143,7 @@
           <canvas id="fogCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4"></canvas>
           <canvas id="routeCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:6"></canvas>
           <button id="selectModeBtn" class="overlay-ui select-btn" type="button">Select box</button>
+          <button id="generateMapBtn" class="overlay-ui" type="button" style="top:96px;left:12px;background:rgba(20,30,60,.92);border-color:#5b7fd6;color:#dbe8ff;font-weight:700;z-index:12;padding:10px 12px;border-radius:10px;">Generate map</button>
 
           <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:52px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12;max-width:240px;">Fly drone</button>
           <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
@@ -154,8 +160,7 @@
             </div>
             <div class="joystick-wrap right">
               <div class="control-bar" style="margin-top:0;margin-bottom:8px;">
-                <button id="armBtn" type="button">Arm</button>
-                <button id="disarmBtn" type="button">Disarm</button>
+                <button id="armActionBtn" type="button">Arm</button>
               </div>
               <div class="joystick-label">Pitch / Roll</div>
               <div class="joystick" id="joyRight"><div class="stick" id="stickRight" style="left:47px;top:47px;"></div></div>
@@ -258,6 +263,7 @@
     const mapStage = document.getElementById('mapStage');
     const selectionBox = document.getElementById('selectionBox');
     const selectModeBtn = document.getElementById('selectModeBtn');
+    const generateMapBtn = document.getElementById('generateMapBtn');
     const flyDroneBtn = document.getElementById('flyDroneBtn');
     const stopSimBtn = document.getElementById('stopSimBtn');
     const locationModal = document.getElementById('locationModal');
@@ -278,6 +284,10 @@
     let npcMarkers = new Map();
     let npcWanderTimer = null;
     let selectMode = false;
+    let generateMapMode = false;
+    let pendingGenerate = null; // { west,south,east,north, centerLat, centerLon }
+    let pendingGenerateMarker = null;
+    let selectedWorldPath = '';
 
     // Fog of war / exploration (also used as store currency)
     const exploredPoints = []; // {lat, lon}
@@ -312,19 +322,43 @@
     function getActiveDialogNpc() { return activeDialogNpcId ? getStoryNpc(activeDialogNpcId) : null; }
 
     // Drone state (when spawned via Fly drone)
-    let droneSim = null; // { droneId, instance, model, lat, lon, heading, worldName, worldPath }
-    let droneMarker = null;
+    let droneSim = null; // currently selected drone
+    const droneSims = new Map(); // droneId -> drone state
+    const droneMarkers = new Map(); // droneId -> marker
     let dronePoseTimer = null;
-    function ensureStoryNpcs() {
+    async function snapToRoad(lat, lon) {
+      try {
+        const base = osrmUrl.replace(/\/$/, '');
+        let url;
+        if (base.includes('/route/v1/')) {
+          // Convert ".../route/v1/<profile>" to ".../nearest/v1/<profile>/<coord>"
+          url = base.replace('/route/v1/', '/nearest/v1/') + `/${lon},${lat}?number=1`;
+        } else {
+          url = `${base}/nearest/v1/foot/${lon},${lat}?number=1`;
+        }
+        const res = await fetch(url);
+        if (!res.ok) return { lat, lon };
+        const data = await res.json();
+        const wp = data?.waypoints?.[0]?.location;
+        if (Array.isArray(wp) && wp.length >= 2 && Number.isFinite(Number(wp[0])) && Number.isFinite(Number(wp[1]))) {
+          return { lat: Number(wp[1]), lon: Number(wp[0]) };
+        }
+      } catch {}
+      return { lat, lon };
+    }
+
+    async function ensureStoryNpcs() {
       if (!player) return;
-      // Starter NPC 200m from player (once)
+      // Starter NPC 200m from player (once), snapped to nearest road so player can route to it.
       if (!getStoryNpc('starter')) {
         const angle = Math.random() * Math.PI * 2;
-        const pos = offsetLatLon(player.lat, player.lon, Math.cos(angle) * 200, Math.sin(angle) * 200);
-        storyNpcs.push(makeStoryNpc({
-          id: 'starter',
-          name: 'Guide',
-          lat: pos.lat, lon: pos.lon,
+        const rough = offsetLatLon(player.lat, player.lon, Math.cos(angle) * 200, Math.sin(angle) * 200);
+        const pos = await snapToRoad(rough.lat, rough.lon);
+        if (!getStoryNpc('starter')) {
+          storyNpcs.push(makeStoryNpc({
+            id: 'starter',
+            name: 'Guide',
+            lat: pos.lat, lon: pos.lon,
           dialogLines: [
             'Hello, welcome to the world.',
             'You can fly around in the yellow marked areas of the map.',
@@ -347,7 +381,8 @@
             ],
           },
         }));
-        addLog('A mysterious NPC appeared 200m away (marked with ?).', 'warn');
+          addLog('A mysterious NPC appeared 200m away (marked with ?).', 'warn');
+        }
       }
       // Fixed quest NPC
       if (!getStoryNpc('yellow_guide')) {
@@ -385,10 +420,12 @@
       checkQuestCompletion();
     }
     function npcBadge(npc) {
-      if (!npc) return '?';
+      if (!npc) return '';
       if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) return '!';
       if (npc.quest && npc.quest.completed && npc.quest.completionDialogSeen) return '✓';
-      return '?';
+      if (npc.quest && npc.quest.accepted && !npc.quest.completed) return '';
+      if (!npc.dialogExhausted) return '?';
+      return '';
     }
 
     function isDialogChoiceLine(npc, idx) {
@@ -418,11 +455,74 @@
       return (count * sampleAreaM2) / 1_000_000;
     }
 
-    function getWorldExploredProgress(worldName = null) {
-      const totalKm2 = worldName ? getWorldTotalKm2ForWorld(worldName) : getWorldTotalKm2();
-      const km2 = worldName ? getExploredKm2ForWorld(worldName) : getExploredKm2();
-      const pct = totalKm2 > 0 ? Math.max(0, Math.min(100, (km2 / totalKm2) * 100)) : null;
+    function getExploredKm2Global() {
+      const cellM = (typeof EXPLORE_SAMPLE_M === 'number') ? EXPLORE_SAMPLE_M : 25;
+      const sampleAreaM2 = cellM * cellM;
+      const points = Array.isArray(exploredPoints) ? exploredPoints : [];
+      let count = 0;
+      for (const p of points) {
+        if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+        count++;
+      }
+      return (count * sampleAreaM2) / 1_000_000;
+    }
+
+    function getWorldCoverageProgress(worldName) {
+      // Sample inside the yellow boundary box/footprint and count as covered when within explored radius.
+      // This matches the quest completion check and the "entire area that the yellow map box contains".
+      const footprints = (worldFootprints || []).filter(w => !worldName || w.name === worldName || w.path === worldName || (w.path||'').includes(worldName));
+      if (!footprints.length) return { pct: null, km2: 0, totalKm2: 0 };
+      const radiusM = (typeof EXPLORED_RADIUS_M === 'number') ? EXPLORED_RADIUS_M : 120;
+      const stepM = 60; // sample spacing
+      let totalSamples = 0;
+      let coveredSamples = 0;
+      for (const w of footprints) {
+        const ring = w?.footprint?.coordinates?.[0];
+        if (!Array.isArray(ring) || ring.length < 3) continue;
+        let minLon=Infinity,maxLon=-Infinity,minLat=Infinity,maxLat=-Infinity;
+        for (const c of ring) { const lon=Number(c[0]), lat=Number(c[1]); if(!Number.isFinite(lat)||!Number.isFinite(lon)) continue; minLon=Math.min(minLon,lon); maxLon=Math.max(maxLon,lon); minLat=Math.min(minLat,lat); maxLat=Math.max(maxLat,lat); }
+        if (!isFinite(minLon)) continue;
+        const latStep = stepM / 111320;
+        const midLat = (minLat+maxLat)/2;
+        const lonStep = stepM / (111320 * Math.cos(midLat*Math.PI/180) || 1);
+        for (let lat=minLat; lat<=maxLat; lat+=latStep) {
+          for (let lon=minLon; lon<=maxLon; lon+=lonStep) {
+            if (!pointInPolygon(lon, lat, w.footprint)) continue;
+            totalSamples++;
+            let revealed = false;
+            for (let i=exploredPoints.length-1; i>=0; i--) {
+              const p = exploredPoints[i];
+              if (haversineMetersLocal(lat, lon, p.lat, p.lon) <= radiusM) { revealed = true; break; }
+            }
+            if (revealed) coveredSamples++;
+          }
+        }
+      }
+      const totalKm2 = getWorldTotalKm2ForWorld(worldName);
+      const pct = totalSamples > 0 ? Math.max(0, Math.min(100, (coveredSamples / totalSamples) * 100)) : null;
+      const km2 = pct === null ? 0 : (totalKm2 * pct / 100);
       return { pct, km2, totalKm2 };
+    }
+
+    function getWorldExploredProgress(worldName = null) {
+      if (worldName) {
+        return getWorldCoverageProgress(worldName);
+      }
+      // "Entire world" = actual planet surface (not just known sim footprints).
+      const km2 = getExploredKm2Global();
+      const totalKm2 = 510072000; // Earth surface area (km²)
+      const pct = totalKm2 > 0 ? Math.max(0, (km2 / totalKm2) * 100) : null;
+      return { pct, km2, totalKm2, isPlanet: true };
+    }
+
+    function formatQuestPct(pct, isPlanet) {
+      if (pct === null || pct === undefined) return null;
+      if (!isPlanet) return `${pct.toFixed(2)}%`;
+      if (pct === 0) return '0.0000%';
+      if (pct >= 0.0001) return `${pct.toFixed(4)}%`;
+      // Show enough decimals so at least one significant digit is visible.
+      const decimals = Math.max(6, Math.ceil(-Math.log10(pct)) + 2);
+      return `${pct.toFixed(Math.min(decimals, 20))}%`;
     }
 
     function renderQuestLog() {
@@ -438,15 +538,18 @@
         let progressHtml = '';
         if (n.quest.type === 'map_entire_world' || n.quest.type === 'explore_yellow_area') {
           const p = getWorldExploredProgress(n.quest.worldName || null);
-          const pctText = p.pct === null ? `${p.km2.toFixed(3)} km² explored` : `${p.pct.toFixed(2)}% explored`;
-          const label = n.quest.worldName ? `${n.quest.worldName}` : 'world';
-          const detail = p.totalKm2 > 0 ? `${p.km2.toFixed(3)} / ${p.totalKm2.toFixed(3)} km² of ${label}` : `${p.km2.toFixed(3)} km² explored`;
+          const isPlanet = !!p.isPlanet;
+          const pctText = p.pct === null ? `${p.km2.toFixed(3)} km² explored` : `${formatQuestPct(p.pct, isPlanet)} explored`;
+          const label = n.quest.worldName ? `${n.quest.worldName}` : 'Earth';
+          const detail = isPlanet
+            ? `${p.km2.toFixed(3)} km² explored of Earth (~${Math.round(p.totalKm2).toLocaleString('en-US')} km²)`
+            : (p.totalKm2 > 0 ? `${p.km2.toFixed(3)} / ${p.totalKm2.toFixed(3)} km² of ${label} (yellow area)` : `${p.km2.toFixed(3)} km² explored`);
           progressHtml = `
             <div style="margin-top:8px;">
               <div style="font-size:13px;color:#7ee0a3;font-weight:700;">${escapeHtml(pctText)}</div>
               <div style="font-size:11px;color:#8fa7a0;margin-top:2px;">${escapeHtml(detail)}</div>
               <div style="margin-top:6px;height:8px;background:#173238;border-radius:999px;overflow:hidden;border:1px solid #2a565d;">
-                <div style="height:100%;width:${Math.max(0, Math.min(100, p.pct || 0)).toFixed(2)}%;background:#7ee0a3;"></div>
+                <div style="height:100%;width:${Math.max(0, Math.min(100, p.pct || 0)).toFixed(4)}%;background:#7ee0a3;"></div>
               </div>
             </div>`;
         }
@@ -465,6 +568,27 @@
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
 
+    function prepareSimulationForQuest(quest) {
+      if (!quest || !quest.worldName) return;
+      const w = (worldFootprints || []).find(wf => wf.name === quest.worldName || wf.path === quest.worldName || String(wf.path || '').includes(quest.worldName));
+      if (!w || !w.path) { console.warn('[smdr] No world footprint for quest', quest.worldName); return; }
+      addLog(`Loading simulation world for "${quest.title}"...`, 'warn');
+      setHint(`Loading simulation world for "${quest.title}"...`);
+      fetch('/api/prepare-simulation', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ worldPath: w.path })
+      }).then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'prepare-simulation failed');
+        addLog(`Simulation world ready: ${data.world?.name || w.name}`, 'good');
+        setHint(`Simulation world ready. Enter the yellow area and click Fly drone.`);
+      }).catch((e) => {
+        console.error(e);
+        addLog(`Simulation preload failed: ${e.message}`, 'warn');
+      });
+    }
+
     function acceptQuest(npcId) {
       const npc = getStoryNpc(npcId);
       if (!npc || !npc.quest || npc.quest.accepted) return;
@@ -476,8 +600,11 @@
       renderStoryNpc(npc);
       updateNpcDialogBubble();
       renderQuestLog();
+      addWorldFootprints();
+      updateFlyDroneButton();
       addLog(`Quest accepted: ${npc.quest.title}`, 'good');
       setHint(`Quest accepted: ${npc.quest.title}`);
+      prepareSimulationForQuest(npc.quest);
       checkQuestCompletion();
     }
 
@@ -588,6 +715,7 @@
           npc.quest.accepted = true;
           addLog(`Quest accepted: ${npc.quest.title}`, 'good');
           setHint(`Quest accepted: ${npc.quest.title}`);
+          prepareSimulationForQuest(npc.quest);
         } else {
           setHint('Dialog closed. Select the player and click the map to move.');
         }
@@ -596,6 +724,8 @@
         renderStoryNpc(npc);
         updateNpcDialogBubble();
         renderQuestLog();
+        addWorldFootprints();
+        updateFlyDroneButton();
         checkQuestCompletion(true);
         setStatus('Ready');
         return;
@@ -606,6 +736,18 @@
 
     function checkQuestNpcProximity() {
       if (!player) return;
+      const active = getActiveDialogNpc();
+      if (active && active.dialogActive) {
+        const d = haversineMetersLocal(player.lat, player.lon, active.lat, active.lon);
+        if (d > 25) {
+          active.dialogActive = false;
+          active.dialogIndex = -1;
+          activeDialogNpcId = null;
+          active._activeDialogLines = null;
+          updateNpcDialogBubble();
+          setHint('Dialog closed (too far away).');
+        }
+      }
       for (const npc of storyNpcs) {
         if (!npc.spawned) continue;
         if (npc.dialogActive) continue;
@@ -720,30 +862,67 @@
           }
         }
       }
+      if (changed) {
+        addWorldFootprints();
+        updateFlyDroneButton();
+      }
       if (changed || force) renderQuestLog();
     }
 
-    function renderDroneMarker() {
-      if (!map || !droneSim || !Number.isFinite(droneSim.lat) || !Number.isFinite(droneSim.lon)) return;
-      if (!droneMarker) {
-        const el = document.createElement('div');
-        el.style.width = '28px';
-        el.style.height = '28px';
-        el.style.borderRadius = '50%';
-        el.style.background = '#2ecc71';
-        el.style.border = '2px solid #d8ffe6';
-        el.style.display = 'flex';
-        el.style.alignItems = 'center';
-        el.style.justifyContent = 'center';
-        el.style.fontSize = '14px';
-        el.style.boxShadow = '0 0 0 3px rgba(46,204,113,.25)';
-        el.textContent = '🚁';
-        el.title = 'Drone';
-        droneMarker = new maplibregl.Marker({ element: el, anchor: 'center' })
-          .setLngLat([droneSim.lon, droneSim.lat])
-          .addTo(map);
-      } else {
-        droneMarker.setLngLat([droneSim.lon, droneSim.lat]);
+    function renderDroneMarkers() {
+      if (!map) return;
+      for (const [id, sim] of droneSims.entries()) {
+        if (!Number.isFinite(sim.lat) || !Number.isFinite(sim.lon)) continue;
+        let marker = droneMarkers.get(id);
+        const selected = droneSim && droneSim.droneId === id;
+        if (!marker) {
+          const el = document.createElement('div');
+          el.style.width = '28px';
+          el.style.height = '28px';
+          el.style.borderRadius = '50%';
+          el.style.display = 'flex';
+          el.style.alignItems = 'center';
+          el.style.justifyContent = 'center';
+          el.style.fontSize = '14px';
+          el.style.cursor = 'pointer';
+          el.textContent = '🚁';
+          el.title = 'Drone (click to control)';
+          el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); void selectDroneById(id); });
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([sim.lon, sim.lat]).addTo(map);
+          droneMarkers.set(id, marker);
+        } else {
+          marker.setLngLat([sim.lon, sim.lat]);
+        }
+        const el = marker.getElement();
+        if (el) {
+          el.style.background = selected ? '#2ecc71' : '#3a7f5a';
+          el.style.border = selected ? '2px solid #d8ffe6' : '2px solid #9ac7ad';
+          el.style.boxShadow = selected ? '0 0 0 3px rgba(46,204,113,.35)' : '0 0 0 2px rgba(46,204,113,.15)';
+        }
+      }
+      for (const [id, marker] of droneMarkers.entries()) {
+        if (!droneSims.has(id)) { try { marker.remove(); } catch {} droneMarkers.delete(id); }
+      }
+    }
+    function renderDroneMarker() { renderDroneMarkers(); }
+
+    async function selectDroneById(droneId) {
+      const sim = droneSims.get(droneId);
+      if (!sim) return;
+      droneSim = sim;
+      renderDroneMarkers();
+      try {
+        const res = await fetch('/api/control/select', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ droneId })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Select drone failed');
+        await startDroneControl();
+        addLog(`Selected drone ${droneId}.`, 'good');
+      } catch (e) {
+        console.error(e);
+        addLog(`Drone select failed: ${e.message}`, 'warn');
       }
     }
 
@@ -765,6 +944,7 @@
             worldName: data.worldName || null,
             worldPath: data.worldPath || null,
           };
+          if (droneSim.droneId) droneSims.set(droneSim.droneId, { ...(droneSims.get(droneSim.droneId) || {}), ...droneSim });
           renderDroneMarker();
             // Drone camera reveals fog (same mechanism as player movement)
           maybeAddExploredPoint(droneSim.lat, droneSim.lon);
@@ -854,9 +1034,28 @@
       return false;
     }
 
+    function worldMatchesQuest(world, quest) {
+      if (!world || !quest || !quest.worldName) return false;
+      const qName = String(quest.worldName).toLowerCase();
+      const wName = String(world.name || '').toLowerCase();
+      const wPath = String(world.path || '').toLowerCase();
+      return wName === qName || wPath === qName || wPath.includes(qName) || wName.includes(qName);
+    }
+
+    function isWorldQuestActive(world) {
+      if (!world) return false;
+      return storyNpcs.some((npc) => {
+        const q = npc && npc.quest;
+        if (!q || !q.accepted || q.completed) return false;
+        return worldMatchesQuest(world, q);
+      });
+    }
+
     function getCurrentWorldForPlayer() {
       if (!player) return null;
       for (const w of worldFootprints) {
+        const active = isWorldQuestActive(w) || (selectedWorldPath && w.path === selectedWorldPath);
+        if (!active) continue;
         if (pointInPolygon(player.lon, player.lat, w.footprint)) return w;
       }
       return null;
@@ -1103,14 +1302,15 @@
       routeCtx.restore();
 
       // World area outlines drawn above fog so they remain visible in unexplored areas.
-      if (Array.isArray(worldFootprints) && worldFootprints.length) {
+      const visibleWorlds = getVisibleWorldFootprints();
+      if (visibleWorlds.length) {
         routeCtx.save();
         routeCtx.strokeStyle = '#ffd166';
         routeCtx.lineWidth = 2;
         routeCtx.globalAlpha = 0.95;
         routeCtx.shadowColor = '#ffd166';
         routeCtx.shadowBlur = 4;
-        for (const w of worldFootprints) {
+        for (const w of visibleWorlds) {
           const ring = w?.footprint?.coordinates?.[0];
           if (!Array.isArray(ring) || ring.length < 3) continue;
           routeCtx.beginPath();
@@ -1123,6 +1323,28 @@
           routeCtx.closePath();
           routeCtx.stroke();
         }
+        routeCtx.restore();
+      }
+
+      // Pending generate-map box (visible above fog, like yellow world boundaries).
+      if (pendingGenerate) {
+        const b = pendingGenerate;
+        const ring = [[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]];
+        routeCtx.save();
+        routeCtx.strokeStyle = '#7fa7ff';
+        routeCtx.fillStyle = 'rgba(91,127,214,0.10)';
+        routeCtx.lineWidth = 2;
+        routeCtx.setLineDash([6,4]);
+        routeCtx.beginPath();
+        let started = false;
+        for (const coord of ring) {
+          const p = map.project(coord);
+          if (!started) { routeCtx.moveTo(p.x, p.y); started = true; }
+          else routeCtx.lineTo(p.x, p.y);
+        }
+        routeCtx.closePath();
+        routeCtx.fill();
+        routeCtx.stroke();
         routeCtx.restore();
       }
 
@@ -1506,6 +1728,19 @@
       return 2 * R * Math.asin(Math.sqrt(a));
     }
 
+    function refreshWorldSelect() {
+      const sel = document.getElementById('worldSelect');
+      if (!sel) return;
+      const current = selectedWorldPath;
+      const opts = ['<option value="">Select world…</option>'];
+      for (const w of (worldFootprints || [])) {
+        const label = w.name || w.path;
+        const selected = w.path === current ? ' selected' : '';
+        opts.push(`<option value="${escapeHtml(w.path)}"${selected}>${escapeHtml(label)}</option>`);
+      }
+      sel.innerHTML = opts.join('');
+    }
+
     async function loadWorldFootprints() {
       try {
         const res = await fetch('/api/world-footprints');
@@ -1515,18 +1750,33 @@
         console.warn('Failed to load world footprints', e);
         worldFootprints = [];
       }
+      try { refreshWorldSelect(); } catch {}
       // Redraw so world outlines (drawn above fog on route canvas) appear.
       try { if (map) drawFog(); } catch {}
       try { updateExploredStat(); } catch {}
       try { renderQuestLog(); } catch {}
+      try { addWorldFootprints(); } catch {}
+    }
+
+    function getVisibleWorldFootprints() {
+      // Show yellow simulation boundaries for worlds tied to an active quest, or manually selected.
+      if (!Array.isArray(worldFootprints) || !worldFootprints.length) return [];
+      return worldFootprints.filter((w) => isWorldQuestActive(w) || (selectedWorldPath && w.path === selectedWorldPath));
     }
 
     function addWorldFootprints() {
-      if (!map || !worldFootprints.length) return;
-      const features = worldFootprints.map((w) => ({ type: 'Feature', properties: { name: w.name, path: w.path }, geometry: w.footprint }));
+      if (!map) return;
+      const visible = getVisibleWorldFootprints();
+      const features = visible.map((w) => ({ type: 'Feature', properties: { name: w.name, path: w.path }, geometry: w.footprint }));
       const fc = { type: 'FeatureCollection', features };
-      if (map.getSource('world-footprints')) {
-        map.getSource('world-footprints').setData(fc);
+      const existing = map.getSource('world-footprints');
+      if (existing) {
+        existing.setData(fc);
+        return;
+      }
+      // Avoid throwing if called before style is ready (e.g. right after map creation).
+      if (typeof map.isStyleLoaded === 'function' && !map.isStyleLoaded()) {
+        map.once('load', () => { try { addWorldFootprints(); } catch (e) { console.warn(e); } });
         return;
       }
       map.addSource('world-footprints', { type: 'geojson', data: fc });
@@ -1602,8 +1852,7 @@
       });
     }
 
-    function setSelectMode(enabled) {
-      selectMode = enabled;
+    function setMapDrawMode(enabled) {
       if (map) {
         const handlers = [map.dragPan, map.dragRotate, map.scrollZoom, map.boxZoom, map.doubleClickZoom, map.keyboard, map.touchZoomRotate, map.touchPitch];
         for (const handler of handlers) {
@@ -1612,10 +1861,43 @@
         }
       }
       mapStage.classList.toggle('box-selection-mode', enabled);
+    }
+
+    function setSelectMode(enabled) {
+      if (enabled) generateMapMode = false;
+      selectMode = enabled;
+      setMapDrawMode(selectMode || generateMapMode);
       selectModeBtn.classList.toggle('active', enabled);
       selectModeBtn.setAttribute('aria-pressed', String(enabled));
       selectModeBtn.textContent = enabled ? 'Select box (active)' : 'Select box';
-      if (!enabled) {
+      if (generateMapBtn) {
+        generateMapBtn.classList.toggle('active', generateMapMode);
+        generateMapBtn.textContent = generateMapMode ? 'Generate map (active)' : 'Generate map';
+      }
+      if (!enabled && !generateMapMode) {
+        if (activeSelectionPointer !== null && mapStage.hasPointerCapture(activeSelectionPointer)) {
+          mapStage.releasePointerCapture(activeSelectionPointer);
+        }
+        activeSelectionPointer = null;
+        hideSelectionBox();
+      }
+    }
+
+    function setGenerateMapMode(enabled) {
+      if (enabled) {
+        selectMode = false;
+        clearPendingGenerate();
+      }
+      generateMapMode = enabled;
+      setMapDrawMode(selectMode || generateMapMode);
+      selectModeBtn.classList.toggle('active', selectMode);
+      selectModeBtn.setAttribute('aria-pressed', String(selectMode));
+      selectModeBtn.textContent = selectMode ? 'Select box (active)' : 'Select box';
+      if (generateMapBtn) {
+        generateMapBtn.style.background = enabled ? 'rgba(40,60,120,.95)' : 'rgba(20,30,60,.92)';
+        generateMapBtn.textContent = enabled ? 'Generate map (active)' : 'Generate map';
+      }
+      if (!enabled && !selectMode) {
         if (activeSelectionPointer !== null && mapStage.hasPointerCapture(activeSelectionPointer)) {
           mapStage.releasePointerCapture(activeSelectionPointer);
         }
@@ -1649,6 +1931,126 @@
       selectionBox.style.display = 'block';
     }
 
+    const MAPBOX_KEY_STORAGE = 'smdr_mapbox_api_key';
+    function getStoredMapboxApiKey() { try { return (localStorage.getItem(MAPBOX_KEY_STORAGE) || '').trim(); } catch { return ''; } }
+    function setStoredMapboxApiKey(v) { try { localStorage.setItem(MAPBOX_KEY_STORAGE, String(v || '').trim()); } catch {} }
+
+    async function generateWorldFromPendingBox() {
+      if (!pendingGenerate) { setHint('Draw a generate-map box first.'); return; }
+      let mapboxApiKey = getStoredMapboxApiKey();
+      if (!mapboxApiKey) {
+        mapboxApiKey = (prompt('Mapbox API key is required for world generation. Enter Mapbox API key:') || '').trim();
+        if (!mapboxApiKey) { setHint('Mapbox API key is required.'); return; }
+        setStoredMapboxApiKey(mapboxApiKey);
+      }
+      const defaultName = `rpg_world_${Date.now()}`;
+      const name = (prompt('Name for generated Gazebo world:', defaultName) || '').trim();
+      if (!name) return;
+      const btnEl = pendingGenerateMarker ? pendingGenerateMarker.getElement() : null;
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Generating...'; btnEl.style.opacity = '0.7'; btnEl.style.cursor = 'default'; }
+      addLog(`Generating Gazebo world "${name}"...`, 'warn');
+      setHint('Generating world... this can take a few minutes.');
+      try {
+        const res = await fetch('/api/generate-world', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, bounds: pendingGenerate, mapboxApiKey })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Generate request failed');
+        const jobId = data.jobId;
+        let done = false;
+        while (!done) {
+          await new Promise(r => setTimeout(r, 1500));
+          const sr = await fetch(`/api/generate-world/status?id=${encodeURIComponent(jobId)}`);
+          const sd = await sr.json().catch(() => ({}));
+          const job = sd.job || {};
+          if (job.message) setHint(String(job.message));
+          if (btnEl) {
+            const pct = job.total ? ` (${job.progress||0}/${job.total})` : '';
+            btnEl.textContent = job.status === 'completed' ? 'Generated' : (job.status === 'failed' ? 'Failed' : `Generating${pct}`);
+          }
+          if (job.status === 'completed') {
+            done = true;
+            addLog(`World generated and installed to assets: ${job.worldName || name}`, 'good');
+            setStatus('World generated');
+            setHint(`World "${job.worldName || name}" generated into simulator/assets.`);
+            await loadWorldFootprints();
+            addWorldFootprints();
+            drawFog();
+            // Mark as generated; clicking again clears the generated map area from UI.
+            pendingGenerate.generated = true;
+            if (btnEl) { btnEl.textContent = 'Generated'; btnEl.disabled = false; btnEl.style.opacity = '0.85'; btnEl.style.cursor = 'pointer'; btnEl.title = 'Click to clear this generated area'; }
+          } else if (job.status === 'failed') {
+            throw new Error(job.error || job.message || 'Generation failed');
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        addLog(`World generation failed: ${e.message}`, 'warn');
+        setStatus('Generation failed');
+        setHint(e.message);
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Generate'; btnEl.style.opacity = ''; btnEl.style.cursor = 'pointer'; }
+      }
+    }
+
+    function clearPendingGenerate() {
+      pendingGenerate = null;
+      if (pendingGenerateMarker) { try { pendingGenerateMarker.remove(); } catch {} pendingGenerateMarker = null; }
+      if (map && map.getSource('pending-generate-box')) {
+        try { map.getSource('pending-generate-box').setData({ type:'FeatureCollection', features: [] }); } catch {}
+      }
+      try { drawFog(); } catch {}
+    }
+
+    function renderPendingGenerateBox() {
+      if (!map || !pendingGenerate) return;
+      const b = pendingGenerate;
+      const ring = [[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]];
+      const fc = { type:'FeatureCollection', features:[{ type:'Feature', properties:{}, geometry:{ type:'Polygon', coordinates:[ring] } }] };
+      if (map.getSource('pending-generate-box')) {
+        map.getSource('pending-generate-box').setData(fc);
+      } else {
+        map.addSource('pending-generate-box', { type:'geojson', data: fc });
+        map.addLayer({ id:'pending-generate-box-fill', type:'fill', source:'pending-generate-box', paint:{ 'fill-color':'#5b7fd6', 'fill-opacity':0.12 } });
+        map.addLayer({ id:'pending-generate-box-line', type:'line', source:'pending-generate-box', paint:{ 'line-color':'#7fa7ff', 'line-width':2, 'line-dasharray':[2,2] } });
+      }
+      const centerLon = (b.west + b.east) / 2;
+      const centerLat = (b.south + b.north) / 2;
+      if (!pendingGenerateMarker) {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.textContent = 'Generate';
+        el.style.cssText = 'padding:10px 16px;border-radius:10px;border:1px solid #7fa7ff;background:rgba(20,30,60,.96);color:#dbe8ff;font-weight:800;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);';
+        el.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (pendingGenerate && pendingGenerate.generated) { clearPendingGenerate(); return; }
+          void generateWorldFromPendingBox();
+        });
+        pendingGenerateMarker = new maplibregl.Marker({ element: el, anchor:'center' }).setLngLat([centerLon, centerLat]).addTo(map);
+      } else {
+        pendingGenerateMarker.setLngLat([centerLon, centerLat]);
+        const el = pendingGenerateMarker.getElement();
+        if (el && !pendingGenerate.generated) el.textContent = 'Generate';
+      }
+    }
+
+    function applyGenerateBoxSelection(minX, minY, maxX, maxY) {
+      if (!map) return;
+      const p1 = map.unproject([minX, minY]);
+      const p2 = map.unproject([maxX, maxY]);
+      pendingGenerate = {
+        west: Math.min(p1.lng, p2.lng),
+        east: Math.max(p1.lng, p2.lng),
+        south: Math.min(p1.lat, p2.lat),
+        north: Math.max(p1.lat, p2.lat),
+      };
+      renderPendingGenerateBox();
+      drawFog();
+      setHint('Map area selected. Click "Generate" to create a Gazebo world.');
+      addLog('Generate-map box selected.', 'warn');
+    }
+
     function applyBoxSelection(minX, minY, maxX, maxY) {
       if (!map || !player) return;
       const p = map.project([player.lon, player.lat]);
@@ -1660,7 +2062,7 @@
     }
 
     mapStage.addEventListener('pointerdown', (event) => {
-      if (!selectMode || event.button !== 0 || event.target.closest('#selectModeBtn,.maplibregl-ctrl')) return;
+      if ((!selectMode && !generateMapMode) || event.button !== 0 || event.target.closest('#selectModeBtn,#generateMapBtn,.maplibregl-ctrl')) return;
       event.preventDefault();
       event.stopPropagation();
       activeSelectionPointer = event.pointerId;
@@ -1671,7 +2073,7 @@
     }, true);
 
     mapStage.addEventListener('pointermove', (event) => {
-      if (!selectMode || activeSelectionPointer !== event.pointerId) return;
+      if ((!selectMode && !generateMapMode) || activeSelectionPointer !== event.pointerId) return;
       event.preventDefault();
       event.stopPropagation();
       selectionEnd = localPointerPosition(event);
@@ -1685,29 +2087,39 @@
       selectionEnd = localPointerPosition(event);
       const width = Math.abs(selectionEnd.x - selectionStart.x);
       const height = Math.abs(selectionEnd.y - selectionStart.y);
+      const minX = Math.min(selectionStart.x, selectionEnd.x);
+      const minY = Math.min(selectionStart.y, selectionEnd.y);
+      const maxX = Math.max(selectionStart.x, selectionEnd.x);
+      const maxY = Math.max(selectionStart.y, selectionEnd.y);
+      const wasGenerateMode = generateMapMode;
       if (width >= 3 || height >= 3) {
-        applyBoxSelection(
-          Math.min(selectionStart.x, selectionEnd.x),
-          Math.min(selectionStart.y, selectionEnd.y),
-          Math.max(selectionStart.x, selectionEnd.x),
-          Math.max(selectionStart.y, selectionEnd.y)
-        );
+        if (wasGenerateMode) {
+          applyGenerateBoxSelection(minX, minY, maxX, maxY);
+        } else {
+          applyBoxSelection(minX, minY, maxX, maxY);
+        }
       } else {
-        if (player) { player.selected = false; renderPlayer(); }
-        setHint('Selection cleared.');
+        if (wasGenerateMode) {
+          setHint('Generate map selection cleared.');
+        } else {
+          if (player) { player.selected = false; renderPlayer(); }
+          setHint('Selection cleared.');
+        }
       }
       activeSelectionPointer = null;
       hideSelectionBox();
       suppressNextMapClick = true;
       setTimeout(() => { suppressNextMapClick = false; }, 0);
-      setSelectMode(false);
+      if (wasGenerateMode) setGenerateMapMode(false);
+      else setSelectMode(false);
     }, true);
 
     mapStage.addEventListener('pointercancel', (event) => {
       if (activeSelectionPointer !== event.pointerId) return;
       activeSelectionPointer = null;
       hideSelectionBox();
-      setSelectMode(false);
+      if (generateMapMode) setGenerateMapMode(false);
+      else setSelectMode(false);
     }, true);
 
     mapStage.addEventListener('click', (event) => {
@@ -1717,7 +2129,7 @@
         event.stopImmediatePropagation();
         return;
       }
-      if (!selectMode || event.target.closest('#selectModeBtn,.maplibregl-ctrl')) return;
+      if ((!selectMode && !generateMapMode) || event.target.closest('#selectModeBtn,#generateMapBtn,.maplibregl-ctrl')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, true);
@@ -1783,6 +2195,38 @@
     }
 
     selectModeBtn.addEventListener('click', () => setSelectMode(!selectMode));
+    generateMapBtn.addEventListener('click', () => setGenerateMapMode(!generateMapMode));
+    document.getElementById('worldSelect').addEventListener('change', async (e) => {
+      const path = String(e.target.value || '');
+      selectedWorldPath = path;
+      addWorldFootprints();
+      updateFlyDroneButton();
+      try { drawFog(); } catch {}
+      if (!path) {
+        setHint('World selection cleared.');
+        return;
+      }
+      const w = (worldFootprints || []).find(x => x.path === path);
+      const name = w?.name || path;
+      addLog(`World selected: ${name}`, 'warn');
+      addLog(`Loading simulation world "${name}"...`, 'warn');
+      setHint(`Loading simulation world "${name}"...`);
+      try {
+        const res = await fetch('/api/prepare-simulation', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ worldPath: path })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'prepare-simulation failed');
+        addLog(`Simulation world ready: ${data.world?.name || name}`, 'good');
+        setHint(`Simulation world ready: ${data.world?.name || name}. Yellow outline shown.`);
+      } catch (err) {
+        console.error(err);
+        addLog(`Failed to start simulation world: ${err.message}`, 'warn');
+        setHint(`Failed to start simulation world: ${err.message}`);
+      }
+    });
 
 
     stopSimBtn.addEventListener('click', async () => {
@@ -1823,7 +2267,7 @@
       }
       flyDroneBtn.disabled = true;
       setStatus(`Starting Gazebo world ${worldName}...`);
-      addLog(`Fly drone requested in ${worldName}. Starting Gazebo world container...`, 'warn');
+      addLog(`Fly drone requested in ${worldName}. Spawning drone into simulation world...`, 'warn');
       try {
         const res = await fetch('/api/fly-drone', {
           method: 'POST',
@@ -1846,6 +2290,7 @@
           worldName: data?.world?.name || worldName,
           worldPath: data?.world?.path || worldPath,
         };
+        if (droneSim.droneId) droneSims.set(droneSim.droneId, droneSim);
         renderDroneMarker();
         startDronePosePolling();
         updateSimButtons();
@@ -2007,17 +2452,22 @@
     loadGameState();
     updateExploredStat();
     updateSimButtons();
-    updateConsoleInputMode();
-    initGlobalChat();
-
     // --- Drone control (video + virtual joysticks) ---
+    let controlActive = false;
     const videoPanel = document.getElementById('videoPanel');
     const videoFeed = document.getElementById('videoFeed');
     const videoStatus = document.getElementById('videoStatus');
     const joysticks = document.getElementById('joysticks');
-    const armBtn = document.getElementById('armBtn');
-    const disarmBtn = document.getElementById('disarmBtn');
-    let controlActive = false;
+    const armActionBtn = document.getElementById('armActionBtn');
+    let droneArmState = 'disarmed'; // disarmed -> armed -> takeoff_sent
+    function updateArmActionBtn() {
+      if (!armActionBtn) return;
+      if (droneArmState === 'armed') armActionBtn.textContent = 'Takeoff';
+      else if (droneArmState === 'takeoff_sent') armActionBtn.textContent = 'Disarm';
+      else armActionBtn.textContent = 'Arm';
+    }
+    updateConsoleInputMode();
+    initGlobalChat();
     let manualControlTimer = null;
     const stickState = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } }; // -1..1
 
@@ -2038,6 +2488,8 @@
 
     function stopDroneControlUi() {
       controlActive = false;
+      droneArmState = 'disarmed';
+      updateArmActionBtn();
       if (manualControlTimer) { clearInterval(manualControlTimer); manualControlTimer = null; }
       resetJoysticks();
       showControlUi(false);
@@ -2059,7 +2511,7 @@
         videoFeed.src = `/api/video-stream?instance=${data.instance}&t=${Date.now()}`;
         videoFeed.onload = () => { videoStatus.textContent = 'live'; };
         videoFeed.onerror = () => { videoStatus.textContent = 'no video'; };
-        videoStatus.textContent = 'live';
+        videoStatus.textContent = 'connecting';
         startManualControlLoop();
         updateConsoleInputMode();
         addLog(`Drone control active for ${data.droneId}.`, 'good');
@@ -2143,12 +2595,29 @@
     setupJoystick('joyLeft', 'stickLeft', 'left', { stickyY: false, initialY: 0, restY: 0 });
     setupJoystick('joyRight', 'stickRight', 'right', { stickyY: false, initialY: 0, restY: 0 });
 
-    armBtn.addEventListener('click', async () => {
-      try { await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:true}) }); addLog('Arm command sent.','warn'); } catch (e) { addLog('Arm failed: '+e.message,'warn'); }
+    armActionBtn.addEventListener('click', async () => {
+      try {
+        if (droneArmState === 'disarmed') {
+          await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:true}) });
+          droneArmState = 'armed';
+          updateArmActionBtn();
+          addLog('Arm command sent.', 'warn');
+        } else if (droneArmState === 'armed') {
+          await fetch('/api/control/px4-command', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ command: 'commander takeoff' }) });
+          droneArmState = 'takeoff_sent';
+          updateArmActionBtn();
+          addLog('Takeoff command sent.', 'warn');
+        } else {
+          await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:false}) });
+          droneArmState = 'disarmed';
+          updateArmActionBtn();
+          addLog('Disarm command sent.');
+        }
+      } catch (e) {
+        addLog('Command failed: ' + e.message, 'warn');
+      }
     });
-    disarmBtn.addEventListener('click', async () => {
-      try { await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:false}) }); addLog('Disarm command sent.'); } catch (e) { addLog('Disarm failed: '+e.message,'warn'); }
-    });
+    updateArmActionBtn();
 
     // Mobile console pull-up/down
     (function setupConsoleDrag() {
