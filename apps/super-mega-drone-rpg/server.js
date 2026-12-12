@@ -32,6 +32,9 @@ const config = {
   display: process.env.DISPLAY || '',
   revealedMapDir: process.env.REVEALED_MAP_DIR || '/opt/simulator/revealed_map',
   mapObjectsDir: process.env.MAP_OBJECTS_DIR || '/opt/simulator/map_objects',
+  cameraMavlinkHost: process.env.SMDR_CAMERA_MAVLINK_HOST || '127.0.0.1',
+  cameraMavlinkPort: Number(process.env.SMDR_CAMERA_MAVLINK_PORT || 14690),
+  cameraStaleMs: Number(process.env.SMDR_CAMERA_STALE_MS || 15000),
 };
 
 function xmlValue(xml, tag) {
@@ -330,6 +333,8 @@ async function startPx4Container(instance, model, x, y, z, droneId, yawRad = 0, 
     '-e', `TCP_COMMAND_PORT=${tcpCommandPort}`,
     '-e', `MAVLINK_LOCAL_PORT=${mavlinkLocalPort}`,
     '-e', `QGC_HOST=${config.qgcHost}`,
+    '-e', `VIDEO_CONTROLS_EXTRA_HOST=${config.cameraMavlinkHost}`,
+    '-e', `VIDEO_CONTROLS_EXTRA_PORT=${config.cameraMavlinkPort}`,
     '-e', `VIDEO_EXTRA_OUTPUT_HOST=127.0.0.1`,
     '-e', `VIDEO_EXTRA_OUTPUT_PORT=${videoOutputPort}`,
     '-e', `LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs`,
@@ -555,6 +560,199 @@ let controlHeartbeatTimer = null;
 let videoBridgeProcess = null;
 const controlClients = new Set();
 
+// Camera registry keyed by MAVLink identity (systemId:componentId).
+// Populated from MAVLink camera messages sent by drone video_controls.py.
+const cameraRegistry = new Map();
+let cameraMavlinkSocket = null;
+
+function cameraKey(systemId, componentId) {
+  return `${Number(systemId)}:${Number(componentId)}`;
+}
+
+function findDroneBySystemId(systemId) {
+  const sid = Number(systemId);
+  for (const d of activeDrones.values()) {
+    if ((Number(d.instance) + 1) === sid) return d;
+  }
+  return null;
+}
+
+function ensureCameraEntry(systemId, componentId) {
+  const key = cameraKey(systemId, componentId);
+  const now = new Date().toISOString();
+  let entry = cameraRegistry.get(key);
+  if (!entry) {
+    entry = {
+      key,
+      systemId: Number(systemId),
+      componentId: Number(componentId),
+      droneId: null,
+      instance: null,
+      model: null,
+      streamName: null,
+      streamUri: null,
+      streamId: null,
+      streamType: null,
+      resolutionH: null,
+      resolutionV: null,
+      framerate: null,
+      bitrate: null,
+      flags: null,
+      hfov: null,
+      rotation: null,
+      cameraInformation: null,
+      lastHeartbeatAt: null,
+      lastSeenAt: now,
+      status: 'seen',
+    };
+    cameraRegistry.set(key, entry);
+  }
+  const drone = findDroneBySystemId(systemId);
+  if (drone) {
+    entry.droneId = drone.droneId;
+    entry.instance = drone.instance;
+    entry.model = drone.model;
+  }
+  entry.lastSeenAt = now;
+  return entry;
+}
+
+function pruneCameraRegistry() {
+  const staleMs = Math.max(1000, Number(config.cameraStaleMs) || 15000);
+  const now = Date.now();
+  for (const [key, entry] of cameraRegistry.entries()) {
+    const seen = Date.parse(entry.lastSeenAt || '') || 0;
+    const age = now - seen;
+    const drone = entry.droneId ? activeDrones.get(entry.droneId) : findDroneBySystemId(entry.systemId);
+    if (!drone && age > staleMs) {
+      cameraRegistry.delete(key);
+      continue;
+    }
+    entry.status = age > staleMs ? 'stale' : 'active';
+    if (drone) {
+      entry.droneId = drone.droneId;
+      entry.instance = drone.instance;
+      entry.model = drone.model;
+    }
+  }
+}
+
+function getCameraRegistrySnapshot() {
+  pruneCameraRegistry();
+  return Array.from(cameraRegistry.values())
+    .sort((a, b) => (a.systemId - b.systemId) || (a.componentId - b.componentId))
+    .map((entry) => {
+      const drone = entry.droneId ? activeDrones.get(entry.droneId) : findDroneBySystemId(entry.systemId);
+      const instance = drone?.instance ?? entry.instance;
+      return {
+        ...entry,
+        instance,
+        droneId: drone?.droneId ?? entry.droneId ?? null,
+        model: drone?.model ?? entry.model ?? null,
+        video: instance != null ? {
+          streamPath: `/api/video-stream?instance=${instance}`,
+          bridgeHttpPort: 18080 + Number(instance),
+          bridgeUdpPort: 15600 + Number(instance),
+        } : null,
+      };
+    });
+}
+
+function handleCameraMavlinkFrame(frame) {
+  if (!frame || !Number.isFinite(frame.msgId)) return;
+  const sysid = Number(frame.sysId ?? frame.sysid);
+  const compid = Number(frame.compId ?? frame.compid);
+  if (!sysid || !compid) return;
+  // Only camera component messages we care about.
+  if (![mavlink.MAV_MSG_ID.HEARTBEAT, mavlink.MAV_MSG_ID.CAMERA_INFORMATION, mavlink.MAV_MSG_ID.VIDEO_STREAM_INFORMATION, mavlink.MAV_MSG_ID.VIDEO_STREAM_STATUS].includes(frame.msgId)) {
+    return;
+  }
+  const entry = ensureCameraEntry(sysid, compid);
+  if (frame.msgId === mavlink.MAV_MSG_ID.HEARTBEAT) {
+    entry.lastHeartbeatAt = new Date().toISOString();
+    // Only mark camera-ish heartbeats as camera source; video_controls uses MAV_TYPE_CAMERA but we don't decode full heartbeat here.
+    // Keep as seen/active.
+    return;
+  }
+  if (frame.msgId === mavlink.MAV_MSG_ID.CAMERA_INFORMATION) {
+    const info = mavlink.parseCameraInformation(frame.payload);
+    if (info) {
+      entry.cameraInformation = info;
+      entry.status = 'active';
+    }
+    return;
+  }
+  if (frame.msgId === mavlink.MAV_MSG_ID.VIDEO_STREAM_INFORMATION) {
+    const info = mavlink.parseVideoStreamInformation(frame.payload);
+    if (info) {
+      entry.streamName = info.name || entry.streamName;
+      entry.streamUri = info.uri || entry.streamUri;
+      entry.streamId = info.streamId;
+      entry.streamType = info.type;
+      entry.resolutionH = info.resolutionH;
+      entry.resolutionV = info.resolutionV;
+      entry.framerate = info.framerate;
+      entry.bitrate = info.bitrate;
+      entry.flags = info.flags;
+      entry.hfov = info.hfov;
+      entry.rotation = info.rotation;
+      entry.status = 'active';
+      // If stream name carries drone id, associate opportunistically.
+      if (!entry.droneId && info.name && activeDrones.has(info.name)) {
+        const d = activeDrones.get(info.name);
+        entry.droneId = d.droneId;
+        entry.instance = d.instance;
+        entry.model = d.model;
+      }
+    }
+    return;
+  }
+  if (frame.msgId === mavlink.MAV_MSG_ID.VIDEO_STREAM_STATUS) {
+    const info = mavlink.parseVideoStreamStatus(frame.payload);
+    if (info) {
+      entry.streamId = info.streamId;
+      entry.resolutionH = info.resolutionH;
+      entry.resolutionV = info.resolutionV;
+      entry.framerate = info.framerate;
+      entry.bitrate = info.bitrate;
+      entry.flags = info.flags;
+      entry.hfov = info.hfov;
+      entry.rotation = info.rotation;
+      entry.status = 'active';
+    }
+  }
+}
+
+function startCameraMavlinkListener() {
+  if (cameraMavlinkSocket) return;
+  if (!Number.isFinite(config.cameraMavlinkPort) || config.cameraMavlinkPort <= 0) {
+    console.warn('[smdr] camera MAVLink listener disabled (invalid port)');
+    return;
+  }
+  const sock = dgram.createSocket('udp4');
+  sock.on('error', (err) => {
+    console.warn('[smdr] camera MAVLink socket error:', err.message);
+  });
+  sock.on('message', (msg) => {
+    try {
+      const frames = mavlink.decodeFrames(msg);
+      for (const frame of frames) handleCameraMavlinkFrame(frame);
+    } catch (err) {
+      console.warn('[smdr] camera MAVLink parse error:', err.message);
+    }
+  });
+  sock.bind(config.cameraMavlinkPort, '0.0.0.0', () => {
+    console.log(`[smdr] camera MAVLink listener on udp://0.0.0.0:${config.cameraMavlinkPort}`);
+  });
+  cameraMavlinkSocket = sock;
+}
+
+function stopCameraMavlinkListener() {
+  if (!cameraMavlinkSocket) return;
+  try { cameraMavlinkSocket.close(); } catch {}
+  cameraMavlinkSocket = null;
+}
+
 // Global event-log chat (used when no active drone/PX4 shell connection).
 const chatClients = new Set(); // SSE response objects
 let chatNextId = 1;
@@ -656,18 +854,43 @@ function startControlHeartbeat() {
   }, 1000);
 }
 
-async function sendPx4ShellCommand(command) {
-  if (!activeDrone) throw new Error('No active drone');
-  const port = 9999 + Number(activeDrone.instance) * 10;
+async function sendPx4ShellCommand(command, { droneId = null, timeoutMs = 2500 } = {}) {
+  const drone = droneId ? activeDrones.get(String(droneId)) : activeDrone;
+  if (!drone) throw new Error(droneId ? `Drone not found: ${droneId}` : 'No active drone');
+  const port = 9999 + Number(drone.instance) * 10;
   const payload = String(command || '').endsWith('\n') ? String(command) : `${String(command)}\n`;
-  await new Promise((resolve, reject) => {
+  const output = await new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
-      socket.end(payload, 'utf8');
+      // Write command but keep socket open briefly to capture response.
+      socket.write(payload, 'utf8');
     });
-    const timeout = setTimeout(() => { try { socket.destroy(); } catch {} reject(new Error(`Timed out sending PX4 command on 127.0.0.1:${port}`)); }, 3000);
-    socket.on('close', () => { clearTimeout(timeout); resolve(); });
-    socket.on('error', (error) => { clearTimeout(timeout); reject(new Error(`PX4 command failed on 127.0.0.1:${port}: ${error.message}`)); });
+    let buf = '';
+    const timer = setTimeout(() => {
+      try { socket.destroy(); } catch {}
+      resolve(buf);
+    }, Math.max(300, Number(timeoutMs) || 2500));
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      // Keep last 16KB to avoid runaway output.
+      if (buf.length > 16000) buf = buf.slice(-16000);
+      // If prompt-like output appears, finish early.
+      if (/(nsh>|pxh>|# |> \$ )\s*$/.test(buf)) {
+        clearTimeout(timer);
+        try { socket.end(); } catch { try { socket.destroy(); } catch {} }
+        resolve(buf);
+      }
+    });
+    socket.on('close', () => { clearTimeout(timer); resolve(buf); });
+    socket.on('error', (error) => { clearTimeout(timer); reject(new Error(`PX4 command failed on 127.0.0.1:${port}: ${error.message}`)); });
   });
+  return {
+    ok: true,
+    droneId: drone.droneId,
+    instance: drone.instance,
+    port,
+    command: String(command || ''),
+    output: String(output || '').replace(/\r\n/g, '\n'),
+  };
 }
 
 function stopControlHeartbeat() {
@@ -740,6 +963,7 @@ async function stopSimulation() {
   }
 
   activeDrones.clear();
+  cameraRegistry.clear();
   activeDrone = null;
   activeDronePose = null;
   controlSeq = 0;
@@ -798,6 +1022,17 @@ async function startActiveDroneTelemetry(drone) {
 
 const TERRAIN_GENERATOR_URL = process.env.TERRAIN_GENERATOR_URL || 'http://127.0.0.1:8080';
 const generateWorldJobs = new Map(); // id -> job
+
+async function getTerrainGeneratorStatus(timeoutMs = 2000) {
+  const url = `${TERRAIN_GENERATOR_URL}/task-status`;
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    // Any HTTP response means the service is reachable.
+    return { available: resp.ok, url: TERRAIN_GENERATOR_URL, status: resp.status };
+  } catch (error) {
+    return { available: false, url: TERRAIN_GENERATOR_URL, error: error?.name === 'TimeoutError' ? 'timeout' : (error?.message || String(error)) };
+  }
+}
 
 function long2tile(lon, zoom) { return Math.floor((lon + 180) / 360 * Math.pow(2, zoom)); }
 function lat2tile(lat, zoom) { return Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, zoom)); }
@@ -947,6 +1182,10 @@ const { server, protocol } = await createWebServer({
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, { osrmUrl: config.osrmUrl });
     }
+    if (req.method === 'GET' && url.pathname === '/api/terrain-generator/status') {
+      const status = await getTerrainGeneratorStatus();
+      return sendJson(res, 200, status);
+    }
     if (req.method === 'GET' && url.pathname === '/api/chat/events') {
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -1058,22 +1297,41 @@ const { server, protocol } = await createWebServer({
       try {
         const payload = await readJsonBody(req);
         const command = String(payload.command || '').trim();
+        const droneId = payload.droneId ? String(payload.droneId) : null;
         if (!command) return sendJson(res, 400, { error: 'command required' });
-        await sendPx4ShellCommand(command);
-        return sendJson(res, 200, { ok: true });
+        const result = await sendPx4ShellCommand(command, { droneId });
+        return sendJson(res, 200, result);
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }
     }
-    if (req.method === 'GET' && url.pathname === '/api/drones') {
+    if (req.method === 'GET' && url.pathname === '/api/cameras') {
       return sendJson(res, 200, {
         ok: true,
         activeDroneId: activeDrone?.droneId || null,
-        drones: Array.from(activeDrones.values()).map(d => ({
-          droneId: d.droneId, instance: d.instance, model: d.model, worldName: d.worldName, worldPath: d.worldPath,
-          lat: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lat : null,
-          lon: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lon : null,
-        })),
+        cameras: getCameraRegistrySnapshot(),
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/drones') {
+      const cameras = getCameraRegistrySnapshot();
+      return sendJson(res, 200, {
+        ok: true,
+        activeDroneId: activeDrone?.droneId || null,
+        drones: Array.from(activeDrones.values()).map(d => {
+          const cam = cameras.find(c => c.droneId === d.droneId || c.instance === d.instance || c.systemId === (Number(d.instance) + 1));
+          return {
+            droneId: d.droneId,
+            instance: d.instance,
+            model: d.model,
+            worldName: d.worldName,
+            worldPath: d.worldPath,
+            systemId: Number(d.instance) + 1,
+            lat: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lat : null,
+            lon: activeDronePose && activeDrone?.droneId === d.droneId ? activeDronePose.lon : null,
+            camera: cam || null,
+            videoPath: `/api/video-stream?instance=${d.instance}`,
+          };
+        }),
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/control/select') {
@@ -1287,7 +1545,10 @@ const { server, protocol } = await createWebServer({
 });
 
 
+startCameraMavlinkListener();
+
 server.listen(config.port, () => {
   console.log(`[smdr] Super Mega Drone RPG listening on ${protocol} port ${config.port}`);
   console.log(`[smdr] Assets dir: ${config.assetsDir}`);
+  console.log(`[smdr] Camera MAVLink listen: udp://0.0.0.0:${config.cameraMavlinkPort} (extra host for drones: ${config.cameraMavlinkHost})`);
 });

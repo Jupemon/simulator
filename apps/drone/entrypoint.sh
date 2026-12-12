@@ -225,7 +225,11 @@ if [ "$has_camera" = true ]; then
   # stream with this drone.
   STREAM_NAME="${DRONE_GAZEBO_MODEL_NAME:-${DRONE_NAME}}"
   STREAM_URI="udp://0.0.0.0:${VIDEO_OUTPUT_PORT}"
-  echo "[$DRONE_NAME] Starting video_controls (sysid=${MAV_SYS_ID}, stream=${STREAM_NAME}, uri=${STREAM_URI})"
+  VIDEO_CONTROLS_EXTRA_ARGS=()
+  if [ -n "${VIDEO_CONTROLS_EXTRA_HOST:-}" ] && [ -n "${VIDEO_CONTROLS_EXTRA_PORT:-}" ]; then
+    VIDEO_CONTROLS_EXTRA_ARGS+=(--extra-host "${VIDEO_CONTROLS_EXTRA_HOST}" --extra-port "${VIDEO_CONTROLS_EXTRA_PORT}")
+  fi
+  echo "[$DRONE_NAME] Starting video_controls (sysid=${MAV_SYS_ID}, stream=${STREAM_NAME}, uri=${STREAM_URI}, extra=${VIDEO_CONTROLS_EXTRA_HOST:-none}:${VIDEO_CONTROLS_EXTRA_PORT:-none})"
   python3 /opt/simulator/apps/drone/video_controls.py \
     --sys-id "$MAV_SYS_ID" \
     --qgc-host "$QGC_HOST" \
@@ -233,6 +237,7 @@ if [ "$has_camera" = true ]; then
     --stream-name "$STREAM_NAME" \
     --stream-uri "$STREAM_URI" \
     --drone-id "$DRONE_NAME" \
+    "${VIDEO_CONTROLS_EXTRA_ARGS[@]}" \
     &
   VIDEO_CONTROLS_PID=$!
 else

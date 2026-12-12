@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import select
 import socket
 import struct
@@ -226,11 +227,15 @@ class VideoControls:
         qgc_port: int,
         stream_name: str,
         stream_uri: str,
+        extra_host: str | None = None,
+        extra_port: int | None = None,
     ):
         self.sys_id = sys_id
         self.comp_id = comp_id
         self.qgc_host = qgc_host
         self.qgc_port = qgc_port
+        self.extra_host = extra_host
+        self.extra_port = extra_port
         self.stream_name = stream_name
         self.stream_uri = stream_uri
         self.seq = 0
@@ -239,6 +244,14 @@ class VideoControls:
         # Bind to ephemeral port to receive responses/commands from QGC
         self.sock.bind(("0.0.0.0", 0))
 
+    def _destinations(self) -> list[tuple[str, int]]:
+        dests: list[tuple[str, int]] = [(self.qgc_host, self.qgc_port)]
+        if self.extra_host and self.extra_port:
+            extra = (self.extra_host, int(self.extra_port))
+            if extra not in dests:
+                dests.append(extra)
+        return dests
+
     def _next_seq(self) -> int:
         s = self.seq
         self.seq = (self.seq + 1) & 0xFF
@@ -246,10 +259,11 @@ class VideoControls:
 
     def send(self, msg_id: int, payload: bytes) -> None:
         frame = encode_frame(msg_id, payload, self.sys_id, self.comp_id, self._next_seq())
-        try:
-            self.sock.sendto(frame, (self.qgc_host, self.qgc_port))
-        except OSError as exc:
-            LOG.warning("Failed to send MAVLink msg %d: %s", msg_id, exc)
+        for host, port in self._destinations():
+            try:
+                self.sock.sendto(frame, (host, port))
+            except OSError as exc:
+                LOG.warning("Failed to send MAVLink msg %d to %s:%s: %s", msg_id, host, port, exc)
 
     def send_heartbeat(self) -> None:
         self.send(MAV_MSG_HEARTBEAT, build_heartbeat())
@@ -337,11 +351,12 @@ class VideoControls:
 
     def run(self) -> None:
         LOG.info(
-            "Starting video_controls: sysid=%d compid=%d qgc=%s:%d stream=%r uri=%r",
+            "Starting video_controls: sysid=%d compid=%d qgc=%s:%d extra=%s stream=%r uri=%r",
             self.sys_id,
             self.comp_id,
             self.qgc_host,
             self.qgc_port,
+            f"{self.extra_host}:{self.extra_port}" if self.extra_host and self.extra_port else "(disabled)",
             self.stream_name,
             self.stream_uri,
         )
@@ -381,10 +396,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--comp-id", type=int, default=MAV_COMP_ID_CAMERA, help="MAVLink component ID")
     parser.add_argument("--qgc-host", default="127.0.0.1", help="QGC host for MAVLink telemetry")
     parser.add_argument("--qgc-port", type=int, default=14550, help="QGC MAVLink UDP port")
+    parser.add_argument("--extra-host", default="", help="Optional extra MAVLink destination host (e.g. Super Mega Drone RPG). Defaults to VIDEO_CONTROLS_EXTRA_HOST env.")
+    parser.add_argument("--extra-port", type=int, default=0, help="Optional extra MAVLink destination UDP port. Defaults to VIDEO_CONTROLS_EXTRA_PORT env.")
     parser.add_argument("--stream-name", required=True, help="Human-readable stream name (identifies drone)")
     parser.add_argument("--stream-uri", required=True, help="Video stream URI advertised to QGC")
     parser.add_argument("--drone-id", default="", help="Drone identifier for logging")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.extra_host:
+        args.extra_host = os.environ.get("VIDEO_CONTROLS_EXTRA_HOST", "")
+    if not args.extra_port:
+        args.extra_port = int(os.environ.get("VIDEO_CONTROLS_EXTRA_PORT", "0") or "0")
+    return args
 
 
 def main() -> int:
@@ -394,9 +416,14 @@ def main() -> int:
         raise SystemExit("--sys-id must be between 1 and 255")
     if not 1 <= args.qgc_port <= 65535:
         raise SystemExit("--qgc-port must be between 1 and 65535")
+    if args.extra_port and not 1 <= args.extra_port <= 65535:
+        raise SystemExit("--extra-port must be between 1 and 65535")
     if args.drone_id:
         global LOG
         LOG = logging.getLogger(f"video_controls[{args.drone_id}]")
+
+    extra_host = (args.extra_host or "").strip() or None
+    extra_port = int(args.extra_port) if args.extra_port else None
 
     ctrl = VideoControls(
         sys_id=args.sys_id,
@@ -405,6 +432,8 @@ def main() -> int:
         qgc_port=args.qgc_port,
         stream_name=args.stream_name,
         stream_uri=args.stream_uri,
+        extra_host=extra_host,
+        extra_port=extra_port,
     )
     ctrl.run()
     return 0

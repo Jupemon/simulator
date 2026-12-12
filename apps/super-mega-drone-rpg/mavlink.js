@@ -60,6 +60,9 @@ const MAV_MSG_ID = {
   MISSION_ITEM_INT: 73,
   POSITION_TARGET_GLOBAL_INT: 87,
   HOME_POSITION: 242,
+  CAMERA_INFORMATION: 259,
+  VIDEO_STREAM_INFORMATION: 269,
+  VIDEO_STREAM_STATUS: 270,
 };
 
 // CRC_EXTRA bytes for MAVLink common messages we use.
@@ -84,6 +87,9 @@ const CRC_EXTRA = {
   76: 152, // COMMAND_LONG
   87: 150, // POSITION_TARGET_GLOBAL_INT
   242: 104, // HOME_POSITION
+  259: 92,  // CAMERA_INFORMATION
+  269: 109, // VIDEO_STREAM_INFORMATION
+  270: 59,  // VIDEO_STREAM_STATUS
 };
 
 // ---------------------------------------------------------------------------
@@ -452,6 +458,69 @@ function parsePositionTargetGlobalInt(payload) {
   };
 }
 
+function decodeMavCharArray(buf, start, len) {
+  const slice = buf.slice(start, start + len);
+  const nul = slice.indexOf(0);
+  return (nul >= 0 ? slice.slice(0, nul) : slice).toString('utf8').replace(/\0+$/g, '').trim();
+}
+
+function parseCameraInformation(payload) {
+  if (!payload || payload.length < 235) return null;
+  // time_boot_ms(u32), firmware_version(u32), focal_length(f), sensor_size_h(f), sensor_size_v(f),
+  // flags(u32), resolution_h(u16), resolution_v(u16), cam_definition_version(u16),
+  // vendor_name[32], model_name[32], lens_id(u8), cam_definition_uri[140]
+  return {
+    timeBootMs: payload.readUInt32LE(0),
+    firmwareVersion: payload.readUInt32LE(4),
+    focalLength: payload.readFloatLE(8),
+    sensorSizeH: payload.readFloatLE(12),
+    sensorSizeV: payload.readFloatLE(16),
+    flags: payload.readUInt32LE(20),
+    resolutionH: payload.readUInt16LE(24),
+    resolutionV: payload.readUInt16LE(26),
+    camDefinitionVersion: payload.readUInt16LE(28),
+    vendorName: decodeMavCharArray(payload, 30, 32),
+    modelName: decodeMavCharArray(payload, 62, 32),
+    lensId: payload.readUInt8(94),
+    camDefinitionUri: decodeMavCharArray(payload, 95, 140),
+  };
+}
+
+function parseVideoStreamInformation(payload) {
+  if (!payload || payload.length < 213) return null;
+  // framerate(f), bitrate(u32), flags(u16), resolution_h(u16), resolution_v(u16),
+  // rotation(u16), hfov(u16), stream_id(u8), count(u8), type(u8), name[32], uri[160]
+  return {
+    framerate: payload.readFloatLE(0),
+    bitrate: payload.readUInt32LE(4),
+    flags: payload.readUInt16LE(8),
+    resolutionH: payload.readUInt16LE(10),
+    resolutionV: payload.readUInt16LE(12),
+    rotation: payload.readUInt16LE(14),
+    hfov: payload.readUInt16LE(16),
+    streamId: payload.readUInt8(18),
+    count: payload.readUInt8(19),
+    type: payload.readUInt8(20),
+    name: decodeMavCharArray(payload, 21, 32),
+    uri: decodeMavCharArray(payload, 53, 160),
+  };
+}
+
+function parseVideoStreamStatus(payload) {
+  if (!payload || payload.length < 19) return null;
+  // framerate(f), bitrate(u32), flags(u16), resolution_h(u16), resolution_v(u16), rotation(u16), hfov(u16), stream_id(u8)
+  return {
+    framerate: payload.readFloatLE(0),
+    bitrate: payload.readUInt32LE(4),
+    flags: payload.readUInt16LE(8),
+    resolutionH: payload.readUInt16LE(10),
+    resolutionV: payload.readUInt16LE(12),
+    rotation: payload.readUInt16LE(14),
+    hfov: payload.readUInt16LE(16),
+    streamId: payload.readUInt8(18),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Command IDs (MAVLink common / PX4 extensions)
 // ---------------------------------------------------------------------------
@@ -491,4 +560,7 @@ export {
   parseMissionAck,
   parseMissionRequestInt,
   parsePositionTargetGlobalInt,
+  parseCameraInformation,
+  parseVideoStreamInformation,
+  parseVideoStreamStatus,
 };

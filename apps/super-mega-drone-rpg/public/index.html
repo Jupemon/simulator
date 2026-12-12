@@ -147,7 +147,8 @@
 
           <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:52px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12;max-width:240px;">Fly drone</button>
           <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
-          <div id="droneLockHint" class="overlay-ui" style="display:none;top:178px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
+          <button id="autoWaypointBtn" class="overlay-ui" type="button" style="display:none;top:178px;right:52px;background:rgba(70,30,30,.95);border-color:#ff7b7b;color:#ffe1e1;font-weight:800;z-index:12;max-width:240px;">Create waypoints</button>
+          <div id="droneLockHint" class="overlay-ui" style="display:none;top:224px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
           <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
@@ -177,7 +178,10 @@
                   <div class="kicker">Event log</div>
                   <div class="console-title">Console</div>
                 </div>
-                <div class="status" id="consoleStatus">Live</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div id="droneBatteryIndicator" style="display:none;font-size:11px;color:#ffd2d2;border:1px solid #7a3a3a;border-radius:999px;padding:3px 8px;background:rgba(60,20,20,.55);white-space:nowrap;">🔋 100%</div>
+                  <div class="status" id="consoleStatus">Live</div>
+                </div>
               </div>
             </div>
           </div>
@@ -323,7 +327,15 @@
 
     // Drone state (when spawned via Fly drone)
     let droneSim = null; // currently selected drone
+    let droneConsoleSelected = false; // UI console selection (separate from active control target)
     const droneSims = new Map(); // droneId -> drone state
+    // Long-distance autonomous drone (map-only, not a PX4/Gazebo sim drone)
+    let autonomousDrone = null; // { id, lat, lon, heading, target, moving, marker, selected }
+    let autonomousDroneAnim = null;
+    let pendingAutonomousDronePickup = false;
+    let autonomousWaypointMode = false;
+    let autonomousWaypoints = []; // [ [lon,lat], ... ]
+    let autonomousWaypointMarkers = [];
     const droneMarkers = new Map(); // droneId -> marker
     let dronePoseTimer = null;
     async function snapToRoad(lat, lon) {
@@ -869,6 +881,390 @@
       if (changed || force) renderQuestLog();
     }
 
+    function removeAutonomousDrone() {
+      if (!autonomousDrone) return;
+      stopAutonomousDroneBatteryTimer();
+      if (autonomousDroneAnim) { cancelAnimationFrame(autonomousDroneAnim); autonomousDroneAnim = null; }
+      try { autonomousDrone.marker?.remove?.(); } catch {}
+      const id = autonomousDrone.id;
+      autonomousDrone = null;
+      pendingAutonomousDronePickup = false;
+      autonomousWaypointMode = false;
+      autonomousWaypoints = [];
+      clearAutonomousWaypointMarkers();
+      updateFlyDroneButton();
+      renderConsole();
+      addLog(`Autonomous drone ${id} picked up.`, 'good');
+      setHint('Autonomous drone picked up. Select player to deploy it again.');
+    }
+
+    function pickupAutonomousDroneIfClose() {
+      if (!pendingAutonomousDronePickup || !autonomousDrone || !player) return false;
+      const d = haversine(player.lat, player.lon, autonomousDrone.lat, autonomousDrone.lon);
+      if (d <= 30) { // close enough
+        removeAutonomousDrone();
+        return true;
+      }
+      return false;
+    }
+
+    function makeAutonomousDroneElement() {
+      const el = document.createElement('div');
+      el.style.display = 'flex';
+      el.style.flexDirection = 'column';
+      el.style.alignItems = 'center';
+      el.style.gap = '2px';
+      el.style.cursor = 'pointer';
+      el.style.pointerEvents = 'auto';
+      el.title = 'Autonomous drone (click to select, or click while player selected to pick up)';
+
+      const icon = document.createElement('div');
+      icon.className = 'auto-drone-icon';
+      icon.style.width = '28px';
+      icon.style.height = '28px';
+      icon.style.borderRadius = '50%';
+      icon.style.display = 'flex';
+      icon.style.alignItems = 'center';
+      icon.style.justifyContent = 'center';
+      icon.style.fontSize = '14px';
+      icon.style.background = '#7a1f1f';
+      icon.style.border = '2px solid #ff9b9b';
+      icon.style.boxShadow = '0 0 0 2px rgba(255,90,90,.18)';
+      icon.textContent = '🚁';
+      el.appendChild(icon);
+
+      const batt = document.createElement('div');
+      batt.className = 'auto-drone-battery';
+      batt.style.fontSize = '9px';
+      batt.style.lineHeight = '1';
+      batt.style.padding = '2px 4px';
+      batt.style.borderRadius = '999px';
+      batt.style.background = 'rgba(30,10,10,.88)';
+      batt.style.border = '1px solid #7a3a3a';
+      batt.style.color = '#ffd2d2';
+      batt.style.whiteSpace = 'nowrap';
+      batt.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
+      batt.textContent = '🔋 100%';
+      el.appendChild(batt);
+
+      const select = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!autonomousDrone) return;
+
+        // If player is selected, walk to the drone and pick it up.
+        if (player?.selected) {
+          const targetLat = autonomousDrone.lat;
+          const targetLon = autonomousDrone.lon;
+          player.selected = false;
+          updatePlayerMarker();
+          renderConsole();
+          pendingAutonomousDronePickup = true;
+          addPlayerLog(`Walking to autonomous drone for pickup at ${targetLat.toFixed(5)}, ${targetLon.toFixed(5)}.`);
+          try {
+            await routeToDestination(targetLat, targetLon);
+          } catch (err) {
+            pendingAutonomousDronePickup = false;
+            console.error(err);
+            addPlayerLog(`Pickup route failed: ${err.message}`, 'warn');
+          }
+          return;
+        }
+
+        autonomousDrone.selected = !autonomousDrone.selected;
+        if (autonomousDrone.selected) {
+          if (player) player.selected = false;
+          droneConsoleSelected = false;
+        } else {
+          autonomousWaypointMode = false;
+          clearAutonomousWaypointMarkers();
+          autonomousWaypoints = [];
+          updateAutoWaypointButton();
+        }
+        updatePlayerMarker();
+        renderDroneMarkers();
+        renderAutonomousDrone();
+        renderConsole();
+        addDroneLog(autonomousDrone.id, autonomousDrone.selected
+          ? 'Autonomous drone selected. Click anywhere on the map to set a destination.'
+          : 'Autonomous drone deselected.');
+      };
+      el.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      el.addEventListener('mousedown', (e) => { e.stopPropagation(); });
+      el.addEventListener('click', (e) => { void select(e); });
+      return el;
+    }
+
+    function renderAutonomousDrone() {
+      if (!map || !autonomousDrone) return;
+      if (!autonomousDrone.marker) {
+        const el = makeAutonomousDroneElement();
+        autonomousDrone.marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([autonomousDrone.lon, autonomousDrone.lat])
+          .addTo(map);
+      } else {
+        autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
+      }
+      const el = autonomousDrone.marker.getElement?.();
+      if (el) {
+        const icon = el.querySelector('.auto-drone-icon');
+        if (icon) {
+          icon.style.background = autonomousDrone.selected ? '#c0392b' : '#7a1f1f';
+          icon.style.border = autonomousDrone.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
+          icon.style.boxShadow = autonomousDrone.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+        }
+        const batt = el.querySelector('.auto-drone-battery');
+        if (batt) {
+          const pct = Math.max(0, Math.min(100, ((autonomousDrone.batteryRemainingSec || 0) / (autonomousDrone.batteryMaxSec || 120)) * 100));
+          batt.textContent = `🔋 ${Math.ceil(pct)}%`;
+          if (pct <= 20) { batt.style.color = '#ffb3b3'; batt.style.borderColor = '#b85a5a'; }
+          else if (pct <= 50) { batt.style.color = '#ffdca0'; batt.style.borderColor = '#a07a3a'; }
+          else { batt.style.color = '#ffd2d2'; batt.style.borderColor = '#7a3a3a'; }
+        }
+      }
+    }
+
+    let autonomousDroneBatteryTimer = null;
+
+    function updateAutoWaypointButton() {
+      const btn = document.getElementById('autoWaypointBtn');
+      if (!btn) return;
+      const show = !!(autonomousDrone && autonomousDrone.selected);
+      btn.style.display = show ? 'block' : 'none';
+      btn.textContent = autonomousWaypointMode ? `Finish waypoints (${autonomousWaypoints.length}/5)` : 'Create waypoints';
+      btn.style.background = autonomousWaypointMode ? 'rgba(120,50,20,.95)' : 'rgba(70,30,30,.95)';
+      btn.style.borderColor = autonomousWaypointMode ? '#ffbf7b' : '#ff7b7b';
+    }
+
+    function clearAutonomousWaypointMarkers() {
+      for (const m of autonomousWaypointMarkers) { try { m.remove(); } catch {} }
+      autonomousWaypointMarkers = [];
+    }
+
+    function renderAutonomousWaypointMarkers() {
+      clearAutonomousWaypointMarkers();
+      if (!map) return;
+      autonomousWaypoints.forEach((wp, idx) => {
+        const el = document.createElement('div');
+        el.style.width = '20px';
+        el.style.height = '20px';
+        el.style.borderRadius = '50%';
+        el.style.background = '#ff7b7b';
+        el.style.border = '2px solid #fff';
+        el.style.color = '#300';
+        el.style.fontSize = '10px';
+        el.style.fontWeight = '700';
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.textContent = String(idx + 1);
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(wp).addTo(map);
+        autonomousWaypointMarkers.push(marker);
+      });
+    }
+
+    function clearAutonomousWaypoints() {
+      autonomousWaypoints = [];
+      autonomousWaypointMode = false;
+      clearAutonomousWaypointMarkers();
+      updateAutoWaypointButton();
+    }
+
+    function flyAutonomousWaypointsSequentially() {
+      if (!autonomousDrone) return;
+      if (!autonomousWaypoints.length) return;
+      if (autonomousDrone.returning || (autonomousDrone.batteryRemainingSec || 0) <= 0) {
+        addDroneLog(autonomousDrone.id, 'Battery depleted. Cannot fly waypoint path.', 'warn');
+        return;
+      }
+      const queue = autonomousWaypoints.slice();
+      const runNext = () => {
+        if (!autonomousDrone) return;
+        if (autonomousDrone.returning || (autonomousDrone.batteryRemainingSec || 0) <= 0) return;
+        const next = queue.shift();
+        if (!next) {
+          clearAutonomousWaypointMarkers();
+          autonomousWaypoints = [];
+          updateAutoWaypointButton();
+          return;
+        }
+        const start = [autonomousDrone.lon, autonomousDrone.lat];
+        const end = next;
+        drawRoute([start, end, ...queue]);
+        addDroneLog(autonomousDrone.id, `Flying to waypoint (${end[1].toFixed(5)}, ${end[0].toFixed(5)}). ${queue.length} remaining.`, 'good');
+        animateAutonomousDroneAlongLine(start, end, {
+          onArrive: () => {
+            // remove reached waypoint marker visually
+            autonomousWaypoints = queue.slice();
+            renderAutonomousWaypointMarkers();
+            runNext();
+          }
+        });
+      };
+      runNext();
+    }
+
+    function updateAutonomousDroneBatteryUi() {
+      const el = document.getElementById('droneBatteryIndicator');
+      if (!el || !autonomousDrone) return;
+      const pct = Math.max(0, Math.min(100, (autonomousDrone.batteryRemainingSec / autonomousDrone.batteryMaxSec) * 100));
+      el.textContent = `🔋 ${Math.ceil(pct)}%`;
+      if (pct <= 20) {
+        el.style.color = '#ffb3b3';
+        el.style.borderColor = '#b85a5a';
+      } else if (pct <= 50) {
+        el.style.color = '#ffdca0';
+        el.style.borderColor = '#a07a3a';
+      } else {
+        el.style.color = '#ffd2d2';
+        el.style.borderColor = '#7a3a3a';
+      }
+      // Keep the battery label under the drone icon in sync.
+      if (autonomousDrone.marker?.getElement) {
+        const batt = autonomousDrone.marker.getElement().querySelector('.auto-drone-battery');
+        if (batt) {
+          batt.textContent = `🔋 ${Math.ceil(pct)}%`;
+          if (pct <= 20) { batt.style.color = '#ffb3b3'; batt.style.borderColor = '#b85a5a'; }
+          else if (pct <= 50) { batt.style.color = '#ffdca0'; batt.style.borderColor = '#a07a3a'; }
+          else { batt.style.color = '#ffd2d2'; batt.style.borderColor = '#7a3a3a'; }
+        }
+      }
+    }
+
+    function stopAutonomousDroneBatteryTimer() {
+      if (autonomousDroneBatteryTimer) { clearInterval(autonomousDroneBatteryTimer); autonomousDroneBatteryTimer = null; }
+    }
+
+    function startAutonomousDroneBatteryTimer() {
+      stopAutonomousDroneBatteryTimer();
+      autonomousDroneBatteryTimer = setInterval(() => {
+        if (!autonomousDrone) { stopAutonomousDroneBatteryTimer(); return; }
+        if (autonomousDrone.returning) { updateAutonomousDroneBatteryUi(); return; }
+        autonomousDrone.batteryRemainingSec = Math.max(0, (autonomousDrone.batteryRemainingSec || 0) - 1);
+        updateAutonomousDroneBatteryUi();
+        if (autonomousDrone.batteryRemainingSec <= 0) {
+          triggerAutonomousDroneReturnToLaunch();
+        }
+      }, 1000);
+    }
+
+    function triggerAutonomousDroneReturnToLaunch() {
+      if (!autonomousDrone || autonomousDrone.returning) return;
+      autonomousDrone.returning = true;
+      autonomousWaypointMode = false;
+      autonomousWaypoints = [];
+      clearAutonomousWaypointMarkers();
+      updateAutoWaypointButton();
+      autonomousDrone.selected = autonomousDrone.selected; // keep selection state
+      addDroneLog(autonomousDrone.id, 'Battery depleted. Returning to launch point...', 'warn');
+      setHint('Autonomous drone battery depleted. Returning to launch point.');
+      // Cancel current target and fly back to launch point.
+      const launchLat = autonomousDrone.launchLat;
+      const launchLon = autonomousDrone.launchLon;
+      if (Number.isFinite(launchLat) && Number.isFinite(launchLon)) {
+        const start = [autonomousDrone.lon, autonomousDrone.lat];
+        const end = [launchLon, launchLat];
+        drawRoute([start, end]);
+        animateAutonomousDroneAlongLine(start, end, { isReturn: true });
+      }
+      renderConsole();
+    }
+
+    function spawnAutonomousDroneAt(lat, lon) {
+      if (!map) return;
+      autonomousDrone = {
+        id: 'auto-drone-1',
+        lat, lon,
+        launchLat: lat,
+        launchLon: lon,
+        batteryRemainingSec: 120,
+        batteryMaxSec: 120,
+        returning: false,
+        heading: 0,
+        target: null,
+        moving: false,
+        marker: null,
+        selected: true,
+      };
+      if (player) player.selected = false;
+      droneConsoleSelected = false;
+      updatePlayerMarker();
+      renderDroneMarkers();
+      renderAutonomousDrone();
+      renderConsole();
+      startAutonomousDroneBatteryTimer();
+      updateFlyDroneButton();
+      addDroneLog(autonomousDrone.id, `Autonomous drone spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
+      addDroneLog(autonomousDrone.id, 'Battery: 2:00. Click on the map to set a destination (straight-line flight).');
+      setHint('Autonomous drone selected. Click anywhere on the map to set a destination.');
+    }
+
+    function routeAutonomousDroneTo(destLat, destLon) {
+      if (!autonomousDrone) return;
+      if (autonomousDrone.returning || (autonomousDrone.batteryRemainingSec || 0) <= 0) {
+        addDroneLog(autonomousDrone.id, 'Battery depleted. Drone is returning to launch point and cannot accept movement commands.', 'warn');
+        return;
+      }
+      const start = [autonomousDrone.lon, autonomousDrone.lat];
+      const end = [destLon, destLat];
+      drawRoute([start, end]);
+      addDroneLog(autonomousDrone.id, `Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
+      animateAutonomousDroneAlongLine(start, end);
+      addDroneLog(autonomousDrone.id, 'Route set (straight line). Autonomous drone moving.', 'good');
+    }
+
+    function animateAutonomousDroneAlongLine(start, end, opts = {}) {
+      if (!autonomousDrone) return;
+      if (autonomousDroneAnim) cancelAnimationFrame(autonomousDroneAnim);
+      const speedMetersPerSec = 20; // same as player
+      const totalDist = haversine(start[1], start[0], end[1], end[0]);
+      const finishArrival = () => {
+        if (!autonomousDrone) return;
+        autonomousDrone.lon = end[0]; autonomousDrone.lat = end[1];
+        autonomousDrone.moving = false;
+        renderAutonomousDrone();
+        maybeAddExploredPoint(autonomousDrone.lat, autonomousDrone.lon);
+        clearRoute();
+        drawFog();
+        if (opts.isReturn) {
+          addDroneLog(autonomousDrone.id, `Autonomous drone returned to launch point at ${autonomousDrone.lat.toFixed(5)}, ${autonomousDrone.lon.toFixed(5)}. Waiting for pickup.`, 'warn');
+          setHint('Autonomous drone returned to launch point. Select player and click the drone to pick it up.');
+        } else if (opts.onArrive) {
+          // waypoint step arrival; caller handles next action/logging
+        } else {
+          addDroneLog(autonomousDrone.id, `Autonomous drone arrived at ${autonomousDrone.lat.toFixed(5)}, ${autonomousDrone.lon.toFixed(5)}.`, 'good');
+        }
+        autonomousDroneAnim = null;
+        if (opts.onArrive && !opts.isReturn) opts.onArrive();
+      };
+
+      if (!Number.isFinite(totalDist) || totalDist < 0.5) {
+        finishArrival();
+        return;
+      }
+      const startMs = performance.now();
+      function step(now) {
+        if (!autonomousDrone) return;
+        // If battery return started mid-way, this animation would have been cancelled/replaced.
+        const elapsed = (now - startMs) / 1000;
+        const t = Math.min(1, (elapsed * speedMetersPerSec) / totalDist);
+        autonomousDrone.lon = start[0] + (end[0] - start[0]) * t;
+        autonomousDrone.lat = start[1] + (end[1] - start[1]) * t;
+        renderAutonomousDrone();
+        maybeAddExploredPoint(autonomousDrone.lat, autonomousDrone.lon);
+        // keep route line from current position to destination
+        updateRouteLine([[autonomousDrone.lon, autonomousDrone.lat], end]);
+        drawFog();
+        if (t >= 1) {
+          finishArrival();
+          return;
+        }
+        autonomousDrone.moving = true;
+        autonomousDroneAnim = requestAnimationFrame(step);
+      }
+      autonomousDroneAnim = requestAnimationFrame(step);
+    }
+
     function renderDroneMarkers() {
       if (!map) return;
       for (const [id, sim] of droneSims.entries()) {
@@ -904,13 +1300,25 @@
         if (!droneSims.has(id)) { try { marker.remove(); } catch {} droneMarkers.delete(id); }
       }
     }
-    function renderDroneMarker() { renderDroneMarkers(); }
+    function renderDroneMarker() { renderDroneMarkers(); renderAutonomousDrone(); }
 
     async function selectDroneById(droneId) {
       const sim = droneSims.get(droneId);
       if (!sim) return;
       droneSim = sim;
+      droneConsoleSelected = true;
+      if (player) player.selected = false;
+      if (autonomousDrone) {
+        autonomousDrone.selected = false;
+        autonomousWaypointMode = false;
+        autonomousWaypoints = [];
+        clearAutonomousWaypointMarkers();
+      }
+      updatePlayerMarker();
+      renderAutonomousDrone();
       renderDroneMarkers();
+      updateAutoWaypointButton();
+      renderConsole();
       try {
         const res = await fetch('/api/control/select', {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -918,11 +1326,12 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Select drone failed');
-        await startDroneControl();
-        addLog(`Selected drone ${droneId}.`, 'good');
+        await startDroneControl(droneId);
+        addDroneLog(droneId, `Selected drone ${droneId}.`, 'good');
+        renderConsole();
       } catch (e) {
         console.error(e);
-        addLog(`Drone select failed: ${e.message}`, 'warn');
+        addDroneLog(droneId, `Drone select failed: ${e.message}`, 'warn');
       }
     }
 
@@ -1068,15 +1477,31 @@
     function updateFlyDroneButton() {
       const world = getCurrentWorldForPlayer();
       const inZone = !!world;
-      const show = !!(player && player.selected && inZone);
-      flyDroneBtn.style.display = show ? 'block' : 'none';
+      const showSim = !!(player && player.selected && inZone);
+      const showAuto = !!(player && player.selected && !inZone && !autonomousDrone);
+      flyDroneBtn.style.display = (showSim || showAuto) ? 'block' : 'none';
       flyDroneBtn.dataset.worldPath = world?.path || '';
       flyDroneBtn.dataset.worldName = world?.name || '';
+      flyDroneBtn.dataset.mode = showSim ? 'sim' : (showAuto ? 'auto' : '');
 
       updateSimButtons();
 
       const lockHint = document.getElementById('droneLockHint');
-      if (!show) { if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; } return; }
+      if (!showSim && !showAuto) { if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; } return; }
+
+      if (showAuto) {
+        flyDroneBtn.disabled = false;
+        flyDroneBtn.style.background = 'rgba(70,30,30,.95)';
+        flyDroneBtn.style.borderColor = '#ff7b7b';
+        flyDroneBtn.style.color = '#ffe1e1';
+        flyDroneBtn.style.cursor = 'pointer';
+        flyDroneBtn.textContent = 'Fly autonomous drone';
+        flyDroneBtn.title = 'Spawn a long-distance drone (map-only, no simulation)';
+        if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; }
+        return;
+      }
+
+      // sim mode
       if (!gameState.droneOwned) {
         flyDroneBtn.disabled = true;
         flyDroneBtn.style.background = 'rgba(70,70,70,.92)';
@@ -1437,33 +1862,110 @@
     function setHint(text) { hintEl.textContent = text; }
     function setModalError(text) { modalError.textContent = text || ''; }
 
-    function addLog(message, type = '') {
-      const line = document.createElement('div');
-      line.className = 'console-line' + (type ? ' ' + type : '');
-      const time = document.createElement('span');
-      time.className = 'time';
-      const now = new Date();
-      time.textContent = `[${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}]`;
-      line.appendChild(time);
-      line.appendChild(document.createTextNode(message));
-      consoleLog.appendChild(line);
-      consoleLog.scrollTop = consoleLog.scrollHeight;
-      while (consoleLog.children.length > 300) consoleLog.removeChild(consoleLog.firstChild);
-      return line;
+    const consoleBuffers = {
+      general: [],
+      player: [],
+      drones: new Map(), // droneId -> []
+    };
+    function getActiveConsoleMode() {
+      if (player?.selected) return { kind: 'player' };
+      if (autonomousDrone?.selected) return { kind: 'auto-drone', droneId: autonomousDrone.id };
+      if (droneConsoleSelected && droneSim?.droneId) return { kind: 'drone', droneId: droneSim.droneId };
+      return { kind: 'general' };
     }
-
-    function addLogAction(label, onClick) {
-      const line = addLog('');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = label;
-      btn.style.padding = '4px 8px';
-      btn.style.fontSize = '11px';
-      btn.style.marginLeft = '4px';
-      btn.addEventListener('click', onClick);
-      line.appendChild(btn);
+    function getConsoleBuffer(mode = getActiveConsoleMode()) {
+      if (mode.kind === 'player') return consoleBuffers.player;
+      if (mode.kind === 'drone') {
+        const id = mode.droneId || 'unknown';
+        if (!consoleBuffers.drones.has(id)) consoleBuffers.drones.set(id, []);
+        return consoleBuffers.drones.get(id);
+      }
+      return consoleBuffers.general;
+    }
+    function formatLogTime(date = new Date()) {
+      return `[${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}:${String(date.getSeconds()).padStart(2,'0')}]`;
+    }
+    function renderConsole() {
+      const mode = getActiveConsoleMode();
+      const items = getConsoleBuffer(mode);
+      consoleLog.innerHTML = '';
+      for (const item of items) {
+        const line = document.createElement('div');
+        line.className = 'console-line' + (item.type ? ' ' + item.type : '');
+        const time = document.createElement('span');
+        time.className = 'time';
+        time.textContent = item.time;
+        line.appendChild(time);
+        line.appendChild(document.createTextNode(item.message));
+        if (item.actionLabel && item.onAction) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = item.actionLabel;
+          btn.style.padding = '4px 8px';
+          btn.style.fontSize = '11px';
+          btn.style.marginLeft = '4px';
+          btn.addEventListener('click', item.onAction);
+          line.appendChild(btn);
+        }
+        consoleLog.appendChild(line);
+      }
       consoleLog.scrollTop = consoleLog.scrollHeight;
-      return btn;
+      const titleEl = document.querySelector('.console-title');
+      const statusEl2 = document.getElementById('consoleStatus');
+      const input = document.getElementById('px4CmdInput');
+      const sendBtn = document.getElementById('px4CmdSend');
+      const batteryEl = document.getElementById('droneBatteryIndicator');
+      if (batteryEl) {
+        const showBattery = mode.kind === 'auto-drone' && !!autonomousDrone;
+        batteryEl.style.display = showBattery ? 'block' : 'none';
+        if (showBattery) updateAutonomousDroneBatteryUi();
+      }
+      updateAutoWaypointButton();
+      if (mode.kind === 'player') {
+        if (titleEl) titleEl.textContent = 'Player Console';
+        if (statusEl2) statusEl2.textContent = 'Player';
+        if (input) { input.disabled = true; input.placeholder = 'Player selected (no PX4 shell).'; }
+        if (sendBtn) sendBtn.disabled = true;
+      } else if (mode.kind === 'auto-drone') {
+        if (titleEl) titleEl.textContent = `Autonomous Drone (${mode.droneId})`;
+        if (statusEl2) statusEl2.textContent = 'Autonomous';
+        if (input) { input.disabled = true; input.placeholder = 'Autonomous drone selected (no PX4 shell). Click map to set destination.'; }
+        if (sendBtn) sendBtn.disabled = true;
+      } else if (mode.kind === 'drone') {
+        if (titleEl) titleEl.textContent = `PX4 Console (${mode.droneId})`;
+        if (statusEl2) statusEl2.textContent = 'PX4 Shell';
+        if (input) { input.disabled = false; input.placeholder = `PX4 shell command for ${mode.droneId}...`; }
+        if (sendBtn) sendBtn.disabled = false;
+      } else {
+        if (titleEl) titleEl.textContent = 'Console';
+        if (statusEl2) statusEl2.textContent = 'General';
+        if (input) { input.disabled = true; input.placeholder = 'Select a drone to use PX4 shell...'; }
+        if (sendBtn) sendBtn.disabled = true;
+      }
+    }
+    function pushConsoleEntry(mode, message, type = '', extra = {}) {
+      const buf = getConsoleBuffer(mode);
+      const entry = { time: formatLogTime(), message: String(message ?? ''), type, ...extra };
+      buf.push(entry);
+      while (buf.length > 300) buf.shift();
+      const active = getActiveConsoleMode();
+      if (active.kind === mode.kind && (mode.kind !== 'drone' || active.droneId === mode.droneId)) {
+        renderConsole();
+      }
+      return entry;
+    }
+    function addLog(message, type = '') {
+      return pushConsoleEntry({ kind: 'general' }, message, type);
+    }
+    function addPlayerLog(message, type = '') {
+      return pushConsoleEntry({ kind: 'player' }, message, type);
+    }
+    function addDroneLog(droneId, message, type = '') {
+      return pushConsoleEntry({ kind: 'drone', droneId: droneId || droneSim?.droneId || 'unknown' }, message, type);
+    }
+    function addLogAction(label, onClick) {
+      const mode = getActiveConsoleMode();
+      return pushConsoleEntry(mode, '', '', { actionLabel: label, onAction: onClick });
     }
 
     function makePlayerElement() {
@@ -1478,9 +1980,23 @@
         e.stopPropagation();
         if (!player) return;
         player.selected = !player.selected;
+        if (player.selected) {
+          droneConsoleSelected = false;
+          if (autonomousDrone) {
+            autonomousDrone.selected = false;
+            autonomousWaypointMode = false;
+            clearAutonomousWaypointMarkers();
+            autonomousWaypoints = [];
+            updateAutoWaypointButton();
+            renderAutonomousDrone();
+          }
+        }
         updatePlayerMarker();
+        renderDroneMarkers();
+        renderAutonomousDrone();
         setHint(player.selected ? 'Player selected. Click anywhere on the map to set a destination.' : 'Player unselected.');
-        addLog(player.selected ? 'Player selected.' : 'Player deselected.');
+        if (player.selected) addPlayerLog('Player selected.'); else addLog('Player deselected.');
+        renderConsole();
         updateFlyDroneButton();
       };
       el.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
@@ -1642,7 +2158,7 @@
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=full&geometries=geojson`
         : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
-      addLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
+      addPlayerLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
       setStatus('Calculating route…');
       const res = await fetch(url);
       if (!res.ok) throw new Error(`Routing failed (${res.status})`);
@@ -1653,7 +2169,7 @@
       animateAlongRoute(coords);
       setStatus('Moving…');
       setHint('Player is moving to the destination.');
-      addLog(`Route found (${coords.length} points). Player moving.`, 'good');
+      addPlayerLog(`Route found (${coords.length} points). Player moving.`, 'good');
     }
 
     function updateRouteLine(coords) {
@@ -1689,9 +2205,16 @@
           drawFog();
           updateFlyDroneButton();
           checkQuestNpcProximity();
+          const pickedUp = pickupAutonomousDroneIfClose();
           setStatus('Arrived');
-          setHint('Destination reached. Select the player and click another destination to move again.');
-          addLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
+          if (pickedUp) {
+            addPlayerLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
+          } else {
+            setHint('Destination reached. Select the player and click another destination to move again.');
+            addPlayerLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
+          }
+          pendingAutonomousDronePickup = pendingAutonomousDronePickup && !pickedUp ? false : pendingAutonomousDronePickup;
+          if (pickedUp) pendingAutonomousDronePickup = false;
           moveAnimation = null;
           return;
         }
@@ -1836,18 +2359,60 @@
       map.on('click', async (e) => {
         if (suppressNextMapClick) { suppressNextMapClick = false; return; }
         if (selectMode) return;
-        if (!player || !player.selected) return;
         const destLat = e.lngLat.lat;
         const destLon = e.lngLat.lng;
+
+        if (autonomousDrone?.selected) {
+          // Waypoint creation mode
+          if (autonomousWaypointMode) {
+            if (autonomousWaypoints.length >= 5) {
+              // 5 already created; this extra click deselects drone.
+              autonomousWaypointMode = false;
+              autonomousDrone.selected = false;
+              updateAutoWaypointButton();
+              renderAutonomousDrone();
+              renderConsole();
+              if (autonomousWaypoints.length > 0) {
+                addDroneLog(autonomousDrone.id, `Waypoint path created (${autonomousWaypoints.length} points). Starting flight.`, 'good');
+                flyAutonomousWaypointsSequentially();
+              }
+              return;
+            }
+            autonomousWaypoints.push([destLon, destLat]);
+            renderAutonomousWaypointMarkers();
+            drawRoute([[autonomousDrone.lon, autonomousDrone.lat], ...autonomousWaypoints]);
+            addDroneLog(autonomousDrone.id, `Waypoint ${autonomousWaypoints.length}/5 added at ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
+            updateAutoWaypointButton();
+            if (autonomousWaypoints.length >= 5) {
+              addDroneLog(autonomousDrone.id, '5 waypoints created. Click map again to deselect drone and start path, or press "Create waypoints" to finish.');
+            }
+            return;
+          }
+
+          autonomousDrone.selected = false;
+          renderAutonomousDrone();
+          try {
+            routeAutonomousDroneTo(destLat, destLon);
+          } catch (err) {
+            console.error(err);
+            addDroneLog(autonomousDrone?.id || 'auto-drone', `Autonomous drone route failed: ${err.message}`, 'warn');
+          }
+          renderConsole();
+          return;
+        }
+
+        if (!player || !player.selected) return;
         player.selected = false;
+        pendingAutonomousDronePickup = false;
         renderPlayer();
+        renderConsole();
         try {
           await routeToDestination(destLat, destLon);
         } catch (err) {
           console.error(err);
           setStatus('Route failed');
           setHint(`Could not calculate route: ${err.message}`);
-          addLog(`Route failed: ${err.message}`, 'warn');
+          addPlayerLog(`Route failed: ${err.message}`, 'warn');
         }
       });
     }
@@ -1883,27 +2448,72 @@
       }
     }
 
+    let terrainGeneratorAvailable = false;
+    let terrainGeneratorStatusTimer = null;
+    let generateJobRunning = false;
+
+    function applyGenerateMapButtonState() {
+      if (!generateMapBtn) return;
+      const busy = generateJobRunning;
+      const available = terrainGeneratorAvailable;
+      generateMapBtn.disabled = !available || busy;
+      generateMapBtn.style.opacity = (!available || busy) ? '0.55' : '1';
+      generateMapBtn.style.cursor = (!available || busy) ? 'not-allowed' : 'pointer';
+      generateMapBtn.style.background = generateMapMode ? 'rgba(40,60,120,.95)' : 'rgba(20,30,60,.92)';
+      generateMapBtn.style.borderColor = '#5b7fd6';
+      generateMapBtn.style.color = '#dbe8ff';
+      if (busy) {
+        generateMapBtn.textContent = 'Generating...';
+        generateMapBtn.title = 'Map generation in progress';
+      } else if (!available) {
+        generateMapBtn.textContent = 'Generate map (offline)';
+        generateMapBtn.title = 'Terrain generator is not running/reachable';
+      } else {
+        generateMapBtn.textContent = generateMapMode ? 'Generate map (active)' : 'Generate map';
+        generateMapBtn.title = 'Draw a box on the map to generate a new world';
+      }
+    }
+
+    async function refreshTerrainGeneratorStatus() {
+      try {
+        const res = await fetch('/api/terrain-generator/status', { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        terrainGeneratorAvailable = !!data.available;
+      } catch {
+        terrainGeneratorAvailable = false;
+      }
+      // If it became unavailable, force mode off.
+      if (!terrainGeneratorAvailable && generateMapMode) {
+        generateMapMode = false;
+        setMapDrawMode(selectMode || generateMapMode);
+        hideSelectionBox();
+      }
+      applyGenerateMapButtonState();
+    }
+
     function setGenerateMapMode(enabled) {
+      if (enabled && !terrainGeneratorAvailable) {
+        addLog('Terrain generator is not running. Start gazebo-terrain-generator to use Generate map.', 'warn');
+        applyGenerateMapButtonState();
+        return;
+      }
       if (enabled) {
         selectMode = false;
         clearPendingGenerate();
       }
-      generateMapMode = enabled;
+      generateMapMode = !!enabled && terrainGeneratorAvailable;
       setMapDrawMode(selectMode || generateMapMode);
       selectModeBtn.classList.toggle('active', selectMode);
       selectModeBtn.setAttribute('aria-pressed', String(selectMode));
       selectModeBtn.textContent = selectMode ? 'Select box (active)' : 'Select box';
-      if (generateMapBtn) {
-        generateMapBtn.style.background = enabled ? 'rgba(40,60,120,.95)' : 'rgba(20,30,60,.92)';
-        generateMapBtn.textContent = enabled ? 'Generate map (active)' : 'Generate map';
-      }
-      if (!enabled && !selectMode) {
+      if (!generateMapMode && !selectMode) {
         if (activeSelectionPointer !== null && mapStage.hasPointerCapture(activeSelectionPointer)) {
           mapStage.releasePointerCapture(activeSelectionPointer);
         }
         activeSelectionPointer = null;
         hideSelectionBox();
       }
+      applyGenerateMapButtonState();
     }
 
     function hideSelectionBox() {
@@ -1947,6 +2557,8 @@
       const name = (prompt('Name for generated Gazebo world:', defaultName) || '').trim();
       if (!name) return;
       const btnEl = pendingGenerateMarker ? pendingGenerateMarker.getElement() : null;
+      generateJobRunning = true;
+      applyGenerateMapButtonState();
       if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Generating...'; btnEl.style.opacity = '0.7'; btnEl.style.cursor = 'default'; }
       addLog(`Generating Gazebo world "${name}"...`, 'warn');
       setHint('Generating world... this can take a few minutes.');
@@ -1991,6 +2603,9 @@
         setStatus('Generation failed');
         setHint(e.message);
         if (btnEl) { btnEl.disabled = false; btnEl.textContent = 'Generate'; btnEl.style.opacity = ''; btnEl.style.cursor = 'pointer'; }
+      } finally {
+        generateJobRunning = false;
+        applyGenerateMapButtonState();
       }
     }
 
@@ -2234,28 +2849,51 @@
       addLog('Stopping simulation...');
       try {
         const res = await fetch('/api/stop-simulation', { method: 'POST' });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Stop simulation failed');
+
         // Clear drone/sim state
         droneSim = null;
-        if (droneMarker) { try { droneMarker.remove(); } catch {} droneMarker = null; }
+        droneConsoleSelected = false;
+        droneSims.clear();
+        for (const marker of droneMarkers.values()) { try { marker.remove(); } catch {} }
+        droneMarkers.clear();
+        if (dronePoseTimer) { clearInterval(dronePoseTimer); dronePoseTimer = null; }
         stopDroneControlUi();
+
+        // Deselect world and clear yellow outlines
+        selectedWorldPath = '';
+        const worldSelectEl = document.getElementById('worldSelect');
+        if (worldSelectEl) worldSelectEl.value = '';
+
+        renderDroneMarkers();
+        addWorldFootprints();
         updateSimButtons();
         updateFlyDroneButton();
+        renderConsole();
         drawFog();
         drawRouteOverlay();
         setStatus('Simulation stopped');
-        setHint('Simulation stopped. You can move outside the yellow area again.');
+        setHint('Simulation stopped. World deselected. You can move outside the yellow area again.');
         addLog('Simulation stopped. Gazebo/drone/walker containers taken down.', 'good');
       } catch (e) {
+        console.error(e);
         addLog(`Stop simulation failed: ${e.message}`, 'warn');
         setStatus('Stop simulation failed');
       } finally {
         stopSimBtn.disabled = false;
+        updateSimButtons();
       }
     });
 
     flyDroneBtn.addEventListener('click', async () => {
+      const mode = flyDroneBtn.dataset.mode || '';
+      if (mode === 'auto') {
+        if (!player) return;
+        if (autonomousDrone) return;
+        spawnAutonomousDroneAt(player.lat, player.lon);
+        return;
+      }
       const worldPath = flyDroneBtn.dataset.worldPath;
       const worldName = flyDroneBtn.dataset.worldName || worldPath;
       if (!worldPath || !player) return;
@@ -2291,12 +2929,16 @@
           worldPath: data?.world?.path || worldPath,
         };
         if (droneSim.droneId) droneSims.set(droneSim.droneId, droneSim);
+        droneConsoleSelected = true;
+        if (player) player.selected = false;
+        updatePlayerMarker();
         renderDroneMarker();
         startDronePosePolling();
         updateSimButtons();
-        addLogAction('Control drone', () => { void startDroneControl(); });
+        renderConsole();
+        addLogAction('Control drone', () => { void startDroneControl(droneSim?.droneId); });
         // Auto-start control/video so feed appears without extra click.
-        void startDroneControl();
+        void startDroneControl(droneSim?.droneId);
       } catch (err) {
         console.error(err);
         addLog(`Fly drone failed: ${err.message}`, 'warn');
@@ -2327,54 +2969,39 @@
       }
     })();
 
-    function isPx4ConsoleMode() {
-      // PX4 shell mode only when a drone/control session is active.
-      return !!controlActive;
-    }
-
     function updateConsoleInputMode() {
-      const input = document.getElementById('px4CmdInput');
-      if (!input) return;
-      input.placeholder = isPx4ConsoleMode()
-        ? 'PX4 command (drone control active)...'
-        : 'Global chat (no drone/PX4 session)...';
-      if (!isPx4ConsoleMode()) flushPendingChatMessages();
+      renderConsole();
     }
 
     async function sendPx4ConsoleCommand() {
       const input = document.getElementById('px4CmdInput');
       const text = (input?.value || '').trim();
       if (!text) return;
-
-      if (!isPx4ConsoleMode()) {
-        // Global chat mode (no active drone/PX4 shell connection).
-        try {
-          const res = await fetch('/api/chat/send', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ name: chatName, text })
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || 'Chat send failed');
-          if (input) input.value = '';
-        } catch (e) {
-          addLog(`Chat failed: ${e.message}`, 'warn');
-        }
+      const mode = getActiveConsoleMode();
+      if (mode.kind !== 'drone' || !mode.droneId) {
+        addLog('Select a drone to send PX4 shell commands.', 'warn');
         return;
       }
-
-      addLog(`pxh> ${text}`);
+      addDroneLog(mode.droneId, `pxh> ${text}`);
       try {
         const res = await fetch('/api/control/px4-command', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ command: text })
+          body: JSON.stringify({ command: text, droneId: mode.droneId })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Command failed');
         if (input) input.value = '';
+        const out = String(data.output || '').trim();
+        if (out) {
+          for (const line of out.split('\n').slice(-120)) {
+            if (line.trim()) addDroneLog(mode.droneId, line);
+          }
+        } else {
+          addDroneLog(mode.droneId, '(command sent, no output)', 'warn');
+        }
       } catch (e) {
-        addLog(`PX4 command failed: ${e.message}`, 'warn');
+        addDroneLog(mode.droneId, `PX4 command failed: ${e.message}`, 'warn');
       }
     }
     document.getElementById('px4CmdSend').addEventListener('click', () => { void sendPx4ConsoleCommand(); });
@@ -2382,53 +3009,9 @@
       if (e.key === 'Enter') { e.preventDefault(); void sendPx4ConsoleCommand(); }
     });
 
-    const pendingChatMessages = [];
-
-    function renderChatMessage(msg) {
-      const who = (msg.name || 'Player').toString().slice(0, 32);
-      addLog(`[chat] ${who}: ${msg.text}`);
-    }
-
-    function flushPendingChatMessages() {
-      if (!pendingChatMessages.length) return;
-      if (isPx4ConsoleMode()) return;
-      while (pendingChatMessages.length) {
-        const msg = pendingChatMessages.shift();
-        renderChatMessage(msg);
-      }
-    }
-
     function initGlobalChat() {
-      try {
-        const es = new EventSource('/api/chat/events');
-        es.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(ev.data);
-            if (!msg || typeof msg.text !== 'string') return;
-            if (msg.id && chatSeenIds.has(msg.id)) return;
-            if (msg.id) {
-              chatSeenIds.add(msg.id);
-              if (chatSeenIds.size > 1000) {
-                const keep = Array.from(chatSeenIds).slice(-400);
-                chatSeenIds.clear();
-                keep.forEach(id => chatSeenIds.add(id));
-              }
-            }
-            // Show only when no drone/PX4 shell connection is active.
-            if (!isPx4ConsoleMode()) {
-              renderChatMessage(msg);
-            } else {
-              pendingChatMessages.push(msg);
-              if (pendingChatMessages.length > 200) pendingChatMessages.splice(0, pendingChatMessages.length - 200);
-            }
-          } catch {}
-        };
-        es.onerror = () => {
-          // EventSource auto-reconnects; nothing to do.
-        };
-      } catch (e) {
-        console.warn('Chat init failed', e);
-      }
+      // Chat stream is intentionally not rendered into the selection-based console.
+      // Player/drone/general consoles are driven by local events and PX4 command responses.
     }
 
     window.addEventListener('orientationchange', () => {
@@ -2468,6 +3051,9 @@
     }
     updateConsoleInputMode();
     initGlobalChat();
+    applyGenerateMapButtonState();
+    void refreshTerrainGeneratorStatus();
+    terrainGeneratorStatusTimer = setInterval(() => { void refreshTerrainGeneratorStatus(); }, 15000);
     let manualControlTimer = null;
     const stickState = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } }; // -1..1
 
@@ -2498,9 +3084,10 @@
       updateConsoleInputMode();
     }
 
-    async function startDroneControl() {
+    async function startDroneControl(droneId = null) {
+      const targetId = droneId || droneSim?.droneId || activeDroneIdFromStatus();
       try {
-        addLog('Starting drone control...');
+        addDroneLog(targetId, 'Starting drone control...');
         const res = await fetch('/api/control/start', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Control start failed');
@@ -2513,12 +3100,15 @@
         videoFeed.onerror = () => { videoStatus.textContent = 'no video'; };
         videoStatus.textContent = 'connecting';
         startManualControlLoop();
-        updateConsoleInputMode();
-        addLog(`Drone control active for ${data.droneId}.`, 'good');
-        addLog('Virtual joysticks enabled (Mode 2: left=throttle/yaw, right=pitch/roll).');
+        addDroneLog(data.droneId || targetId, `Drone control active for ${data.droneId || targetId}.`, 'good');
+        addDroneLog(data.droneId || targetId, 'Virtual joysticks enabled (Mode 2: left=throttle/yaw, right=pitch/roll).');
       } catch (err) {
-        addLog(`Control failed: ${err.message}`, 'warn');
+        addDroneLog(targetId, `Control failed: ${err.message}`, 'warn');
       }
+    }
+
+    function activeDroneIdFromStatus() {
+      return droneSim?.droneId || null;
     }
 
     function startManualControlLoop() {
@@ -2595,26 +3185,67 @@
     setupJoystick('joyLeft', 'stickLeft', 'left', { stickyY: false, initialY: 0, restY: 0 });
     setupJoystick('joyRight', 'stickRight', 'right', { stickyY: false, initialY: 0, restY: 0 });
 
+    const autoWaypointBtn = document.getElementById('autoWaypointBtn');
+    if (autoWaypointBtn) autoWaypointBtn.addEventListener('click', () => {
+      if (!autonomousDrone || !autonomousDrone.selected) return;
+      if (autonomousDrone.returning || (autonomousDrone.batteryRemainingSec || 0) <= 0) {
+        addDroneLog(autonomousDrone.id, 'Battery depleted. Cannot create waypoint path.', 'warn');
+        return;
+      }
+      if (!autonomousWaypointMode) {
+        clearAutonomousWaypointMarkers();
+        autonomousWaypoints = [];
+        autonomousWaypointMode = true;
+        updateAutoWaypointButton();
+        addDroneLog(autonomousDrone.id, 'Waypoint mode enabled. Click map to add up to 5 waypoints.', 'good');
+        return;
+      }
+      // Mode active: if less than 5 created, stop creating and deselect drone.
+      if (autonomousWaypoints.length < 5) {
+        autonomousWaypointMode = false;
+        autonomousDrone.selected = false;
+        updateAutoWaypointButton();
+        renderAutonomousDrone();
+        renderConsole();
+        if (autonomousWaypoints.length > 0) {
+          addDroneLog(autonomousDrone.id, `Waypoint path created (${autonomousWaypoints.length} points). Starting flight.`, 'good');
+          flyAutonomousWaypointsSequentially();
+        } else {
+          addDroneLog(autonomousDrone.id, 'Waypoint creation cancelled.', 'warn');
+        }
+        return;
+      }
+      // 5 created; finish and deselect
+      autonomousWaypointMode = false;
+      autonomousDrone.selected = false;
+      updateAutoWaypointButton();
+      renderAutonomousDrone();
+      renderConsole();
+      addDroneLog(autonomousDrone.id, `Waypoint path created (${autonomousWaypoints.length} points). Starting flight.`, 'good');
+      flyAutonomousWaypointsSequentially();
+    });
+
     armActionBtn.addEventListener('click', async () => {
+      const did = droneSim?.droneId || activeDroneIdFromStatus();
       try {
         if (droneArmState === 'disarmed') {
           await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:true}) });
           droneArmState = 'armed';
           updateArmActionBtn();
-          addLog('Arm command sent.', 'warn');
+          addDroneLog(did, 'Arm command sent.', 'warn');
         } else if (droneArmState === 'armed') {
-          await fetch('/api/control/px4-command', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ command: 'commander takeoff' }) });
+          await fetch('/api/control/px4-command', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ command: 'commander takeoff', droneId: did }) });
           droneArmState = 'takeoff_sent';
           updateArmActionBtn();
-          addLog('Takeoff command sent.', 'warn');
+          addDroneLog(did, 'Takeoff command sent.', 'warn');
         } else {
           await fetch('/api/control/arm', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({arm:false}) });
           droneArmState = 'disarmed';
           updateArmActionBtn();
-          addLog('Disarm command sent.');
+          addDroneLog(did, 'Disarm command sent.');
         }
       } catch (e) {
-        addLog('Command failed: ' + e.message, 'warn');
+        addDroneLog(did, 'Command failed: ' + e.message, 'warn');
       }
     });
     updateArmActionBtn();
