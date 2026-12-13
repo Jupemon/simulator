@@ -453,11 +453,12 @@ function normalizeNpc(input) {
   const lat = Number(input.lat);
   const lon = Number(input.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  const mode = input.mode === 'wander' ? 'wander' : 'stand';
+  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher') ? input.mode : 'stand';
   const wanderRadiusM = Math.max(5, Math.min(500, Number(input.wanderRadiusM) || 30));
+  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : 'NPC');
   return {
     id: typeof input.id === 'string' && input.id ? input.id : `npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-    name: String(input.name || 'NPC').slice(0, 60),
+    name: String(input.name || nameDefault).slice(0, 60),
     lat, lon,
     mode,
     wanderRadiusM,
@@ -973,6 +974,7 @@ async function stopSimulation() {
 
 function getControlStatus() {
   if (!activeDrone) return { active: false };
+  const telemetry = activeDroneTelemetry;
   return {
     active: true,
     droneId: activeDrone.droneId,
@@ -983,6 +985,8 @@ function getControlStatus() {
     pose: activeDronePose,
     worldName: activeDrone.worldName || null,
     worldPath: activeDrone.worldPath || null,
+    armed: telemetry ? !!telemetry.armed : false,
+    systemStatus: telemetry?.systemStatus ?? null,
   };
 }
 
@@ -1278,6 +1282,14 @@ const { server, protocol } = await createWebServer({
         const merged = mergeRevealedPoints(current, incoming, 10);
         saveRevealedMap(merged);
         return sendJson(res, 200, { ok: true, count: merged.length });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/revealed-map/clear') {
+      try {
+        saveRevealedMap([]);
+        return sendJson(res, 200, { ok: true, count: 0 });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }

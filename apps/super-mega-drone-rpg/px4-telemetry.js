@@ -44,6 +44,8 @@ export class Px4Telemetry {
     this.seq = 0;
     this.connected = false;
     this.heartbeatReceived = false;
+    this.armed = false;
+    this.systemStatus = null; // MAV_STATE_*
     this.position = null; // { lat, lon, alt, relativeAlt, hdg, ... }
     this.homePosition = null; // { lat, lon, alt, ... }
     this.targetPosition = null; // { lat, lon, alt, coordinateFrame, typeMask }
@@ -153,7 +155,14 @@ export class Px4Telemetry {
           this._log(`rx mission msgId=${frame.msgId} sys=${frame.sysId} comp=${frame.compId}`);
         }
         switch (frame.msgId) {
-          case mavlink.MAV_MSG_ID.HEARTBEAT:
+          case mavlink.MAV_MSG_ID.HEARTBEAT: {
+            // HEARTBEAT payload: custom_mode(u32), type(u8), autopilot(u8), base_mode(u8), system_status(u8), mavlink_version(u8)
+            if (frame.payload && frame.payload.length >= 6) {
+              const baseMode = frame.payload.readUInt8(6);
+              const systemStatus = frame.payload.length >= 7 ? frame.payload.readUInt8(7) : null;
+              this.armed = (baseMode & 128) !== 0; // MAV_MODE_FLAG_SAFETY_ARMED
+              this.systemStatus = systemStatus;
+            }
             if (!this.heartbeatReceived) {
               this.heartbeatReceived = true;
               this.connected = true;
@@ -172,6 +181,7 @@ export class Px4Telemetry {
               if (this.onConnect) this.onConnect();
             }
             break;
+          }
 
           case mavlink.MAV_MSG_ID.GLOBAL_POSITION_INT:
             this.position = mavlink.parseGlobalPositionInt(frame.payload);

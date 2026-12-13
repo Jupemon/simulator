@@ -1,4 +1,46 @@
 {
   "version": 1,
-  "npcs": []
+  "updatedAt": "2026-12-13T16:48:48.595Z",
+  "npcs": [
+    {
+      "id": "npc_mxm0pawx_z6oc7h",
+      "name": "snatcher",
+      "lat": 65.00478426238195,
+      "lon": 25.45108146076325,
+      "mode": "snatcher",
+      "wanderRadiusM": 30
+    },
+    {
+      "id": "npc_mxm0w98h_cfxg12",
+      "name": "snatcher",
+      "lat": 65.00416574874185,
+      "lon": 25.444176281818073,
+      "mode": "snatcher",
+      "wanderRadiusM": 30
+    },
+    {
+      "id": "npc_mxm2p55k_cm5tr6",
+      "name": "Jammer",
+      "lat": 65.00409312071685,
+      "lon": 25.456233352638264,
+      "mode": "jammer",
+      "wanderRadiusM": 30
+    },
+    {
+      "id": "npc_mxm2sy9f_fbt0tw",
+      "name": "Jammer",
+      "lat": 65.00428170115026,
+      "lon": 25.456314496142227,
+      "mode": "jammer",
+      "wanderRadiusM": 30
+    },
+    {
+      "id": "npc_mxm2vutv_2j6lik",
+      "name": "Jammer",
+      "lat": 65.00448885845066,
+      "lon": 25.456613720003674,
+      "mode": "jammer",
+      "wanderRadiusM": 30
+    }
+  ]
 }

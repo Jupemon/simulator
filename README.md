@@ -5,6 +5,10 @@ Gazebo Harmonic, the ROS 2 actor plugin/bridge, the location-emitter dashboard,
 the MAVSDK monitor, the camera overlay, and the map tile provider. Gazebo runs
 headlessly in one Docker container. The Oulu world and its mesh are included.
 
+## Demo
+
+Development process (video): [https://youtu.be/DU8JAKvToTw](https://youtu.be/DU8JAKvToTw)
+
 ## Run
 
 Install Docker, then run `start_simulation` in a new Bash shell after sourcing
