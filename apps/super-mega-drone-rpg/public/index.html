@@ -9,8 +9,9 @@
   <style>
     :root { --bg:#081417; --panel:#102126; --line:#244448; --text:#e7f3ef; --muted:#8fa7a0; --accent:#7ee0a3; --warn:#ffd166; }
     * { box-sizing:border-box; }
+    html, body { width:100%; max-width:100%; overflow-x:hidden; }
     body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; background:radial-gradient(circle at top,#123038 0%,#081417 45%,#050d10 100%); color:var(--text); }
-    .shell { max-width:1400px; margin:0 auto; padding:24px; }
+    .shell { max-width:1400px; margin:0 auto; padding:24px; width:100%; }
     .title { margin:0; font-size:32px; }
     .subtitle { margin:6px 0 0; color:var(--muted); }
     .card { margin-top:18px; background:linear-gradient(180deg,rgba(17,38,43,.96),rgba(10,24,28,.96)); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.28); }
@@ -54,6 +55,17 @@
       .console-drag-handle { display:block; }
       .console-log { min-height:0; max-height:none; }
     }
+    @media (max-width: 700px) {
+      .shell { padding: 10px; }
+      .title { font-size: 24px; }
+      .card-head { padding: 12px 12px 0; flex-direction: column; align-items: flex-start; }
+      .controls { padding: 10px 12px; }
+      .controls label { min-width: 0; width: 100%; }
+      .controls input, .controls select { min-width: 0; width: 100%; max-width: 100%; }
+      .hint { padding: 0 12px 12px; }
+      .legend { padding: 0 12px 14px; gap: 10px; }
+      .map-stage { min-height: 56vh; height: 62vh; }
+    }
     #map { position:absolute; inset:0; }
     .overlay-ui { position:absolute; z-index:5; }
     .select-btn { top:12px; left:12px; background:rgba(9,29,33,.92); }
@@ -73,7 +85,8 @@
     .npc-dialog-bubble { position:absolute; z-index:20; max-width:260px; background:rgba(16,33,38,.97); color:#e7f3ef; border:1px solid #7ee0a3; border-radius:12px; padding:10px 12px; font-size:13px; line-height:1.4; box-shadow:0 8px 24px rgba(0,0,0,.35); cursor:pointer; display:none; transform:translate(-50%, -100%); }
     .npc-dialog-bubble::after { content:''; position:absolute; left:50%; bottom:-8px; transform:translateX(-50%); border-width:8px 8px 0 8px; border-style:solid; border-color:#7ee0a3 transparent transparent transparent; }
     .npc-dialog-bubble .hintline { display:block; margin-top:6px; font-size:10px; color:#8fa7a0; }
-    .maplibregl-marker { z-index: 10 !important; }
+    .maplibregl-marker { z-index: 10; }
+    .maplibregl-marker.player-top { z-index: 1000 !important; }
     .video-panel { position:absolute; left:50%; transform:translateX(-50%); bottom:12px; width:min(320px, 38vw); background:rgba(7,20,23,.94); border:1px solid #2a565d; border-radius:10px; overflow:hidden; z-index:12; display:none; }
     .video-panel .head { padding:8px 10px; font-size:12px; color:#d8efe6; border-bottom:1px solid #244448; display:flex; justify-content:space-between; }
     .video-panel img { display:block; width:100%; aspect-ratio:16/9; background:#000; object-fit:cover; }
@@ -87,7 +100,7 @@
     .joystick .stick { width:56px; height:56px; border-radius:50%; background:rgba(126,224,163,.35); border:2px solid #7ee0a3; position:absolute; left:47px; top:47px; }
     .control-bar { margin-top:10px; display:flex; gap:8px; justify-content:center; }
     .control-bar button { padding:6px 10px; font-size:11px; }
-    .legend { display:flex; gap:16px; padding:0 20px 18px; color:var(--muted); font-size:12px; }
+    .legend { display:flex; gap:16px; padding:0 20px 18px; color:var(--muted); font-size:12px; flex-wrap:wrap; }
     .dot { width:10px; height:10px; border-radius:50%; display:inline-block; margin-right:6px; vertical-align:middle; }
     .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:50; padding:20px; }
     .modal { width:min(560px,100%); background:#102126; border:1px solid #2a565d; border-radius:16px; padding:22px; box-shadow:0 20px 60px rgba(0,0,0,.4); }
@@ -132,13 +145,14 @@
             <option value="">Select world…</option>
           </select>
         </label>
-        <label>Spawn NPC
+        <label>Object Spawner
           <select id="spawnNpcSelect" style="min-width:160px;">
-            <option value="">Select NPC…</option>
+            <option value="">Select object…</option>
             <option value="jammer">Jammer</option>
             <option value="snatcher">Snatcher</option>
           </select>
         </label>
+        <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
@@ -149,9 +163,10 @@
           <button id="generateMapBtn" class="overlay-ui" type="button" style="top:96px;left:12px;background:rgba(20,30,60,.92);border-color:#5b7fd6;color:#dbe8ff;font-weight:700;z-index:12;padding:10px 12px;border-radius:10px;">Generate map</button>
 
           <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:52px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12;max-width:240px;">Fly drone</button>
-          <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
-          <button id="autoWaypointBtn" class="overlay-ui" type="button" style="display:none;top:178px;right:52px;background:rgba(70,30,30,.95);border-color:#ff7b7b;color:#ffe1e1;font-weight:800;z-index:12;max-width:240px;">Create waypoints</button>
-          <div id="droneLockHint" class="overlay-ui" style="display:none;top:224px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
+          <button id="loadBatteriesBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(20,50,60,.95);border-color:#6bc7d6;color:#d8f8ff;font-weight:800;z-index:12;max-width:240px;">Load batteries</button>
+          <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:178px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
+          <button id="autoWaypointBtn" class="overlay-ui" type="button" style="display:none;top:224px;right:52px;background:rgba(70,30,30,.95);border-color:#ff7b7b;color:#ffe1e1;font-weight:800;z-index:12;max-width:240px;">Create waypoints</button>
+          <div id="droneLockHint" class="overlay-ui" style="display:none;top:270px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
           <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
@@ -230,6 +245,16 @@
               <div style="color:#8fa7a0; font-size:12px; margin-top:6px;">Jammers picked up</div>
               <div id="inventoryJammers" style="margin-top:10px; color:#7ee0a3; font-weight:700; font-size:20px;">0</div>
             </div>
+            <div style="border:1px solid #2a565d; border-radius:12px; background:#091d21; padding:14px; min-width:220px;">
+              <div style="font-weight:700; font-size:16px;">Snatchers</div>
+              <div style="color:#8fa7a0; font-size:12px; margin-top:6px;">Snatchers picked up</div>
+              <div id="inventorySnatchers" style="margin-top:10px; color:#7ee0a3; font-weight:700; font-size:20px;">0</div>
+            </div>
+            <div style="border:1px solid #2a565d; border-radius:12px; background:#091d21; padding:14px; min-width:220px;">
+              <div style="font-weight:700; font-size:16px;">Batteries</div>
+              <div style="color:#8fa7a0; font-size:12px; margin-top:6px;">Batteries picked up</div>
+              <div id="inventoryBatteries" style="margin-top:10px; color:#7ee0a3; font-weight:700; font-size:20px;">0</div>
+            </div>
           </div>
         </div>
       </div>
@@ -278,6 +303,29 @@
     const generateMapBtn = document.getElementById('generateMapBtn');
     const flyDroneBtn = document.getElementById('flyDroneBtn');
     const stopSimBtn = document.getElementById('stopSimBtn');
+    let loadBatteriesMode = false;
+    const loadBatteriesBtn = document.getElementById('loadBatteriesBtn');
+    function updateLoadBatteriesButton() {
+      const btn = document.getElementById('loadBatteriesBtn');
+      if (!btn) return;
+      const show = !!(player && player.selected);
+      if (!show) loadBatteriesMode = false;
+      btn.style.display = show ? 'block' : 'none';
+      btn.textContent = loadBatteriesMode ? 'Cancel load batteries' : 'Load batteries';
+      btn.style.borderColor = loadBatteriesMode ? '#ffd166' : '#6bc7d6';
+      btn.style.color = loadBatteriesMode ? '#ffe8a8' : '#d8f8ff';
+    }
+    if (loadBatteriesBtn) loadBatteriesBtn.addEventListener('click', () => {
+      if (!player || !player.selected) return;
+      loadBatteriesMode = !loadBatteriesMode;
+      updateLoadBatteriesButton();
+      if (loadBatteriesMode) {
+        setHint('Load batteries mode: click a jammer or snatcher to load 1 battery from inventory.');
+        addLog('Load batteries mode enabled. Click a jammer or snatcher.', 'warn');
+      } else {
+        setHint('Load batteries mode cancelled.');
+      }
+    });
     const locationModal = document.getElementById('locationModal');
     const modalError = document.getElementById('modalError');
     const fogCanvas = document.getElementById('fogCanvas');
@@ -298,6 +346,37 @@
     let selectMode = false;
     let generateMapMode = false;
     let pendingNpcSpawnType = '';
+    let pendingNpcPreviewMarker = null;
+    function clearNpcSpawnPreview() {
+      try { pendingNpcPreviewMarker?.remove?.(); } catch {}
+      pendingNpcPreviewMarker = null;
+    }
+    function makeNpcSpawnPreviewEl(type) {
+      const el = document.createElement('div');
+      el.style.width = '28px';
+      el.style.height = '28px';
+      el.style.borderRadius = '50%';
+      el.style.display = 'flex';
+      el.style.alignItems = 'center';
+      el.style.justifyContent = 'center';
+      el.style.fontSize = '14px';
+      el.style.opacity = '0.5';
+      el.style.pointerEvents = 'none';
+      el.style.border = '2px solid #fff';
+      if (type === 'jammer') { el.style.background = '#6a2a7a'; el.textContent = '📡'; }
+      else if (type === 'snatcher') { el.style.background = '#7a2a2a'; el.textContent = '🪝'; }
+      else { el.style.background = '#2f6b56'; el.textContent = '☺'; }
+      return el;
+    }
+    function updateNpcSpawnPreview(lat, lon) {
+      if (!pendingNpcSpawnType || !map) { clearNpcSpawnPreview(); return; }
+      if (!pendingNpcPreviewMarker) {
+        pendingNpcPreviewMarker = new maplibregl.Marker({ element: makeNpcSpawnPreviewEl(pendingNpcSpawnType), anchor: 'center' })
+          .setLngLat([lon, lat]).addTo(map);
+      } else {
+        pendingNpcPreviewMarker.setLngLat([lon, lat]);
+      }
+    }
     let pendingGenerate = null; // { west,south,east,north, centerLat, centerLon }
     let pendingGenerateMarker = null;
     let selectedWorldPath = '';
@@ -343,11 +422,114 @@
     let autonomousDroneAnim = null;
     let pendingAutonomousDronePickup = false;
     let pendingJammerPickupId = null;
+    let pendingBatteryPickupId = null;
+    let pendingBatteryLoadNpcId = null;
+    let pendingBatteryLoadDroneId = null;
+    let batteryDrops = []; // { id, lat, lon, marker }
+    function makeBatteryDropEl() {
+      const el = document.createElement('div');
+      el.style.width = '20px';
+      el.style.height = '20px';
+      el.style.borderRadius = '6px';
+      el.style.display = 'flex';
+      el.style.alignItems = 'center';
+      el.style.justifyContent = 'center';
+      el.style.fontSize = '12px';
+      el.style.background = '#2a4a2a';
+      el.style.border = '2px solid #9be29b';
+      el.style.boxShadow = '0 0 0 2px rgba(120,220,120,.2)';
+      el.style.cursor = 'pointer';
+      el.style.pointerEvents = 'auto';
+      el.textContent = '🔋';
+      el.title = 'Battery';
+      return el;
+    }
+    function removeBatteryDrop(drop) {
+      try { drop?.marker?.remove?.(); } catch {}
+    }
+    function clearBatteryDrops() {
+      for (const d of batteryDrops) removeBatteryDrop(d);
+      batteryDrops = [];
+      pendingBatteryPickupId = null;
+    }
+    async function spawnBatteryDrop(lat, lon) {
+      if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      let pos = { lat, lon };
+      try {
+        const reachable = await findReachableDropPoint(lat, lon);
+        if (reachable && Number.isFinite(reachable.lat) && Number.isFinite(reachable.lon)) {
+          pos = reachable;
+        } else {
+          const snapped = await snapToRoad(lat, lon).catch(() => null);
+          if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) pos = snapped;
+        }
+      } catch {
+        const snapped = await snapToRoad(lat, lon).catch(() => null);
+        if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) pos = snapped;
+      }
+      const drop = { id: `bat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,7)}`, lat: pos.lat, lon: pos.lon, marker: null };
+      const el = makeBatteryDropEl();
+      el.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (!player?.selected) return;
+        pendingBatteryPickupId = drop.id;
+        pendingJammerPickupId = null;
+        pendingAutonomousDronePickup = false;
+        const targetLat = drop.lat;
+        const targetLon = drop.lon;
+        player.selected = false;
+        updatePlayerMarker();
+        renderConsole();
+        addPlayerLog(`Walking to battery at ${Number(targetLat).toFixed(5)}, ${Number(targetLon).toFixed(5)}.`);
+        try { await routeToDestination(targetLat, targetLon); } catch (err) {
+          pendingBatteryPickupId = null;
+          addPlayerLog(`Pickup route failed: ${err.message}`, 'warn');
+        }
+      });
+      drop.marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([pos.lon, pos.lat]).addTo(map);
+      batteryDrops.push(drop);
+    }
+    function pickupBatteriesByProximity(radiusM = 25) {
+      if (!player || !batteryDrops.length) return false;
+      let pickedAny = false;
+      const keep = [];
+      for (const drop of batteryDrops) {
+        const d = haversineMetersLocal(player.lat, player.lon, drop.lat, drop.lon);
+        if (d <= radiusM) {
+          removeBatteryDrop(drop);
+          inventory.batteries = (inventory.batteries || 0) + 1;
+          if (pendingBatteryPickupId === drop.id) pendingBatteryPickupId = null;
+          pickedAny = true;
+          addLog('Battery picked up.', 'good');
+        } else {
+          keep.push(drop);
+        }
+      }
+      if (pickedAny) {
+        batteryDrops = keep;
+        updateInventoryUi();
+        setHint('Battery picked up.');
+      }
+      return pickedAny;
+    }
+    function pickupBatteryIfClose() {
+      return pickupBatteriesByProximity(30);
+    }
     let autonomousWaypointMode = false;
     let autonomousWaypoints = []; // [ [lon,lat], ... ]
     let autonomousWaypointMarkers = [];
     const droneMarkers = new Map(); // droneId -> marker
     let dronePoseTimer = null;
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function snapToRoad(lat, lon) {
       try {
         const base = osrmUrl.replace(/\/$/, '');
@@ -358,7 +540,7 @@
         } else {
           url = `${base}/nearest/v1/foot/${lon},${lat}?number=1`;
         }
-        const res = await fetch(url);
+        const res = await fetchWithTimeout(url, {}, 4000);
         if (!res.ok) return { lat, lon };
         const data = await res.json();
         const wp = data?.waypoints?.[0]?.location;
@@ -369,8 +551,68 @@
       return { lat, lon };
     }
 
+    async function findReachableNpcPoint(distanceM, attempts = 8) {
+      if (!player) return null;
+      for (let i = 0; i < attempts; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const rough = offsetLatLon(player.lat, player.lon, Math.cos(angle) * distanceM, Math.sin(angle) * distanceM);
+        const pos = await snapToRoad(rough.lat, rough.lon);
+        try {
+          const start = `${player.lon},${player.lat}`;
+          const end = `${pos.lon},${pos.lat}`;
+          const base = osrmUrl.replace(/\/$/, '');
+          const url = base.includes('/route/v1/')
+            ? `${base}/${start};${end}?overview=false&geometries=geojson`
+            : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
+          const res = await fetchWithTimeout(url, {}, 5000);
+          if (!res.ok) continue;
+          const data = await res.json().catch(() => ({}));
+          const coords = data?.routes?.[0]?.geometry?.coordinates;
+          if (Array.isArray(coords) && coords.length >= 2) return pos;
+        } catch {}
+      }
+      const angle = Math.random() * Math.PI * 2;
+      const rough = offsetLatLon(player.lat, player.lon, Math.cos(angle) * distanceM, Math.sin(angle) * distanceM);
+      return await snapToRoad(rough.lat, rough.lon);
+    }
+
+    async function ensureManInSuitNpc() {
+      if (!player || getStoryNpc('man_in_suit')) return;
+      const pos = await findReachableNpcPoint(2000, 8);
+      if (!pos || getStoryNpc('man_in_suit')) return;
+      storyNpcs.push(makeStoryNpc({
+        id: 'man_in_suit',
+        name: 'Man in a suit',
+        lat: pos.lat, lon: pos.lon,
+        dialogLines: [
+          'What do ya want?',
+          'huh?',
+          'You got the package, nice',
+          'he promised a map, huh?',
+          'Well here you go, map of Oulu'
+        ],
+        quest: {
+          id: 'package_delivery_target',
+          title: 'Package delivery',
+          description: 'Deliver the package to the Man in a suit.',
+          type: 'package_delivery_target',
+          promptYesNo: false,
+          accepted: true,
+          completed: false,
+          completionDialogSeen: false,
+        }
+      }));
+      for (const npc of storyNpcs) npc.spawned = true;
+      renderStoryNpcs();
+      addLog('A man in a suit appeared 2000m away (!).', 'warn');
+      setHint('A man in a suit was marked on your map.');
+    }
+
+    let ensureStoryNpcsRunning = false;
     async function ensureStoryNpcs() {
-      if (!player) return;
+      if (!player || ensureStoryNpcsRunning) return;
+      ensureStoryNpcsRunning = true;
+      try {
       // Starter NPC 200m from player (once), snapped to nearest road so player can route to it.
       if (!getStoryNpc('starter')) {
         const angle = Math.random() * Math.PI * 2;
@@ -406,6 +648,43 @@
           addLog('A mysterious NPC appeared 200m away (marked with ?).', 'warn');
         }
       }
+      // Traveller NPC 100m from player
+      if (!getStoryNpc('traveller')) {
+        const angle = Math.random() * Math.PI * 2;
+        const rough = offsetLatLon(player.lat, player.lon, Math.cos(angle) * 100, Math.sin(angle) * 100);
+        const pos = await snapToRoad(rough.lat, rough.lon);
+        if (!getStoryNpc('traveller')) {
+          storyNpcs.push(makeStoryNpc({
+            id: 'traveller',
+            name: 'Traveller',
+            lat: pos.lat, lon: pos.lon,
+            dialogLines: [
+              'Hello buddy.',
+              'I need someone to deliver this package',
+              'Could you help me with my problem.',
+              'In exchange, i will give you a map of Oulu',
+              'What do you say?'
+            ],
+            quest: {
+              id: 'package_delivery',
+              title: 'Package delivery',
+              description: 'Deliver the traveller\'s package.',
+              type: 'package_delivery',
+              promptYesNo: true,
+              accepted: false,
+              completed: false,
+              completionDialogSeen: false,
+              declineDialogLines: ['Too bad, see ya!'],
+              acceptDialogLines: ['Thanks', 'I mark his location on your map'],
+              completionDialogLines: [
+                'Thanks for delivering the package.'
+              ],
+            },
+          }));
+          addLog('Traveller appeared 100m away (marked with ?).', 'warn');
+        }
+      }
+
       // Fixed quest NPC
       if (!getStoryNpc('yellow_guide')) {
         storyNpcs.push(makeStoryNpc({
@@ -440,11 +719,15 @@
       renderStoryNpcs();
       renderQuestLog();
       checkQuestCompletion();
+      } finally {
+        ensureStoryNpcsRunning = false;
+      }
     }
     function npcBadge(npc) {
       if (!npc) return '';
       if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) return '!';
       if (npc.quest && npc.quest.completed && npc.quest.completionDialogSeen) return '✓';
+      if (npc.quest && npc.quest.accepted && !npc.quest.completed && npc.quest.type === 'package_delivery_target') return '!';
       if (npc.quest && npc.quest.accepted && !npc.quest.completed) return '';
       if (!npc.dialogExhausted) return '?';
       return '';
@@ -615,12 +898,7 @@
       const npc = getStoryNpc(npcId);
       if (!npc || !npc.quest || npc.quest.accepted) return;
       npc.quest.accepted = true;
-      npc.dialogActive = false;
-      npc.dialogIndex = -1;
       npc.dialogExhausted = true;
-      activeDialogNpcId = null;
-      renderStoryNpc(npc);
-      updateNpcDialogBubble();
       renderQuestLog();
       addWorldFootprints();
       updateFlyDroneButton();
@@ -628,11 +906,46 @@
       setHint(`Quest accepted: ${npc.quest.title}`);
       prepareSimulationForQuest(npc.quest);
       checkQuestCompletion();
+      if (npc.quest && npc.quest.id === 'package_delivery') {
+        void ensureManInSuitNpc();
+      }
+
+      const lines = Array.isArray(npc.quest.acceptDialogLines) && npc.quest.acceptDialogLines.length ? npc.quest.acceptDialogLines : null;
+      if (lines) {
+        npc._activeDialogLines = lines;
+        npc._dialogCloseMode = 'accepted';
+        npc.dialogIndex = 0;
+        npc.dialogActive = true;
+        activeDialogNpcId = npc.id;
+        updateNpcDialogBubble();
+        addLog(`${npc.name}: ${lines[0]}`);
+        renderStoryNpc(npc);
+        return;
+      }
+
+      npc.dialogActive = false;
+      npc.dialogIndex = -1;
+      activeDialogNpcId = null;
+      renderStoryNpc(npc);
+      updateNpcDialogBubble();
     }
 
     function declineQuest(npcId) {
       const npc = getStoryNpc(npcId);
       if (!npc) return;
+      const lines = Array.isArray(npc.quest?.declineDialogLines) && npc.quest.declineDialogLines.length ? npc.quest.declineDialogLines : null;
+      if (lines) {
+        npc._activeDialogLines = lines;
+        npc._dialogCloseMode = 'declined';
+        npc.dialogIndex = 0;
+        npc.dialogActive = true;
+        activeDialogNpcId = npc.id;
+        updateNpcDialogBubble();
+        addLog(`${npc.name}: ${lines[0]}`);
+        setHint('Quest declined.');
+        addLog(`Quest declined: ${npc.quest?.title || 'quest'}`);
+        return;
+      }
       npc.dialogActive = false;
       npc.dialogIndex = -1;
       activeDialogNpcId = null;
@@ -646,7 +959,9 @@
       if (!bubble) return;
       const npc = getActiveDialogNpc();
       const lines = npc?._activeDialogLines || npc?.dialogLines || [];
-      if (!npc || !npc.dialogActive || !map || npc.dialogIndex < 0 || npc.dialogIndex >= lines.length) {
+      const dialogVisible = !!(npc && npc.dialogActive && map && npc.dialogIndex >= 0 && npc.dialogIndex < lines.length);
+      applyHostileDroneSuppression();
+      if (!dialogVisible) {
         bubble.style.display = 'none';
         bubble.onclick = null;
         return;
@@ -727,9 +1042,28 @@
       if (npc.dialogIndex >= lines.length) {
         npc.dialogActive = false;
         npc.dialogIndex = -1;
+        const closeMode = npc._dialogCloseMode || null;
+        npc._dialogCloseMode = null;
         npc.dialogExhausted = true;
         const wasCompletionDialog = !!(npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen && npc._activeDialogLines === (npc.quest.completionDialogLines || npc._activeDialogLines));
-        if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) {
+        if (closeMode === 'declined') {
+          // Keep NPC talkable later for quest offers.
+          npc.dialogExhausted = false;
+          setHint('Dialog closed.');
+        } else if (closeMode === 'accepted') {
+          setHint(`Quest accepted: ${npc.quest?.title || 'quest'}`);
+        } else if (npc.quest && npc.quest.type === 'package_delivery_target' && npc.quest.accepted && !npc.quest.completed) {
+          npc.quest.completed = true;
+          npc.quest.completionDialogSeen = true;
+          const traveller = getStoryNpc('traveller');
+          if (traveller?.quest) {
+            traveller.quest.completed = true;
+            traveller.quest.completionDialogSeen = true;
+          }
+          revealOuluCityMap();
+          addLog(`Quest completed: ${traveller?.quest?.title || 'Package delivery'}`, 'good');
+          setHint('Package delivered. Oulu map revealed.');
+        } else if (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen) {
           npc.quest.completionDialogSeen = true;
           setHint('Quest reward dialog completed.');
         } else if (npc.quest && !npc.quest.accepted && !npc.quest.completed && !npc.quest.promptYesNo) {
@@ -773,8 +1107,9 @@
       for (const npc of storyNpcs) {
         if (!npc.spawned) continue;
         if (npc.dialogActive) continue;
-        // Allow dialog when: not exhausted yet, OR quest completed but completion dialog not seen.
-        const canTalk = (!npc.dialogExhausted && !(npc.quest && npc.quest.accepted))
+        // Allow dialog when: not exhausted yet (including accepted-but-not-completed targets like Man in a suit),
+        // OR quest completed but completion dialog not seen.
+        const canTalk = (!npc.dialogExhausted && (!npc.quest || !npc.quest.completed))
           || (npc.quest && npc.quest.completed && !npc.quest.completionDialogSeen);
         if (!canTalk) continue;
         const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
@@ -787,32 +1122,50 @@
       const badge = npcBadge(npc);
       if (!npc.marker) {
         const el = document.createElement('div');
-        el.className = 'quest-npc-marker';
+        el.className = 'story-npc-marker';
         el.title = npc.name || 'NPC';
-        el.textContent = 'NPC';
+        el.style.width = '30px';
+        el.style.height = '30px';
+        el.style.borderRadius = '50%';
+        el.style.background = '#ffb347';
+        el.style.border = '2px solid #ffe2a8';
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
         el.style.fontSize = '9px';
         el.style.fontWeight = '800';
-        el.dataset.badge = badge;
+        el.style.boxShadow = '0 0 0 3px rgba(255,179,71,.25)';
+        el.style.color = '#2b1a00';
+        el.textContent = 'NPC';
+
+        const badgeEl = document.createElement('div');
+        badgeEl.className = 'story-npc-badge';
+        badgeEl.style.position = 'absolute';
+        badgeEl.style.left = '50%';
+        badgeEl.style.bottom = '100%';
+        badgeEl.style.transform = 'translate(-50%, -2px)';
+        badgeEl.style.color = '#ffd166';
+        badgeEl.style.fontWeight = '900';
+        badgeEl.style.fontSize = '28px';
+        badgeEl.style.lineHeight = '1';
+        badgeEl.style.textShadow = '0 2px 8px rgba(0,0,0,.9)';
+        badgeEl.style.pointerEvents = 'none';
+        badgeEl.textContent = badge || '';
+        badgeEl.style.display = badge ? 'block' : 'none';
+        el.appendChild(badgeEl);
+
         npc.marker = new maplibregl.Marker({ element: el, anchor: 'center' })
           .setLngLat([npc.lon, npc.lat])
           .addTo(map);
       } else {
         npc.marker.setLngLat([npc.lon, npc.lat]);
         const el = npc.marker.getElement();
-        if (el) el.dataset.badge = badge;
-        // If marker was created before map style loaded, ensure it's attached.
-        if (el && !el.isConnected) {
-          try { npc.marker.remove(); } catch {}
-          const el2 = document.createElement('div');
-          el2.className = 'quest-npc-marker';
-          el2.title = npc.name || 'NPC';
-          el2.textContent = 'NPC';
-          el2.style.fontSize = '9px';
-          el2.style.fontWeight = '800';
-          el2.dataset.badge = badge;
-          npc.marker = new maplibregl.Marker({ element: el2, anchor: 'center' })
-            .setLngLat([npc.lon, npc.lat])
-            .addTo(map);
+        if (el) {
+          const badgeEl = el.querySelector('.story-npc-badge');
+          if (badgeEl) {
+            badgeEl.textContent = badge || '';
+            badgeEl.style.display = badge ? 'block' : 'none';
+          }
         }
       }
       if (activeDialogNpcId === npc.id) updateNpcDialogBubble();
@@ -891,9 +1244,55 @@
       if (changed || force) renderQuestLog();
     }
 
+    function loadBatteryIfClose() {
+      if (!pendingBatteryLoadNpcId || !player) return false;
+      const npc = npcs.find(n => n.id === pendingBatteryLoadNpcId && (isJammerNpc(n) || isSnatcherNpc(n)));
+      if (!npc) { pendingBatteryLoadNpcId = null; return false; }
+      const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
+      if (d > 30) return false;
+      if ((inventory.batteries || 0) <= 0) {
+        pendingBatteryLoadNpcId = null;
+        addLog('No batteries in inventory.', 'warn');
+        return false;
+      }
+      inventory.batteries = Math.max(0, (inventory.batteries || 0) - 1);
+      npc.batteryMaxSec = Number(npc.batteryMaxSec) || JAMMER_BATTERY_MAX_SEC;
+      npc.batteryRemainingSec = npc.batteryMaxSec;
+      pendingBatteryLoadNpcId = null;
+      updateInventoryUi();
+      renderNpcs();
+      drawRouteOverlay();
+      addLog(`Loaded battery into ${isSnatcherNpc(npc) ? 'snatcher' : 'jammer'}.`, 'good');
+      setHint('Battery loaded.');
+      return true;
+    }
+
+    function loadDroneBatteryIfClose() {
+      if (!pendingBatteryLoadDroneId || !player || !autonomousDrone) return false;
+      if (autonomousDrone.id !== pendingBatteryLoadDroneId) { pendingBatteryLoadDroneId = null; return false; }
+      const d = haversineMetersLocal(player.lat, player.lon, autonomousDrone.lat, autonomousDrone.lon);
+      if (d > 30) return false;
+      if ((inventory.batteries || 0) <= 0) {
+        pendingBatteryLoadDroneId = null;
+        addLog('No batteries in inventory.', 'warn');
+        return false;
+      }
+      inventory.batteries = Math.max(0, (inventory.batteries || 0) - 1);
+      autonomousDrone.batteryMaxSec = Number(autonomousDrone.batteryMaxSec) || 120;
+      autonomousDrone.batteryRemainingSec = autonomousDrone.batteryMaxSec;
+      autonomousDrone.returning = false;
+      pendingBatteryLoadDroneId = null;
+      updateInventoryUi();
+      renderAutonomousDrone();
+      renderDroneMarkers();
+      addLog(`Loaded battery into red drone ${autonomousDrone.id}.`, 'good');
+      setHint('Battery loaded.');
+      return true;
+    }
+
     async function pickupJammerIfClose() {
       if (!pendingJammerPickupId || !player) return false;
-      const npc = npcs.find(n => n.id === pendingJammerPickupId && (n.mode === 'jammer' || n.type === 'jammer'));
+      const npc = npcs.find(n => n.id === pendingJammerPickupId && (isJammerNpc(n) || isSnatcherNpc(n)));
       if (!npc) { pendingJammerPickupId = null; return false; }
       const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
       if (d > 30) return false;
@@ -903,10 +1302,19 @@
       } catch {}
       npcs = npcs.filter(n => n.id !== npc.id);
       renderNpcs();
-      inventory.jammers = (inventory.jammers || 0) + 1;
-      updateInventoryUi();
-      addLog('Jammer picked up.', 'good');
-      setHint('Jammer picked up. It is now in your inventory.');
+      if (isSnatcherNpc(npc)) {
+        const captured = Number(npc.snatchedCount) || 0;
+        inventory.snatchers = (inventory.snatchers || 0) + 1;
+        inventory.drones = (inventory.drones || 0) + captured;
+        updateInventoryUi();
+        addLog(`Snatcher picked up. +${captured} drone(s) added to inventory.`, 'good');
+        setHint(`Snatcher picked up. +${captured} drone(s) added to inventory.`);
+      } else {
+        inventory.jammers = (inventory.jammers || 0) + 1;
+        updateInventoryUi();
+        addLog('Jammer picked up.', 'good');
+        setHint('Jammer picked up. It is now in your inventory.');
+      }
       drawRouteOverlay();
       return true;
     }
@@ -949,7 +1357,9 @@
     const JAMMER_BATTERY_MAX_SEC = 120;
 
     function isJammerNpc(npc) { return npc?.mode === 'jammer' || npc?.type === 'jammer'; }
+    function isSnatcherNpc(npc) { return npc?.mode === 'snatcher' || npc?.type === 'snatcher'; }
     function isJammerActive(npc) { return isJammerNpc(npc) && (Number(npc.batteryRemainingSec) || 0) > 0; }
+    function isSnatcherActive(npc) { return isSnatcherNpc(npc) && (Number(npc.batteryRemainingSec) || 0) > 0; }
 
     let jammerBatteryTimer = null;
     function startJammerBatteryTimer() {
@@ -957,24 +1367,25 @@
       jammerBatteryTimer = setInterval(() => {
         let changed = false;
         for (const npc of npcs) {
-          if (!isJammerNpc(npc)) continue;
+          if (!isJammerNpc(npc) && !isSnatcherNpc(npc)) continue;
           if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
           if (!Number.isFinite(Number(npc.batteryRemainingSec))) { npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC; changed = true; }
           if ((npc.batteryRemainingSec || 0) <= 0) continue;
           npc.batteryRemainingSec = Math.max(0, Number(npc.batteryRemainingSec) - 1);
           changed = true;
           if (npc.batteryRemainingSec === 0) {
-            addLog(`Jammer ${npc.name || 'Jammer'} battery depleted.`, 'warn');
+            const kind = isSnatcherNpc(npc) ? 'Snatcher' : 'Jammer';
+            addLog(`${kind} ${npc.name || kind} battery depleted.`, 'warn');
           }
         }
         if (changed) {
           try { drawRouteOverlay(); } catch {}
-          // Update jammer battery labels under icons
+          // Update battery labels under icons (jammer/snatcher)
           for (const [id, marker] of npcMarkers.entries()) {
             const npc = npcs.find(n => n.id === id);
-            if (!npc || !isJammerNpc(npc)) continue;
+            if (!npc || (!isJammerNpc(npc) && !isSnatcherNpc(npc))) continue;
             const el = marker.getElement?.();
-            const batt = el?.querySelector?.('.jammer-battery');
+            const batt = el?.querySelector?.('.npc-battery');
             if (!batt) continue;
             const pct = Math.max(0, Math.min(100, ((Number(npc.batteryRemainingSec) || 0) / (Number(npc.batteryMaxSec) || JAMMER_BATTERY_MAX_SEC)) * 100));
             batt.textContent = `🔋 ${Math.ceil(pct)}%`;
@@ -995,11 +1406,15 @@
       }, 1000);
     }
 
-    function getNearestNpcDistance(lat, lon, mode) {
+    function getNearestNpcDistance(lat, lon, mode, opts = {}) {
       let best = Infinity;
       let bestNpc = null;
       for (const npc of npcs) {
         if (npc.mode !== mode && npc.type !== mode) continue;
+        if (opts.activeOnly) {
+          if (mode === 'jammer' && !isJammerActive(npc)) continue;
+          if (mode === 'snatcher' && !isSnatcherActive(npc)) continue;
+        }
         const nLat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
         const nLon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
         const d = haversineMetersLocal(lat, lon, nLat, nLon);
@@ -1057,6 +1472,11 @@
 
     function startAutonomousDroneTakeover(snatcherNpc) {
       if (!autonomousDrone || autonomousDrone.takeover) return;
+      const srcSnatcher = snatcherNpc?.id ? npcs.find(n => n.id === snatcherNpc.id) : null;
+      if (srcSnatcher && isSnatcherNpc(srcSnatcher)) {
+        srcSnatcher.snatchedCount = (Number(srcSnatcher.snatchedCount) || 0) + 1;
+        try { renderNpcs(); } catch {}
+      }
       // Lose control immediately: no more commands / no more reveal.
       autonomousDrone.takeover = {
         remainingSec: 5,
@@ -1104,7 +1524,7 @@
       if (autonomousDrone.takeover) return false;
 
       // Snatcher takeover
-      const snatcher = getNearestNpcDistance(autonomousDrone.lat, autonomousDrone.lon, 'snatcher');
+      const snatcher = getNearestNpcDistance(autonomousDrone.lat, autonomousDrone.lon, 'snatcher', { activeOnly: true });
       if (snatcher && snatcher.distance <= SNATCHER_WARN_M) {
         startAutonomousDroneTakeover(snatcher);
         return false; // not deleted yet; flying to snatcher
@@ -1147,32 +1567,30 @@
     }
 
     function makeAutonomousDroneElement() {
+      // Use icon as marker root (stable anchor). Labels are absolute children.
       const el = document.createElement('div');
+      el.className = 'auto-drone-icon';
+      el.style.width = '28px';
+      el.style.height = '28px';
+      el.style.borderRadius = '50%';
       el.style.display = 'flex';
-      el.style.flexDirection = 'column';
       el.style.alignItems = 'center';
-      el.style.gap = '2px';
+      el.style.justifyContent = 'center';
+      el.style.fontSize = '14px';
+      el.style.background = '#7a1f1f';
+      el.style.border = '2px solid #ff9b9b';
+      el.style.boxShadow = '0 0 0 2px rgba(255,90,90,.18)';
       el.style.cursor = 'pointer';
       el.style.pointerEvents = 'auto';
       el.title = 'Autonomous drone (click to select, or click while player selected to pick up)';
-
-      const icon = document.createElement('div');
-      icon.className = 'auto-drone-icon';
-      icon.style.width = '28px';
-      icon.style.height = '28px';
-      icon.style.borderRadius = '50%';
-      icon.style.display = 'flex';
-      icon.style.alignItems = 'center';
-      icon.style.justifyContent = 'center';
-      icon.style.fontSize = '14px';
-      icon.style.background = '#7a1f1f';
-      icon.style.border = '2px solid #ff9b9b';
-      icon.style.boxShadow = '0 0 0 2px rgba(255,90,90,.18)';
-      icon.textContent = '🚁';
-      el.appendChild(icon);
+      el.textContent = '🚁';
 
       const state = document.createElement('div');
       state.className = 'auto-drone-state';
+      state.style.position = 'absolute';
+      state.style.left = '50%';
+      state.style.top = '100%';
+      state.style.transform = 'translate(-50%, 4px)';
       state.style.fontSize = '9px';
       state.style.lineHeight = '1';
       state.style.padding = '2px 4px';
@@ -1182,11 +1600,16 @@
       state.style.color = '#ffd2d2';
       state.style.whiteSpace = 'nowrap';
       state.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
+      state.style.pointerEvents = 'none';
       state.textContent = 'grounded';
       el.appendChild(state);
 
       const batt = document.createElement('div');
       batt.className = 'auto-drone-battery';
+      batt.style.position = 'absolute';
+      batt.style.left = '50%';
+      batt.style.top = '100%';
+      batt.style.transform = 'translate(-50%, 20px)';
       batt.style.fontSize = '9px';
       batt.style.lineHeight = '1';
       batt.style.padding = '2px 4px';
@@ -1196,6 +1619,7 @@
       batt.style.color = '#ffd2d2';
       batt.style.whiteSpace = 'nowrap';
       batt.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
+      batt.style.pointerEvents = 'none';
       batt.textContent = '🔋 100%';
       el.appendChild(batt);
 
@@ -1204,10 +1628,38 @@
         e.stopPropagation();
         if (!autonomousDrone) return;
 
-        // If player is selected, walk to the drone and pick it up.
+        // If player is selected, walk to the drone and pick it up OR load batteries.
         if (player?.selected) {
           const targetLat = autonomousDrone.lat;
           const targetLon = autonomousDrone.lon;
+          if (loadBatteriesMode) {
+            if ((inventory.batteries || 0) <= 0) {
+              addLog('No batteries in inventory.', 'warn');
+              setHint('No batteries in inventory.');
+              return;
+            }
+            pendingBatteryLoadDroneId = autonomousDrone.id;
+            pendingBatteryLoadNpcId = null;
+            pendingJammerPickupId = null;
+            pendingBatteryPickupId = null;
+            pendingAutonomousDronePickup = false;
+            loadBatteriesMode = false;
+            updateLoadBatteriesButton();
+            player.selected = false;
+            updatePlayerMarker();
+            renderConsole();
+            addPlayerLog(`Walking to autonomous drone to load battery at ${targetLat.toFixed(5)}, ${targetLon.toFixed(5)}.`);
+            setHint('Walking to autonomous drone to load battery...');
+            try {
+              await routeToDestination(targetLat, targetLon);
+            } catch (err) {
+              pendingBatteryLoadDroneId = null;
+              console.error(err);
+              addPlayerLog(`Route failed: ${err.message}`, 'warn');
+            }
+            return;
+          }
+
           player.selected = false;
           updatePlayerMarker();
           renderConsole();
@@ -1259,7 +1711,7 @@
       }
       const el = autonomousDrone.marker.getElement?.();
       if (el) {
-        const icon = el.querySelector('.auto-drone-icon');
+        const icon = el.classList?.contains('auto-drone-icon') ? el : el.querySelector('.auto-drone-icon');
         if (icon) {
           icon.style.background = autonomousDrone.selected ? '#c0392b' : '#7a1f1f';
           icon.style.border = autonomousDrone.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
@@ -1733,11 +2185,11 @@
     // Inventory / progression
     const GAME_STATE_KEY = 'smdr_game_state_v3';
     let gameState = { droneOwned: true };
-    let inventory = { drones: 0, jammers: 0 };
+    let inventory = { drones: 0, jammers: 0, snatchers: 0, batteries: 0 };
     function loadGameState() {
       // Scout drone is available by default.
       gameState.droneOwned = true;
-      inventory = { drones: 0, jammers: 0 };
+      inventory = { drones: 0, jammers: 0, snatchers: 0, batteries: 0 };
     }
     function saveGameState() {
       try { localStorage.setItem(GAME_STATE_KEY, JSON.stringify(gameState)); } catch {}
@@ -1745,15 +2197,19 @@
     function updateInventoryUi() {
       const d = document.getElementById('inventoryDrones');
       const j = document.getElementById('inventoryJammers');
+      const s = document.getElementById('inventorySnatchers');
+      const b = document.getElementById('inventoryBatteries');
       if (d) d.textContent = String(inventory.drones || 0);
       if (j) j.textContent = String(inventory.jammers || 0);
+      if (s) s.textContent = String(inventory.snatchers || 0);
+      if (b) b.textContent = String(inventory.batteries || 0);
     }
     function updateStoreUi() { updateInventoryUi(); updateFlyDroneButton(); }
     let activeSelectionPointer = null;
     let selectionStart = null;
     let selectionEnd = null;
     let suppressNextMapClick = false;
-    let osrmUrl = 'https://routing.openstreetmap.de/routed-foot/route/v1/driving';
+    let osrmUrl = '/api/osrm/routed-foot/route/v1/driving';
     let currentRouteCoords = []; // [ [lon,lat], ... ] remaining route in screen-projected coords source
     function pointInRing(lon, lat, ring) {
       // ray casting
@@ -1947,7 +2403,14 @@
 
 
     function metersToPixelsAt(lat, meters) {
-      // approximate meters-per-pixel at latitude/zoom
+      // Use map projection for accurate pixel distance at current zoom/latitude.
+      const lng = (map && typeof map.getCenter === 'function') ? map.getCenter().lng : 0;
+      const p1 = map.project([lng, lat]);
+      const lat2 = lat + (meters / 111320);
+      const p2 = map.project([lng, lat2]);
+      const px = Math.abs(p2.y - p1.y);
+      if (Number.isFinite(px) && px > 0) return px;
+      // Fallback
       const zoom = map.getZoom();
       const metersPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
       return meters / metersPerPixel;
@@ -2011,6 +2474,39 @@
       exploredCells.clear();
       for (const pt of exploredPoints) exploredCells.add(exploredCellKey(pt.lat, pt.lon));
     }
+    function revealOuluCityMap() {
+      // Approximate Oulu city bounding box
+      const minLat = 64.985, maxLat = 65.075, minLon = 25.35, maxLon = 25.62;
+      const stepM = 100;
+      const latStep = stepM / 111320;
+      const midLat = (minLat + maxLat) / 2;
+      const lonStep = stepM / (111320 * Math.cos(midLat * Math.PI / 180) || 1);
+      let added = 0;
+      for (let lat = minLat; lat <= maxLat; lat += latStep) {
+        for (let lon = minLon; lon <= maxLon; lon += lonStep) {
+          const key = exploredCellKey(lat, lon);
+          if (exploredCells.has(key)) continue;
+          exploredCells.add(key);
+          const pt = { lat, lon };
+          exploredPoints.push(pt);
+          unsavedExploredPoints.push(pt);
+          added++;
+        }
+      }
+      if (added > 0) {
+        if (exploredPoints.length > 100000) {
+          exploredPoints.splice(0, exploredPoints.length - 100000);
+          rebuildExploredCells();
+        }
+        updateExploredStat();
+        scheduleRevealSave();
+        renderQuestLog();
+      }
+      drawFog();
+      drawRouteOverlay();
+      addLog(`Map of Oulu revealed (${added} cells).`, 'good');
+    }
+
     function maybeAddExploredPoint(lat, lon) {
       const key = exploredCellKey(lat, lon);
       if (exploredCells.has(key)) return;
@@ -2078,6 +2574,43 @@
         routeCtx.strokeStyle = 'rgba(226, 168, 255, 0.75)';
         routeCtx.lineWidth = 1.5;
         routeCtx.setLineDash([6, 4]);
+        routeCtx.stroke();
+        routeCtx.restore();
+      }
+
+      // Snatcher radius (visible effectiveness range) - only while battery active
+      for (const npc of npcs) {
+        if (!isSnatcherActive(npc)) continue;
+        const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const c = map.project([lon, lat]);
+        const r = metersToPixelsAt(lat, SNATCHER_WARN_M);
+        routeCtx.save();
+        routeCtx.beginPath();
+        routeCtx.arc(c.x, c.y, r, 0, Math.PI * 2);
+        routeCtx.fillStyle = 'rgba(255, 120, 90, 0.08)';
+        routeCtx.fill();
+        routeCtx.strokeStyle = 'rgba(255, 170, 150, 0.75)';
+        routeCtx.lineWidth = 1.5;
+        routeCtx.setLineDash([6, 4]);
+        routeCtx.stroke();
+        routeCtx.restore();
+      }
+
+      // Hostile drone takeover lines (to snatcher)
+      for (const d of hostileDrones) {
+        if (!d?.takeover) continue;
+        const a = map.project([d.lon, d.lat]);
+        const b = map.project([d.takeover.targetLon, d.takeover.targetLat]);
+        routeCtx.save();
+        routeCtx.strokeStyle = '#52d17c';
+        routeCtx.lineWidth = 2.5;
+        routeCtx.globalAlpha = 0.9;
+        routeCtx.setLineDash([]);
+        routeCtx.beginPath();
+        routeCtx.moveTo(a.x, a.y);
+        routeCtx.lineTo(b.x, b.y);
         routeCtx.stroke();
         routeCtx.restore();
       }
@@ -2376,6 +2909,8 @@
       return el;
     }
 
+
+
     function updatePlayerMarker() {
       if (!player || !map) return;
       if (!player.marker) {
@@ -2387,7 +2922,12 @@
         player.marker.setLngLat([player.lon, player.lat]);
       }
       const el = player.marker.getElement();
-      if (el) el.classList.toggle('selected', !!player.selected);
+      if (el) {
+        el.classList.toggle('selected', !!player.selected);
+        el.classList.add('player-top');
+        el.style.zIndex = '1000';
+      }
+      updateLoadBatteriesButton();
     }
 
     function renderPlayer() { updatePlayerMarker(); }
@@ -2412,28 +2952,49 @@
       const isJammer = npc.mode === 'jammer' || npc.type === 'jammer';
       const isSnatcher = npc.mode === 'snatcher' || npc.type === 'snatcher';
 
-      if (isJammer) {
-        const wrap = document.createElement('div');
-        wrap.style.display = 'flex';
-        wrap.style.flexDirection = 'column';
-        wrap.style.alignItems = 'center';
-        wrap.style.gap = '2px';
-        wrap.style.pointerEvents = 'auto';
-
+      if (isJammer || isSnatcher) {
+        // Use the icon itself as the marker element (stable anchor). Labels are absolute children.
         const el = document.createElement('div');
-        el.className = 'npc-marker jammer';
-        el.textContent = '📡';
-        el.title = npc.name || 'Jammer';
-        el.style.background = '#6a2a7a';
-        el.style.borderColor = '#e2a8ff';
+        el.className = `npc-marker ${isJammer ? 'jammer' : 'snatcher'}`;
+        el.textContent = isJammer ? '📡' : '🪝';
+        el.title = npc.name || (isJammer ? 'Jammer' : 'Snatcher');
+        el.style.width = '24px';
+        el.style.height = '24px';
+        el.style.background = isJammer ? '#6a2a7a' : '#7a2a2a';
+        el.style.borderColor = isJammer ? '#e2a8ff' : '#ffb0a8';
         el.style.color = '#fff';
         el.style.fontSize = '14px';
-        wrap.appendChild(el);
+        el.style.pointerEvents = 'auto';
+
+        if (isSnatcher) {
+          const countEl = document.createElement('div');
+          countEl.className = 'snatcher-count';
+          countEl.textContent = `drones : ${Number(npc.snatchedCount) || 0}`;
+          countEl.style.position = 'absolute';
+          countEl.style.left = '50%';
+          countEl.style.bottom = '100%';
+          countEl.style.transform = 'translate(-50%, -4px)';
+          countEl.style.fontSize = '9px';
+          countEl.style.lineHeight = '1';
+          countEl.style.padding = '2px 4px';
+          countEl.style.borderRadius = '999px';
+          countEl.style.background = 'rgba(40,10,10,.88)';
+          countEl.style.border = '1px solid #8a4a4a';
+          countEl.style.color = '#ffd2d2';
+          countEl.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
+          countEl.style.whiteSpace = 'nowrap';
+          countEl.style.pointerEvents = 'none';
+          el.appendChild(countEl);
+        }
 
         const batt = document.createElement('div');
-        batt.className = 'jammer-battery';
+        batt.className = 'npc-battery';
         const pct = Math.max(0, Math.min(100, ((Number(npc.batteryRemainingSec) || 0) / (Number(npc.batteryMaxSec) || JAMMER_BATTERY_MAX_SEC)) * 100));
         batt.textContent = `🔋 ${Math.ceil(pct)}%`;
+        batt.style.position = 'absolute';
+        batt.style.left = '50%';
+        batt.style.top = '100%';
+        batt.style.transform = 'translate(-50%, 2px)';
         batt.style.fontSize = '9px';
         batt.style.lineHeight = '1';
         batt.style.padding = '2px 4px';
@@ -2442,23 +3003,18 @@
         batt.style.border = '1px solid #7a3a3a';
         batt.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
         batt.style.whiteSpace = 'nowrap';
+        batt.style.pointerEvents = 'none';
         if (pct <= 20) { batt.style.color = '#ffb3b3'; batt.style.borderColor = '#b85a5a'; }
         else if (pct <= 50) { batt.style.color = '#ffdca0'; batt.style.borderColor = '#a07a3a'; }
         else { batt.style.color = '#ffd2d2'; batt.style.borderColor = '#7a3a3a'; }
-        wrap.appendChild(batt);
-        return wrap;
+        el.appendChild(batt);
+        return el;
       }
 
       const el = document.createElement('div');
-      el.className = `npc-marker ${npc.mode === 'wander' ? 'wander' : ''} ${isSnatcher ? 'snatcher' : ''}`;
-      el.textContent = isSnatcher ? '🪝' : '☺';
-      el.title = npc.name || (isSnatcher ? 'Snatcher' : 'NPC');
-      if (isSnatcher) {
-        el.style.background = '#7a2a2a';
-        el.style.borderColor = '#ffb0a8';
-        el.style.color = '#fff';
-        el.style.fontSize = '14px';
-      }
+      el.className = `npc-marker ${npc.mode === 'wander' ? 'wander' : ''}`;
+      el.textContent = '☺';
+      el.title = npc.name || 'NPC';
       return el;
     }
 
@@ -2472,20 +3028,53 @@
         seen.add(npc.id);
         let marker = npcMarkers.get(npc.id);
         const el = makeNpcMarkerEl(npc);
-        // Jammer pickup: click player, then click jammer icon.
-        if (npc.mode === 'jammer' || npc.type === 'jammer') {
+        // Jammer/Snatcher click: load batteries mode OR pickup (select player then click object).
+        if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
           el.style.cursor = 'pointer';
           el.style.pointerEvents = 'auto';
           el.addEventListener('click', async (e) => {
             e.preventDefault(); e.stopPropagation();
             if (!player?.selected) return;
+
+            if (loadBatteriesMode) {
+              if ((inventory.batteries || 0) <= 0) {
+                addLog('No batteries in inventory.', 'warn');
+                setHint('No batteries in inventory.');
+                return;
+              }
+              pendingBatteryLoadNpcId = npc.id;
+              pendingJammerPickupId = null;
+              pendingBatteryPickupId = null;
+              pendingAutonomousDronePickup = false;
+              loadBatteriesMode = false;
+              updateLoadBatteriesButton();
+              const targetLat = npc.lat;
+              const targetLon = npc.lon;
+              const kind = isSnatcherNpc(npc) ? 'snatcher' : 'jammer';
+              player.selected = false;
+              updatePlayerMarker();
+              renderConsole();
+              addPlayerLog(`Walking to ${kind} to load battery at ${Number(targetLat).toFixed(5)}, ${Number(targetLon).toFixed(5)}.`);
+              setHint(`Walking to ${kind} to load battery...`);
+              try {
+                await routeToDestination(targetLat, targetLon);
+              } catch (err) {
+                pendingBatteryLoadNpcId = null;
+                addPlayerLog(`Route failed: ${err.message}`, 'warn');
+              }
+              return;
+            }
+
             pendingJammerPickupId = npc.id;
+            pendingBatteryPickupId = null;
+            pendingAutonomousDronePickup = false;
             const targetLat = npc.lat;
             const targetLon = npc.lon;
+            const kind = isSnatcherNpc(npc) ? 'snatcher' : 'jammer';
             player.selected = false;
             updatePlayerMarker();
             renderConsole();
-            addPlayerLog(`Walking to jammer for pickup at ${Number(targetLat).toFixed(5)}, ${Number(targetLon).toFixed(5)}.`);
+            addPlayerLog(`Walking to ${kind} for pickup at ${Number(targetLat).toFixed(5)}, ${Number(targetLon).toFixed(5)}.`);
             try {
               await routeToDestination(targetLat, targetLon);
             } catch (err) {
@@ -2498,9 +3087,7 @@
           marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
           npcMarkers.set(npc.id, marker);
         } else {
-          marker.setLngLat([lon, lat]);
-          marker.getElement().replaceWith(el);
-          marker.remove();
+          try { marker.remove(); } catch {}
           marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
           npcMarkers.set(npc.id, marker);
         }
@@ -2514,6 +3101,14 @@
     let hostileDroneSpawnTimer = null;
     let gameOver = false;
     let lastPlayerPos = null;
+    let suppressHostileDronesFromSim = false;
+    function areHostileDronesSuppressed() {
+      const dialogActive = !!(getActiveDialogNpc && getActiveDialogNpc() && getActiveDialogNpc().dialogActive);
+      return dialogActive || !!suppressHostileDronesFromSim;
+    }
+    function applyHostileDroneSuppression() {
+      if (areHostileDronesSuppressed()) clearHostileDrones();
+    }
 
     function makeHostileDroneEl(d) {
       const wrap = document.createElement('div');
@@ -2558,7 +3153,12 @@
     }
     function updateHostileDroneLabel(d) {
       if (!d?._labelEl) return;
-      if (Number.isFinite(d.jammerCrashRemainingSec)) {
+      if (d.takeover && Number.isFinite(d.takeover.remainingSec)) {
+        d._labelEl.style.display = 'block';
+        d._labelEl.textContent = `Hostile takeover in ${Math.max(0, Math.ceil(d.takeover.remainingSec))}s`;
+        d._labelEl.style.color = '#ffcc99';
+        d._labelEl.style.borderColor = '#c98a4a';
+      } else if (Number.isFinite(d.jammerCrashRemainingSec)) {
         d._labelEl.style.display = 'block';
         d._labelEl.textContent = `Jammer crash in ${Math.max(0, Math.ceil(d.jammerCrashRemainingSec))}s`;
         d._labelEl.style.color = '#ffb3b3';
@@ -2567,8 +3167,17 @@
         d._labelEl.style.display = 'none';
       }
     }
-    function removeHostileDrone(d) { try { d.marker?.remove?.(); } catch {} }
-    function clearHostileDrones() { for (const d of hostileDrones) removeHostileDrone(d); hostileDrones = []; }
+    function removeHostileDrone(d, opts = {}) {
+      const lat = d?.lat, lon = d?.lon;
+      try { d.marker?.remove?.(); } catch {}
+      try { d._takeoverTargetMarker?.remove?.(); } catch {}
+      d._takeoverTargetMarker = null;
+      if (opts.dropBattery && Number.isFinite(lat) && Number.isFinite(lon)) {
+        spawnBatteryDrop(lat, lon);
+      }
+      try { drawRouteOverlay(); } catch {}
+    }
+    function clearHostileDrones(opts = {}) { for (const d of hostileDrones) removeHostileDrone(d, opts); hostileDrones = []; }
 
     function isPointRevealed(lat, lon) {
       if (player && haversineMetersLocal(lat, lon, player.lat, player.lon) <= (typeof LOS_RADIUS_M === 'number' ? LOS_RADIUS_M : 120)) return true;
@@ -2581,7 +3190,7 @@
     }
 
     function spawnHostileDrone() {
-      if (!map || !player || gameOver) return;
+      if (!map || !player || gameOver || areHostileDronesSuppressed()) return;
       // Spawn only in unexplored black map areas, within a max range of player.
       const minDist = 260;
       const maxDist = 480; // max spawn range from player
@@ -2610,8 +3219,17 @@
         lastPlayerPos = { lat: player.lat, lon: player.lon };
       }
       try { if (moveAnimation) cancelAnimationFrame(moveAnimation); } catch {}
+      moveAnimation = null;
+      clearRoute();
       if (player?.marker) { try { player.marker.remove(); } catch {} player.marker = null; }
       player = null;
+      loadBatteriesMode = false;
+      updateLoadBatteriesButton();
+      pendingAutonomousDronePickup = false;
+      pendingJammerPickupId = null;
+      pendingBatteryPickupId = null;
+      pendingBatteryLoadNpcId = null;
+      pendingBatteryLoadDroneId = null;
       clearHostileDrones();
       stopDroneControlUi();
       const overlay = document.getElementById('gameOverOverlay');
@@ -2628,12 +3246,34 @@
       const overlay = document.getElementById('gameOverOverlay');
       if (overlay) overlay.style.display = 'none';
       gameOver = false;
+      suppressHostileDronesFromSim = false;
       clearHostileDrones();
+      clearBatteryDrops();
       if (autonomousDrone) removeAutonomousDrone(false);
       pendingAutonomousDronePickup = false;
       pendingJammerPickupId = null;
-      inventory = { drones: 0, jammers: 0 };
+      pendingBatteryPickupId = null;
+      pendingBatteryLoadNpcId = null;
+      pendingBatteryLoadDroneId = null;
+      inventory = { drones: 0, jammers: 0, snatchers: 0, batteries: 0 };
       updateInventoryUi();
+
+      // Clear all placed world objects (jammers/snatchers)
+      try {
+        const ids = npcs.map(n => n.id).filter(Boolean);
+        for (const id of ids) {
+          try { await fetch(`/api/map-objects/npcs/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch {}
+        }
+      } catch {}
+      for (const marker of npcMarkers.values()) { try { marker.remove(); } catch {} }
+      npcMarkers.clear();
+      npcs = [];
+      pendingNpcSpawnType = '';
+      clearNpcSpawnPreview();
+      const spawnNpcSelectEl = document.getElementById('spawnNpcSelect');
+      if (spawnNpcSelectEl) spawnNpcSelectEl.value = '';
+      try { updateCancelSpawnBtn(); } catch {}
+
       drawFog();
       drawRouteOverlay();
 
@@ -2669,6 +3309,54 @@
       if (!player || gameOver) return;
       const keep = [];
       for (const d of hostileDrones) {
+        // Snatcher takeover (same effect as red drone): 5s countdown, fly to snatcher, despawn.
+        if (!d.takeover) {
+          const snatcher = getNearestNpcDistance(d.lat, d.lon, 'snatcher', { activeOnly: true });
+          if (snatcher && snatcher.distance <= SNATCHER_WARN_M) {
+            d.takeover = { remainingSec: 5, targetLat: snatcher.lat, targetLon: snatcher.lon, npcId: snatcher.id || null };
+            const srcSnatcher = snatcher?.id ? npcs.find(n => n.id === snatcher.id) : null;
+            if (srcSnatcher && isSnatcherNpc(srcSnatcher)) {
+              srcSnatcher.snatchedCount = (Number(srcSnatcher.snatchedCount) || 0) + 1;
+              try { renderNpcs(); } catch {}
+            }
+            addLog('Hostile drone takeover started by Snatcher.', 'warn');
+            // green waypoint dot at snatcher target
+            try {
+              const dot = document.createElement('div');
+              dot.style.width = '12px';
+              dot.style.height = '12px';
+              dot.style.borderRadius = '50%';
+              dot.style.background = '#52d17c';
+              dot.style.border = '2px solid #d8ffe8';
+              dot.style.boxShadow = '0 0 0 2px rgba(82,209,124,.25)';
+              d._takeoverTargetMarker = new maplibregl.Marker({ element: dot, anchor: 'center' }).setLngLat([snatcher.lon, snatcher.lat]).addTo(map);
+            } catch {}
+            try { drawRouteOverlay(); } catch {}
+          }
+        }
+        if (d.takeover) {
+          d.takeover.remainingSec = Math.max(0, (d.takeover.remainingSec || 0) - dtSec);
+          updateHostileDroneLabel(d);
+          // Fly to snatcher location, then despawn.
+          const tLat = d.takeover.targetLat;
+          const tLon = d.takeover.targetLon;
+          const dLatM = (tLat - d.lat) * 111320;
+          const dLonM = (tLon - d.lon) * (111320 * Math.cos(d.lat * Math.PI / 180) || 1);
+          const distToTarget = Math.hypot(dLatM, dLonM);
+          if (distToTarget < 8) {
+            removeHostileDrone(d, { dropBattery: true });
+            addLog('Hostile drone captured by Snatcher and despawned.', 'good');
+            continue;
+          }
+          const step = Math.min(distToTarget, d.speed * dtSec);
+          const ratio = distToTarget > 0 ? step / distToTarget : 0;
+          d.lat += (tLat - d.lat) * ratio;
+          d.lon += (tLon - d.lon) * ratio;
+          try { d.marker.setLngLat([d.lon, d.lat]); } catch {}
+          keep.push(d);
+          continue;
+        }
+
         // Jammer protection: must spend 5 seconds inside purple radius.
         let insideJammer = false;
         for (const npc of npcs) {
@@ -2682,7 +3370,7 @@
           d.jammerCrashRemainingSec = Math.max(0, d.jammerCrashRemainingSec - dtSec);
           updateHostileDroneLabel(d);
           if (d.jammerCrashRemainingSec <= 0) {
-            removeHostileDrone(d);
+            removeHostileDrone(d, { dropBattery: true });
             addLog('Hostile drone crashed by jammer.', 'good');
             continue;
           }
@@ -2710,13 +3398,19 @@
       if (hostileDroneSpawnTimer) return;
       hostileDroneSpawnTimer = setInterval(() => {
         if (!player || gameOver) return;
+        if (areHostileDronesSuppressed()) { clearHostileDrones(); return; }
         if (Math.random() < 0.35) spawnHostileDrone();
       }, 12000);
       let last = performance.now();
       function tick(now) {
         const dt = Math.min(0.05, (now - last) / 1000);
         last = now;
-        updateHostileDrones(dt);
+        if (areHostileDronesSuppressed()) {
+          if (hostileDrones.length) { clearHostileDrones(); drawRouteOverlay(); }
+        } else {
+          updateHostileDrones(dt);
+          if (hostileDrones.some(d => d?.takeover)) drawRouteOverlay();
+        }
         requestAnimationFrame(tick);
       }
       requestAnimationFrame(tick);
@@ -2763,10 +3457,16 @@
       try {
         const res = await fetch('/api/map-objects/npcs');
         const data = await res.json();
+        const prevById = new Map(npcs.map(n => [n.id, n]));
         npcs = Array.isArray(data.npcs) ? data.npcs : [];
         for (const npc of npcs) {
-          npc.renderLat = npc.lat; npc.renderLon = npc.lon;
-          if (isJammerNpc(npc)) {
+          const prev = prevById.get(npc.id);
+          npc.renderLat = Number.isFinite(prev?.renderLat) ? prev.renderLat : npc.lat;
+          npc.renderLon = Number.isFinite(prev?.renderLon) ? prev.renderLon : npc.lon;
+          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
+          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
+          if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
+          if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
             if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
             if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
           }
@@ -2796,6 +3496,46 @@
       destinationMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(dest).addTo(map);
     }
 
+    async function canPathfindTo(destLat, destLon) {
+      if (!player) return false;
+      if (droneSim && (droneSim.worldPath || droneSim.worldName)) {
+        const world = worldFootprints.find(w => (droneSim.worldPath && w.path === droneSim.worldPath) || (droneSim.worldName && w.name === droneSim.worldName));
+        if (world && world.footprint && !pointInPolygon(destLon, destLat, world.footprint)) return false;
+      }
+      const start = `${player.lon},${player.lat}`;
+      const end = `${destLon},${destLat}`;
+      const base = osrmUrl.replace(/\/$/, '');
+      const url = base.includes('/route/v1/')
+        ? `${base}/${start};${end}?overview=false&geometries=geojson`
+        : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
+      try {
+        const res = await fetchWithTimeout(url, {}, 5000);
+        if (!res.ok) return false;
+        const data = await res.json().catch(() => ({}));
+        const coords = data?.routes?.[0]?.geometry?.coordinates;
+        return Array.isArray(coords) && coords.length >= 2;
+      } catch {
+        return false;
+      }
+    }
+
+    async function findReachableDropPoint(lat, lon) {
+      if (!player) return null;
+      const candidates = [{ lat, lon }];
+      const rings = [15, 30, 60, 100, 160, 250, 400];
+      for (const r of rings) {
+        for (let i = 0; i < 8; i++) {
+          const a = (Math.PI * 2 * i) / 8;
+          candidates.push(offsetLatLon(lat, lon, Math.cos(a) * r, Math.sin(a) * r));
+        }
+      }
+      for (const c of candidates) {
+        const snapped = await snapToRoad(c.lat, c.lon);
+        if (await canPathfindTo(snapped.lat, snapped.lon)) return snapped;
+      }
+      return null;
+    }
+
     async function routeToDestination(destLat, destLon) {
       if (!player) return;
       // If drone sim is active, confine player movement to the active yellow world area.
@@ -2817,7 +3557,7 @@
         : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
       addPlayerLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
       setStatus('Calculating route…');
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 8000);
       if (!res.ok) throw new Error(`Routing failed (${res.status})`);
       const data = await res.json();
       const coords = data?.routes?.[0]?.geometry?.coordinates;
@@ -2864,6 +3604,9 @@
           checkQuestNpcProximity();
           const pickedUpDrone = pickupAutonomousDroneIfClose();
           void pickupJammerIfClose();
+          pickupBatteryIfClose();
+          loadBatteryIfClose();
+          loadDroneBatteryIfClose();
           setStatus('Arrived');
           if (pickedUpDrone) {
             addPlayerLog(`Player arrived at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}.`, 'good');
@@ -2891,6 +3634,9 @@
             drawFog();
             updateFlyDroneButton();
             checkQuestNpcProximity();
+            pickupBatteriesByProximity(25);
+            loadBatteryIfClose();
+            loadDroneBatteryIfClose();
             break;
           }
           remaining -= seg.d;
@@ -2999,9 +3745,10 @@
         },
         center: [centerLon, centerLat],
         zoom: 16,
-        maxZoom: 21
+        maxZoom: 21,
+        doubleClickZoom: false
       });
-      map.addControl(new maplibregl.NavigationControl(), 'top-right');
+      map.addControl(new maplibregl.NavigationControl({ showZoom: false, showCompass: true, visualizePitch: false }), 'top-right');
       map.on('load', () => {
         try { addWorldFootprints(); } catch (e) { console.warn(e); }
         try { if (player) ensureStoryNpcs(); } catch (e) { console.warn(e); }
@@ -3014,6 +3761,10 @@
       map.on('move', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('resize', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('zoom', () => { drawFog(); updateNpcDialogBubble(); });
+      map.on('mousemove', (e) => {
+        if (!pendingNpcSpawnType) return;
+        updateNpcSpawnPreview(e.lngLat.lat, e.lngLat.lng);
+      });
       map.on('click', async (e) => {
         if (suppressNextMapClick) { suppressNextMapClick = false; return; }
         if (selectMode) return;
@@ -3022,25 +3773,45 @@
 
         if (pendingNpcSpawnType) {
           const type = pendingNpcSpawnType;
+          let placeLat = destLat;
+          let placeLon = destLon;
+          // Snap to nearest road (same snap principle as player/movement targeting).
+          try {
+            const snapped = await snapToRoad(destLat, destLon);
+            if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) {
+              placeLat = snapped.lat;
+              placeLon = snapped.lon;
+            }
+          } catch {}
+
           pendingNpcSpawnType = '';
+          clearNpcSpawnPreview();
           const spawnNpcSelectEl = document.getElementById('spawnNpcSelect');
           if (spawnNpcSelectEl) spawnNpcSelectEl.value = '';
+          try { updateCancelSpawnBtn(); } catch {}
           try {
-            const npcPayload = { name: type === 'jammer' ? 'Jammer' : type, lat: destLat, lon: destLon, mode: type };
+            const npcPayload = { name: type === 'jammer' ? 'Jammer' : type, lat: placeLat, lon: placeLon, mode: type };
             const res = await fetch('/api/map-objects/npcs', {
               method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload)
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
+            const prevById = new Map(npcs.map(n => [n.id, n]));
             npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
             for (const npc of npcs) {
-              if (isJammerNpc(npc)) {
+              const prev = prevById.get(npc.id);
+              if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
+              if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
+              if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
+              if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
+              if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
+              if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
                 if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
                 if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
               }
             }
             renderNpcs();
-            addLog(`Spawned ${npcPayload.name} at ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'good');
+            addLog(`Spawned ${npcPayload.name} at ${placeLat.toFixed(5)}, ${placeLon.toFixed(5)}.`, 'good');
             if (autonomousDrone) {
               const jammed = checkAutonomousDroneJammerProximity();
               if (!jammed) renderAutonomousDrone();
@@ -3095,6 +3866,9 @@
         player.selected = false;
         pendingAutonomousDronePickup = false;
         pendingJammerPickupId = null;
+        pendingBatteryPickupId = null;
+        pendingBatteryLoadNpcId = null;
+        pendingBatteryLoadDroneId = null;
         renderPlayer();
         renderConsole();
         try {
@@ -3443,14 +4217,50 @@
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
         throw new Error('Enter valid latitude and longitude.');
       }
+      let spawnPos = { lat, lon };
+      try {
+        const snapped = await snapToRoad(lat, lon);
+        if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) spawnPos = snapped;
+      } catch {}
+
+      // Best-effort: prefer a routable spawn point, but keep this fast.
+      try {
+        const candidates = [spawnPos,
+          offsetLatLon(spawnPos.lat, spawnPos.lon, 30, 0),
+          offsetLatLon(spawnPos.lat, spawnPos.lon, -30, 0),
+          offsetLatLon(spawnPos.lat, spawnPos.lon, 0, 30),
+          offsetLatLon(spawnPos.lat, spawnPos.lon, 0, -30),
+        ];
+        let picked = null;
+        for (const c of candidates) {
+          const s = await snapToRoad(c.lat, c.lon).catch(() => c);
+          const probe = offsetLatLon(s.lat, s.lon, 25, 25);
+          const probeSnapped = await snapToRoad(probe.lat, probe.lon).catch(() => probe);
+          try {
+            const start = `${s.lon},${s.lat}`;
+            const end = `${probeSnapped.lon},${probeSnapped.lat}`;
+            const base = osrmUrl.replace(/\/$/, '');
+            const url = base.includes('/route/v1/')
+              ? `${base}/${start};${end}?overview=false&geometries=geojson`
+              : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
+            const res = await fetchWithTimeout(url, {}, 2500);
+            if (!res.ok) continue;
+            const data = await res.json().catch(() => ({}));
+            const coords = data?.routes?.[0]?.geometry?.coordinates;
+            if (Array.isArray(coords) && coords.length >= 2) { picked = s; break; }
+          } catch {}
+        }
+        if (picked) spawnPos = picked;
+      } catch {}
+
       if (player && player.marker) { try { player.marker.remove(); } catch {} }
-      player = { lat, lon, selected: false, marker: null };
+      player = { lat: spawnPos.lat, lon: spawnPos.lon, selected: false, marker: null };
       locationModal.style.display = 'none';
       setStatus('Placing player…');
-      ensureMap(lat, lon);
+      ensureMap(spawnPos.lat, spawnPos.lon);
       renderPlayer();
       addWorldFootprints();
-      maybeAddExploredPoint(lat, lon);
+      maybeAddExploredPoint(spawnPos.lat, spawnPos.lon);
       ensureStoryNpcs();
       setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
       drawFog();
@@ -3459,13 +4269,13 @@
       updateExploredStat();
       updateFlyDroneButton();
       loadNpcs();
-      setStatus(`Ready (${lat.toFixed(5)}, ${lon.toFixed(5)})`);
+      setStatus(`Ready (${spawnPos.lat.toFixed(5)}, ${spawnPos.lon.toFixed(5)})`);
       setHint('Player placed. Click the player to select it, then click the map to calculate a route and move.');
       const latInputEl = document.getElementById('latInput');
       const lonInputEl = document.getElementById('lonInput');
-      if (latInputEl) latInputEl.value = lat.toFixed(6);
-      if (lonInputEl) lonInputEl.value = lon.toFixed(6);
-      addLog(`Player spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
+      if (latInputEl) latInputEl.value = spawnPos.lat.toFixed(6);
+      if (lonInputEl) lonInputEl.value = spawnPos.lon.toFixed(6);
+      addLog(`Player spawned at ${spawnPos.lat.toFixed(5)}, ${spawnPos.lon.toFixed(5)}.`, 'good');
       addLog('Map initialized. Fog of war active.');
     }
 
@@ -3478,16 +4288,20 @@
         setStatus(msg);
         return;
       }
-      navigator.geolocation.getCurrentPosition(async (pos) => {
+      const onPos = async (pos) => {
         try {
           await startAt(pos.coords.latitude, pos.coords.longitude);
         } catch (e) {
           setModalError(e.message);
         }
-      }, (err) => {
-        const msg = `Location unavailable: ${err.message}. You can enter coordinates manually.`;
-        setModalError(msg);
-        setStatus('Location denied/unavailable');
+      };
+      navigator.geolocation.getCurrentPosition(onPos, () => {
+        // Fallback: low accuracy / cached fix can succeed when high-accuracy GPS times out.
+        navigator.geolocation.getCurrentPosition(onPos, (err) => {
+          const msg = `Location unavailable: ${err.message}. You can enter coordinates manually.`;
+          setModalError(msg);
+          setStatus('Location denied/unavailable');
+        }, { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 });
       }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
     }
 
@@ -3504,13 +4318,27 @@
     selectModeBtn.addEventListener('click', () => setSelectMode(!selectMode));
     generateMapBtn.addEventListener('click', () => setGenerateMapMode(!generateMapMode));
     const spawnNpcSelect = document.getElementById('spawnNpcSelect');
+    const cancelSpawnBtn = document.getElementById('cancelSpawnBtn');
+    function updateCancelSpawnBtn() {
+      if (cancelSpawnBtn) cancelSpawnBtn.style.display = pendingNpcSpawnType ? 'inline-block' : 'none';
+    }
+    if (cancelSpawnBtn) cancelSpawnBtn.addEventListener('click', () => {
+      pendingNpcSpawnType = '';
+      clearNpcSpawnPreview();
+      if (spawnNpcSelect) spawnNpcSelect.value = '';
+      updateCancelSpawnBtn();
+      setHint('Object placement cancelled.');
+      addLog('Object placement cancelled.');
+    });
     if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', () => {
       pendingNpcSpawnType = String(spawnNpcSelect.value || '');
+      clearNpcSpawnPreview();
+      updateCancelSpawnBtn();
       if (pendingNpcSpawnType) {
-        setHint(`Spawn NPC mode: click on the map to place ${pendingNpcSpawnType}.`);
-        addLog(`Spawn NPC mode: ${pendingNpcSpawnType}. Click map to place.`, 'warn');
+        setHint(`Spawn object mode: click on the map to place ${pendingNpcSpawnType}.`);
+        addLog(`Spawn object mode: ${pendingNpcSpawnType}. Click map to place.`, 'warn');
       } else {
-        setHint('NPC spawn mode cleared.');
+        setHint('Object spawn mode cleared.');
       }
     });
 
@@ -3563,6 +4391,8 @@
         droneMarkers.clear();
         if (dronePoseTimer) { clearInterval(dronePoseTimer); dronePoseTimer = null; }
         stopDroneControlUi();
+        suppressHostileDronesFromSim = false;
+        applyHostileDroneSuppression();
 
         // Deselect world and clear yellow outlines
         selectedWorldPath = '';
@@ -3632,6 +4462,8 @@
           worldPath: data?.world?.path || worldPath,
         };
         if (droneSim.droneId) droneSims.set(droneSim.droneId, droneSim);
+        suppressHostileDronesFromSim = true;
+        applyHostileDroneSuppression();
         droneConsoleSelected = true;
         if (player) player.selected = false;
         updatePlayerMarker();

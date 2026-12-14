@@ -14,7 +14,8 @@ const makerPublicDir = path.resolve(here, '../super-mega-drone-rpg-maker/public'
 const config = {
   port: Number(process.env.PORT || 8091),
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
-  osrmUrl: process.env.OSRM_URL || 'https://routing.openstreetmap.de/routed-foot/route/v1/driving',
+  osrmUpstream: (process.env.OSRM_UPSTREAM || 'https://routing.openstreetmap.de').replace(/\/$/, ''),
+  osrmUrl: process.env.OSRM_URL || '/api/osrm/routed-foot/route/v1/driving',
   sslKeyPath: process.env.SSL_KEY_PATH || '',
   sslCertPath: process.env.SSL_CERT_PATH || '',
   Image: process.env.DRONE_IMAGE || 'simulator-drone',
@@ -1181,6 +1182,35 @@ const { server, protocol } = await createWebServer({
     }
     if (url.pathname.startsWith('/maker/')) {
       return serveStatic({ url: url.pathname.slice('/maker'.length) || '/', headers: req.headers }, res, makerPublicDir);
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/osrm/')) {
+      try {
+        const upstreamPath = url.pathname.slice('/api/osrm'.length) || '/';
+        const upstreamUrl = `${config.osrmUpstream}${upstreamPath}${url.search || ''}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 10000);
+        let upstream;
+        try {
+          upstream = await fetch(upstreamUrl, {
+            method: 'GET',
+            headers: { 'accept': 'application/json, text/plain, */*' },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        const body = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        });
+        res.end(body);
+      } catch (e) {
+        return sendJson(res, 502, { error: `OSRM proxy failed: ${e?.message || e}` });
+      }
+      return;
     }
 
     if (req.method === 'GET' && url.pathname === '/api/config') {
