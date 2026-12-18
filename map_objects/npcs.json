@@ -1,37 +1,37 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-14T17:07:53.566Z",
+  "updatedAt": "2026-12-18T19:03:54.233Z",
   "npcs": [
     {
-      "id": "npc_mxniwr7h_qa5k62",
+      "id": "npc_mxq8y8c1_i70pha",
       "name": "Jammer",
-      "lat": 65.00940083091481,
-      "lon": 25.46402194452503,
+      "lat": 60.166268,
+      "lon": 24.943885,
       "mode": "jammer",
       "wanderRadiusM": 30
     },
     {
-      "id": "npc_mxniyqll_ad4ft5",
+      "id": "npc_mxq8zmte_3lktt4",
       "name": "snatcher",
-      "lat": 65.00536,
-      "lon": 25.464175,
+      "lat": 60.160950653386806,
+      "lon": 24.949349150034863,
       "mode": "snatcher",
       "wanderRadiusM": 30
     },
     {
-      "id": "npc_mxnizfa3_58oorv",
-      "name": "Jammer",
-      "lat": 65.00144653927228,
-      "lon": 25.457671787528028,
-      "mode": "jammer",
+      "id": "npc_mxq9spyc_3av2jn",
+      "name": "snatcher",
+      "lat": 60.170233,
+      "lon": 24.938886,
+      "mode": "snatcher",
       "wanderRadiusM": 30
     },
     {
-      "id": "npc_mxnj08ym_w91imw",
-      "name": "snatcher",
-      "lat": 65.00264033462184,
-      "lon": 25.459409036813497,
-      "mode": "snatcher",
+      "id": "npc_mxtcwuih_e195mq",
+      "name": "Radar",
+      "lat": 60.1701,
+      "lon": 24.938092,
+      "mode": "radar",
       "wanderRadiusM": 30
     }
   ]

@@ -15,7 +15,8 @@ const config = {
   port: Number(process.env.PORT || 8091),
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
   osrmUpstream: (process.env.OSRM_UPSTREAM || 'https://routing.openstreetmap.de').replace(/\/$/, ''),
-  osrmUrl: process.env.OSRM_URL || '/api/osrm/routed-foot/route/v1/driving',
+  osrmUrl: '/api/osrm/routed-foot/route/v1/driving',
+  overpassUpstream: (process.env.OVERPASS_UPSTREAM || 'https://overpass-api.de').replace(/\/$/, ''),
   sslKeyPath: process.env.SSL_KEY_PATH || '',
   sslCertPath: process.env.SSL_CERT_PATH || '',
   Image: process.env.DRONE_IMAGE || 'simulator-drone',
@@ -36,7 +37,102 @@ const config = {
   cameraMavlinkHost: process.env.SMDR_CAMERA_MAVLINK_HOST || '127.0.0.1',
   cameraMavlinkPort: Number(process.env.SMDR_CAMERA_MAVLINK_PORT || 14690),
   cameraStaleMs: Number(process.env.SMDR_CAMERA_STALE_MS || 15000),
+  escortMode: process.env.ESCORT_MODE || '', // '', 'escorter', 'attacker'
+  escortSessionFile: process.env.ESCORT_SESSION_FILE || '',
+  escortEscorterPort: Number(process.env.ESCORT_ESCORTER_PORT || 8095),
+  escortAttackerPort: Number(process.env.ESCORT_ATTACKER_PORT || 8096),
+  escortEscorterUrl: process.env.ESCORT_ESCORTER_URL || '',
+  escortAttackerUrl: process.env.ESCORT_ATTACKER_URL || '',
 };
+
+const ESCORT_START = { lat: 60.17069, lon: 24.93922 };
+const ESCORT_GOAL = { lat: 60.17974, lon: 25.03398 };
+const ESCORT_LOS_M = 120;
+const ESCORT_DRONE_HIT_M = 15;
+const ESCORT_GOAL_M = 20;
+
+function offsetLatLonMeters(lat, lon, northM, eastM) {
+  const dLat = northM / 111320;
+  const dLon = eastM / (111320 * Math.cos(lat * Math.PI / 180) || 1);
+  return { lat: lat + dLat, lon: lon + dLon };
+}
+
+function escortDefaultState() {
+  const attackerStart = offsetLatLonMeters(ESCORT_START.lat, ESCORT_START.lon, 0, 200);
+  return {
+    version: 1,
+    status: 'active', // active | escorter_won | attacker_won
+    winner: null,
+    escortStart: { ...ESCORT_START },
+    goal: { ...ESCORT_GOAL },
+    escorter: { lat: ESCORT_START.lat, lon: ESCORT_START.lon, updatedAt: null },
+    attacker: { lat: attackerStart.lat, lon: attackerStart.lon, updatedAt: null },
+    attackerDrones: [], // {id,lat,lon,heading,updatedAt}
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function loadEscortSession() {
+  if (!config.escortSessionFile) return escortDefaultState();
+  try {
+    if (!existsSync(config.escortSessionFile)) {
+      const s = escortDefaultState();
+      saveEscortSession(s);
+      return s;
+    }
+    return JSON.parse(readFileSync(config.escortSessionFile, 'utf8'));
+  } catch {
+    return escortDefaultState();
+  }
+}
+
+function saveEscortSession(state) {
+  if (!config.escortSessionFile) return;
+  mkdirSync(path.dirname(config.escortSessionFile), { recursive: true });
+  const tmp = config.escortSessionFile + '.tmp';
+  state.updatedAt = new Date().toISOString();
+  writeFileSync(tmp, JSON.stringify(state, null, 2));
+  renameSync(tmp, config.escortSessionFile);
+}
+
+function escortRoleView(state, role) {
+  const self = role === 'attacker' ? state.attacker : state.escorter;
+  const other = role === 'attacker' ? state.escorter : state.attacker;
+  const drones = Array.isArray(state.attackerDrones) ? state.attackerDrones : [];
+  let otherVisible = false;
+  if (other && Number.isFinite(other.lat) && Number.isFinite(other.lon) && self && Number.isFinite(self.lat) && Number.isFinite(self.lon)) {
+    const d = haversineMeters(self.lat, self.lon, other.lat, other.lon);
+    if (d <= ESCORT_LOS_M) otherVisible = true;
+    // attacker drones give attacker LOS to escorter
+    if (role === 'attacker' && !otherVisible) {
+      for (const dr of drones) {
+        if (Number.isFinite(dr.lat) && Number.isFinite(dr.lon) && haversineMeters(dr.lat, dr.lon, other.lat, other.lon) <= ESCORT_LOS_M) { otherVisible = true; break; }
+      }
+    }
+    // escorter sees attacker drones if in escorter's LOS? useful; prompt only specifies player icons but this is reasonable
+  }
+  const visibleDrones = drones.filter((dr) => {
+    if (!Number.isFinite(dr.lat) || !Number.isFinite(dr.lon) || !self) return false;
+    // attacker sees own drones always; escorter sees drones in LOS
+    if (role === 'attacker') return true;
+    return haversineMeters(self.lat, self.lon, dr.lat, dr.lon) <= ESCORT_LOS_M;
+  });
+  return {
+    mode: config.escortMode,
+    status: state.status,
+    winner: state.winner,
+    goal: state.goal,
+    escortStart: state.escortStart,
+    self: self || null,
+    other: otherVisible ? other : null,
+    otherVisible,
+    attackerDrones: visibleDrones,
+    attackerDroneCount: drones.length,
+    escorterUrl: config.escortEscorterUrl,
+    attackerUrl: config.escortAttackerUrl,
+    losM: ESCORT_LOS_M,
+  };
+}
 
 function xmlValue(xml, tag) {
   const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i').exec(xml || '');
@@ -454,9 +550,9 @@ function normalizeNpc(input) {
   const lat = Number(input.lat);
   const lon = Number(input.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher') ? input.mode : 'stand';
+  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher' || input.mode === 'radar') ? input.mode : 'stand';
   const wanderRadiusM = Math.max(5, Math.min(500, Number(input.wanderRadiusM) || 30));
-  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : 'NPC');
+  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : (mode === 'radar' ? 'Radar' : 'NPC'));
   return {
     id: typeof input.id === 'string' && input.id ? input.id : `npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     name: String(input.name || nameDefault).slice(0, 60),
@@ -1213,6 +1309,53 @@ const { server, protocol } = await createWebServer({
       return;
     }
 
+    if (req.method === 'GET' && url.pathname.startsWith('/api/overpass/')) {
+      const upstreamPath = url.pathname.slice('/api/overpass'.length) || '/';
+      const upstreamUrl = `${config.overpassUpstream}${upstreamPath}${url.search || ''}`;
+      const query = url.search.slice(1); // e.g. data=[out:json]...
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 30000);
+        let upstream;
+        try {
+          // Try POST with form body first (Overpass prefers this for complex queries)
+          upstream = await fetch(upstreamUrl, {
+            method: 'POST',
+            headers: {
+              'accept': 'application/json, text/plain, */*',
+              'content-type': 'application/x-www-form-urlencoded',
+              'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+            },
+            body: query,
+            signal: controller.signal,
+          });
+        } catch (postErr) {
+          // Fall back to GET with query string
+          upstream = await fetch(upstreamUrl, {
+            method: 'GET',
+            headers: {
+              'accept': 'application/json, text/plain, */*',
+              'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+            },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        const body = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        });
+        res.end(body);
+      } catch (e) {
+        console.error(`Overpass proxy failed for ${upstreamUrl}:`, e?.message || e);
+        return sendJson(res, 502, { error: `Overpass proxy failed: ${e?.message || e}` });
+      }
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, { osrmUrl: config.osrmUrl });
     }
@@ -1580,6 +1723,133 @@ const { server, protocol } = await createWebServer({
       const job = generateWorldJobs.get(id);
       if (!job) return sendJson(res, 404, { error: 'Job not found' });
       return sendJson(res, 200, { ok: true, job });
+    }
+
+    // --- Escort mode endpoints ---
+    if (req.method === 'GET' && url.pathname === '/api/escort/config') {
+      const state = loadEscortSession();
+      const role = config.escortMode || 'spectator';
+      const base = escortRoleView(state, role);
+      return sendJson(res, 200, {
+        ...base,
+        role,
+        active: !!config.escortMode,
+        ports: { escorter: config.escortEscorterPort, attacker: config.escortAttackerPort },
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/escort/state') {
+      const state = loadEscortSession();
+      const role = config.escortMode || 'spectator';
+      return sendJson(res, 200, escortRoleView(state, role));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/escort/state') {
+      try {
+        const payload = await readJsonBody(req);
+        const state = loadEscortSession();
+        const role = config.escortMode || String(payload.role || '');
+        const now = new Date().toISOString();
+        if (role === 'escorter') {
+          const lat = Number(payload.lat); const lon = Number(payload.lon);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            state.escorter = { lat, lon, updatedAt: now };
+            // win condition: escorter reached goal
+            if (state.status === 'active') {
+              const dGoal = haversineMeters(lat, lon, state.goal.lat, state.goal.lon);
+              if (dGoal <= ESCORT_GOAL_M) {
+                state.status = 'escorter_won';
+                state.winner = 'escorter';
+              }
+            }
+          }
+        } else if (role === 'attacker') {
+          const lat = Number(payload.lat); const lon = Number(payload.lon);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            state.attacker = { lat, lon, updatedAt: now };
+          }
+          if (Array.isArray(payload.attackerDrones)) {
+            // replace attacker drones list with reported positions (trusted from attacker instance)
+            state.attackerDrones = payload.attackerDrones.map((d) => ({
+              id: String(d.id || ''),
+              lat: Number(d.lat),
+              lon: Number(d.lon),
+              heading: Number(d.heading) || 0,
+            })).filter((d) => d.id && Number.isFinite(d.lat) && Number.isFinite(d.lon)).slice(0, 8);
+          }
+          // win condition: any attacker drone hits escorter
+          if (state.status === 'active' && state.escorter && Number.isFinite(state.escorter.lat)) {
+            for (const dr of (state.attackerDrones || [])) {
+              const d = haversineMeters(dr.lat, dr.lon, state.escorter.lat, state.escorter.lon);
+              if (d <= ESCORT_DRONE_HIT_M) {
+                state.status = 'attacker_won';
+                state.winner = 'attacker';
+                break;
+              }
+            }
+          }
+        }
+        saveEscortSession(state);
+        return sendJson(res, 200, escortRoleView(state, config.escortMode || role));
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/escort/create') {
+      try {
+        const payload = await readJsonBody(req).catch(() => ({}));
+        const escorterPort = Number(payload.escorterPort) || config.escortEscorterPort || 8095;
+        const attackerPort = Number(payload.attackerPort) || config.escortAttackerPort || 8096;
+        if (escorterPort === attackerPort) return sendJson(res, 400, { error: 'Ports must be different' });
+        const sessionFile = path.join('/tmp/opencode', `smdr-escort-${Date.now()}.json`);
+        // initialize session
+        config.escortSessionFile = sessionFile;
+        const state = escortDefaultState();
+        saveEscortSession(state);
+
+        const host = String(req.headers.host || `localhost:${config.port}`).split(':')[0] || 'localhost';
+        const proto = protocol;
+        const escorterUrl = `${proto}://${host}:${escorterPort}/`;
+        const attackerUrl = `${proto}://${host}:${attackerPort}/`;
+
+        const spawnInstance = (role, port) => {
+          const env = {
+            ...process.env,
+            PORT: String(port),
+            ESCORT_MODE: role,
+            ESCORT_SESSION_FILE: sessionFile,
+            ESCORT_ESCORTER_PORT: String(escorterPort),
+            ESCORT_ATTACKER_PORT: String(attackerPort),
+            ESCORT_ESCORTER_URL: escorterUrl,
+            ESCORT_ATTACKER_URL: attackerUrl,
+            SMDR_CAMERA_MAVLINK_PORT: String((config.cameraMavlinkPort || 14690) + (role === 'attacker' ? 2 : 1)),
+          };
+          const child = spawn(process.execPath, [path.join(here, 'server.js')], {
+            env,
+            detached: true,
+            stdio: 'ignore',
+            cwd: here,
+          });
+          child.unref();
+          return child.pid;
+        };
+
+        const escorterPid = spawnInstance('escorter', escorterPort);
+        const attackerPid = spawnInstance('attacker', attackerPort);
+
+        return sendJson(res, 200, {
+          ok: true,
+          sessionFile,
+          escorter: { port: escorterPort, url: escorterUrl, pid: escorterPid },
+          attacker: { port: attackerPort, url: attackerUrl, pid: attackerPid },
+          goal: ESCORT_GOAL,
+          escortStart: ESCORT_START,
+        });
+      } catch (error) {
+        console.error('[smdr] escort create failed:', error);
+        return sendJson(res, 500, { error: error.message });
+      }
     }
 
     return serveStatic(req, res);

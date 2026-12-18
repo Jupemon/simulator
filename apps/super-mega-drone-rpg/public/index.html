@@ -150,14 +150,17 @@
             <option value="">Select object…</option>
             <option value="jammer">Jammer</option>
             <option value="snatcher">Snatcher</option>
+            <option value="radar">Radar</option>
           </select>
         </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
+        <button id="hostileDroneToggleBtn" type="button" aria-pressed="false">Hostile drones: ON</button>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
           <div id="map"></div>
           <canvas id="fogCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4"></canvas>
+          <canvas id="radarCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5"></canvas>
           <canvas id="routeCanvas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:6"></canvas>
           <button id="selectModeBtn" class="overlay-ui select-btn" type="button">Select box</button>
           <button id="generateMapBtn" class="overlay-ui" type="button" style="top:96px;left:12px;background:rgba(20,30,60,.92);border-color:#5b7fd6;color:#dbe8ff;font-weight:700;z-index:12;padding:10px 12px;border-radius:10px;">Generate map</button>
@@ -290,6 +293,13 @@
       <div class="row">
         <button id="modalCoordsBtn" type="button">Start at coordinates</button>
       </div>
+      <hr style="border:none;border-top:1px solid #2a565d;margin:16px 0;" />
+      <div class="kicker">Multiplayer</div>
+      <p style="margin-top:8px;">Start a two-player escort game on this local network. One player escorts, the other tries to stop them with drones.</p>
+      <div class="row">
+        <button id="modalEscortBtn" type="button" style="background:#2a3a1a;border-color:#6a8a3a;">Start an escort game</button>
+      </div>
+      <div id="escortLinks" style="display:none;margin-top:12px;padding:12px;border:1px solid #2a565d;border-radius:10px;background:#091d21;font-size:13px;line-height:1.7;"></div>
       <div id="modalError" class="error"></div>
     </div>
   </div>
@@ -332,10 +342,24 @@
     const fogCtx = fogCanvas.getContext('2d');
     const routeCanvas = document.getElementById('routeCanvas');
     const routeCtx = routeCanvas.getContext('2d');
+    const radarCanvas = document.getElementById('radarCanvas');
+    const radarCtx = radarCanvas.getContext('2d');
     const consoleLog = document.getElementById('consoleLog');
 
     let map;
     let player = null; // { lat, lon, marker, selected }
+
+    // Escort mode (two-player)
+    let escortMode = null; // null | 'escorter' | 'attacker'
+    let escortState = null;
+    let escortGoalMarker = null;
+    let escortOtherMarker = null;
+    let escortDroneMarkers = new Map(); // id -> marker
+    let escortAttackDrones = []; // attacker-local drones: {id,lat,lon,heading,moving,target,marker,selected}
+    let escortPollTimer = null;
+    let escortPostTimer = null;
+    const ESCORT_DRONE_HIT_M = 15;
+    const ESCORT_GOAL_M = 20;
     let destinationMarker = null;
     let routeLine = null;
     let moveAnimation = null;
@@ -365,6 +389,7 @@
       el.style.border = '2px solid #fff';
       if (type === 'jammer') { el.style.background = '#6a2a7a'; el.textContent = '📡'; }
       else if (type === 'snatcher') { el.style.background = '#7a2a2a'; el.textContent = '🪝'; }
+      else if (type === 'radar') { el.style.background = '#1f6a3a'; el.textContent = '📶'; }
       else { el.style.background = '#2f6b56'; el.textContent = '☺'; }
       return el;
     }
@@ -454,19 +479,7 @@
     }
     async function spawnBatteryDrop(lat, lon) {
       if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-      let pos = { lat, lon };
-      try {
-        const reachable = await findReachableDropPoint(lat, lon);
-        if (reachable && Number.isFinite(reachable.lat) && Number.isFinite(reachable.lon)) {
-          pos = reachable;
-        } else {
-          const snapped = await snapToRoad(lat, lon).catch(() => null);
-          if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) pos = snapped;
-        }
-      } catch {
-        const snapped = await snapToRoad(lat, lon).catch(() => null);
-        if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) pos = snapped;
-      }
+      const pos = { lat, lon };
       const drop = { id: `bat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,7)}`, lat: pos.lat, lon: pos.lon, marker: null };
       const el = makeBatteryDropEl();
       el.addEventListener('click', async (e) => {
@@ -531,11 +544,17 @@
     }
 
     async function snapToRoad(lat, lon) {
+      // 1) Try local cached road network first (no API call)
+      const nearest = nearestRoadNode(lat, lon);
+      if (nearest && nearest.dist < 80) { // within ~80m of a known road
+        return { lat: nearest.lat, lon: nearest.lon };
+      }
+
+      // 2) Fall back to OSRM nearest/v1 API
       try {
         const base = osrmUrl.replace(/\/$/, '');
         let url;
         if (base.includes('/route/v1/')) {
-          // Convert ".../route/v1/<profile>" to ".../nearest/v1/<profile>/<coord>"
           url = base.replace('/route/v1/', '/nearest/v1/') + `/${lon},${lat}?number=1`;
         } else {
           url = `${base}/nearest/v1/foot/${lon},${lat}?number=1`;
@@ -610,6 +629,7 @@
 
     let ensureStoryNpcsRunning = false;
     async function ensureStoryNpcs() {
+      if (isEscortMode()) return;
       if (!player || ensureStoryNpcsRunning) return;
       ensureStoryNpcsRunning = true;
       try {
@@ -1172,6 +1192,7 @@
     }
 
     function renderStoryNpcs() {
+      if (isEscortMode()) return;
       for (const npc of storyNpcs) renderStoryNpc(npc);
     }
 
@@ -2267,6 +2288,24 @@
     }
 
     function updateFlyDroneButton() {
+      if (isEscortMode()) {
+        const show = escortMode === 'attacker' && !!player && player.selected && escortAttackDrones.length < 4 && !gameOver;
+        flyDroneBtn.style.display = show ? 'block' : 'none';
+        flyDroneBtn.disabled = !show;
+        flyDroneBtn.dataset.mode = 'escort';
+        flyDroneBtn.dataset.worldPath = '';
+        flyDroneBtn.dataset.worldName = '';
+        flyDroneBtn.style.background = 'rgba(90,20,20,.95)';
+        flyDroneBtn.style.borderColor = '#ff7b7b';
+        flyDroneBtn.style.color = '#ffe1e1';
+        flyDroneBtn.style.cursor = show ? 'pointer' : 'not-allowed';
+        flyDroneBtn.textContent = `Fly drone (${escortAttackDrones.length}/4)`;
+        flyDroneBtn.title = 'Spawn a red attack drone';
+        const lockHint = document.getElementById('droneLockHint');
+        if (lockHint) { lockHint.style.display = 'none'; lockHint.textContent = ''; }
+        updateSimButtons();
+        return;
+      }
       const world = getCurrentWorldForPlayer();
       const inZone = !!world;
       const showSim = !!(player && player.selected && inZone);
@@ -2474,6 +2513,16 @@
       exploredCells.clear();
       for (const pt of exploredPoints) exploredCells.add(exploredCellKey(pt.lat, pt.lon));
     }
+
+    // Road backfill/yellow road overlay removed by request.
+    const roadGraph = new Map(); // kept as empty structure (no Overpass backfill)
+    const roadFeatures = [];
+    function nearestRoadNode() { return null; }
+    function astar() { return null; }
+    function pathCoordsFromKeys(keys) { return (keys || []).map(k => { const n = roadGraph.get(k); return n ? [n.lon, n.lat] : null; }).filter(Boolean); }
+    function renderRoads() { /* road overlay removed */ }
+    async function backfillRoadsForExplored() { /* removed */ }
+    async function fetchRoadsForTile() { /* removed */ }
     function revealOuluCityMap() {
       // Approximate Oulu city bounding box
       const minLat = 64.985, maxLat = 65.075, minLon = 25.35, maxLon = 25.62;
@@ -2522,6 +2571,7 @@
       scheduleRevealSave();
       renderQuestLog();
       checkQuestCompletion();
+      // Road backfill removed.
     }
 
     function resizeFogCanvas() {
@@ -2548,6 +2598,98 @@
       }
       routeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       return { width: rect.width, height: rect.height };
+    }
+
+    function resizeRadarCanvas() {
+      const rect = mapStage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.floor(rect.width * dpr));
+      const h = Math.max(1, Math.floor(rect.height * dpr));
+      if (radarCanvas.width !== w || radarCanvas.height !== h) {
+        radarCanvas.width = w;
+        radarCanvas.height = h;
+      }
+      radarCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { width: rect.width, height: rect.height };
+    }
+
+    let radarSweepAngle = 0;
+    let radarAnimLast = 0;
+    function isRadarNpc(npc) { return npc?.mode === 'radar' || npc?.type === 'radar'; }
+    function drawRadarOverlay(nowMs) {
+      if (!map) return;
+      const { width, height } = resizeRadarCanvas();
+      radarCtx.save();
+      radarCtx.setTransform(1, 0, 0, 1, 0, 0);
+      radarCtx.clearRect(0, 0, radarCanvas.width, radarCanvas.height);
+      radarCtx.restore();
+
+      const radars = (npcs || []).filter(isRadarNpc);
+      if (!radars.length) return;
+
+      if (typeof nowMs === 'number') {
+        if (!radarAnimLast) radarAnimLast = nowMs;
+        const dt = Math.min(0.05, (nowMs - radarAnimLast) / 1000);
+        radarAnimLast = nowMs;
+        radarSweepAngle = (radarSweepAngle + dt * 1.2) % (Math.PI * 2); // spin speed
+      }
+
+      for (const npc of radars) {
+        const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const p = map.project([lon, lat]);
+        const r = metersToPixelsAt(lat, 500); // 500m range
+        if (p.x < -r - 50 || p.y < -r - 50 || p.x > width + r + 50 || p.y > height + r + 50) continue;
+
+        // range circle
+        radarCtx.save();
+        radarCtx.beginPath();
+        radarCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        radarCtx.fillStyle = 'rgba(60, 255, 140, 0.05)';
+        radarCtx.fill();
+        radarCtx.strokeStyle = 'rgba(90, 255, 160, 0.65)';
+        radarCtx.lineWidth = 1.5;
+        radarCtx.stroke();
+
+        // center dot
+        radarCtx.beginPath();
+        radarCtx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+        radarCtx.fillStyle = 'rgba(120,255,170,0.9)';
+        radarCtx.fill();
+
+        // spinning sweep line
+        const x2 = p.x + Math.cos(radarSweepAngle) * r;
+        const y2 = p.y + Math.sin(radarSweepAngle) * r;
+        radarCtx.beginPath();
+        radarCtx.moveTo(p.x, p.y);
+        radarCtx.lineTo(x2, y2);
+        radarCtx.strokeStyle = 'rgba(120, 255, 170, 0.95)';
+        radarCtx.lineWidth = 2;
+        radarCtx.stroke();
+
+        // faint sweep trail
+        for (let i = 1; i <= 8; i++) {
+          const a = radarSweepAngle - i * 0.06;
+          const tx = p.x + Math.cos(a) * r;
+          const ty = p.y + Math.sin(a) * r;
+          radarCtx.beginPath();
+          radarCtx.moveTo(p.x, p.y);
+          radarCtx.lineTo(tx, ty);
+          radarCtx.strokeStyle = `rgba(120,255,170,${0.12 - i * 0.012})`;
+          radarCtx.lineWidth = 2;
+          radarCtx.stroke();
+        }
+        radarCtx.restore();
+      }
+    }
+
+    function startRadarAnimation() {
+      function frame(now) {
+        drawRadarOverlay(now);
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
     }
 
     function drawRouteOverlay() {
@@ -2734,13 +2876,14 @@
       fogCtx.fillStyle = 'rgba(0,0,0,0.96)';
       fogCtx.fillRect(0, 0, width, height);
 
-      // 2) explored areas (partially revealed, darker than LOS so player line-of-sight is clearer)
+      // 2) explored areas (revealed on map, but NO current line of sight): heavy dark tint.
+      // This is intentionally different from unexplored (which stays almost fully black).
       fogCtx.globalCompositeOperation = 'destination-out';
       for (const pt of exploredPoints) {
         const p = map.project([pt.lon, pt.lat]);
         if (p.x < -300 || p.y < -300 || p.x > width + 300 || p.y > height + 300) continue;
         const r = metersToPixelsAt(pt.lat, EXPLORED_RADIUS_M);
-        fogCtx.fillStyle = 'rgba(0,0,0,0.50)'; // removes 50% of black => explored area (darker than LOS)
+        fogCtx.fillStyle = 'rgba(0,0,0,0.22)'; // removes a little black => heavy tint (darker than before), but not as black as unexplored
         fogCtx.beginPath();
         fogCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
         fogCtx.fill();
@@ -2951,6 +3094,22 @@
     function makeNpcMarkerEl(npc) {
       const isJammer = npc.mode === 'jammer' || npc.type === 'jammer';
       const isSnatcher = npc.mode === 'snatcher' || npc.type === 'snatcher';
+      const isRadar = npc.mode === 'radar' || npc.type === 'radar';
+
+      if (isRadar) {
+        const el = document.createElement('div');
+        el.className = 'npc-marker radar';
+        el.textContent = '📶';
+        el.title = npc.name || 'Radar';
+        el.style.width = '24px';
+        el.style.height = '24px';
+        el.style.background = '#1f6a3a';
+        el.style.borderColor = '#9ff0bf';
+        el.style.color = '#fff';
+        el.style.fontSize = '14px';
+        el.style.pointerEvents = 'auto';
+        return el;
+      }
 
       if (isJammer || isSnatcher) {
         // Use the icon itself as the marker element (stable anchor). Labels are absolute children.
@@ -3102,12 +3261,22 @@
     let gameOver = false;
     let lastPlayerPos = null;
     let suppressHostileDronesFromSim = false;
+    let suppressHostileDronesManual = true; // default OFF (suppressed)
     function areHostileDronesSuppressed() {
       const dialogActive = !!(getActiveDialogNpc && getActiveDialogNpc() && getActiveDialogNpc().dialogActive);
-      return dialogActive || !!suppressHostileDronesFromSim;
+      return dialogActive || !!suppressHostileDronesFromSim || !!suppressHostileDronesManual;
     }
     function applyHostileDroneSuppression() {
       if (areHostileDronesSuppressed()) clearHostileDrones();
+    }
+    function updateHostileDroneToggleButton() {
+      const btn = document.getElementById('hostileDroneToggleBtn');
+      if (!btn) return;
+      btn.textContent = suppressHostileDronesManual ? 'Hostile drones: OFF' : 'Hostile drones: ON';
+      btn.setAttribute('aria-pressed', suppressHostileDronesManual ? 'true' : 'false');
+      btn.style.borderColor = suppressHostileDronesManual ? '#d66' : '#2f676f';
+      btn.style.background = suppressHostileDronesManual ? '#4a1f1f' : '#16353a';
+      btn.style.color = suppressHostileDronesManual ? '#ffd6d6' : '#e7f3ef';
     }
 
     function makeHostileDroneEl(d) {
@@ -3239,6 +3408,7 @@
     }
 
     async function restartGame() {
+      if (isEscortMode()) { location.reload(); return; }
       try { await fetch('/api/revealed-map/clear', { method: 'POST' }); } catch {}
       exploredPoints.length = 0;
       exploredCells.clear();
@@ -3454,6 +3624,7 @@
     }
 
     async function loadNpcs() {
+      if (isEscortMode()) { npcs = []; try { renderNpcs(); } catch {} return; }
       try {
         const res = await fetch('/api/map-objects/npcs');
         const data = await res.json();
@@ -3502,12 +3673,22 @@
         const world = worldFootprints.find(w => (droneSim.worldPath && w.path === droneSim.worldPath) || (droneSim.worldName && w.name === droneSim.worldName));
         if (world && world.footprint && !pointInPolygon(destLon, destLat, world.footprint)) return false;
       }
+
+      // 1) Try local cached road network first (no API call)
+      const startNode = nearestRoadNode(player.lat, player.lon);
+      const goalNode = nearestRoadNode(destLat, destLon);
+      if (startNode && goalNode && startNode.dist < 80 && goalNode.dist < 80) {
+        const path = astar(startNode.key, goalNode.key);
+        if (path) return true;
+      }
+
+      // 2) Fall back to OSRM route/v1 API
       const start = `${player.lon},${player.lat}`;
       const end = `${destLon},${destLat}`;
       const base = osrmUrl.replace(/\/$/, '');
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=false&geometries=geojson`
-        : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
+        : `${base}/route/v1/foot/${start};${end}?overview=false&geojson`;
       try {
         const res = await fetchWithTimeout(url, {}, 5000);
         if (!res.ok) return false;
@@ -3555,6 +3736,24 @@
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=full&geometries=geojson`
         : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
+      // 1) Try local cached road network first (no API call)
+      const startNode = nearestRoadNode(player.lat, player.lon);
+      const goalNode = nearestRoadNode(destLat, destLon);
+      if (startNode && goalNode && startNode.dist < 80 && goalNode.dist < 80) {
+        const keys = astar(startNode.key, goalNode.key);
+        if (keys) {
+          const coords = pathCoordsFromKeys(keys);
+          const fullCoords = [[player.lon, player.lat], ...coords, [destLon, destLat]];
+          drawRoute(fullCoords);
+          animateAlongRoute(fullCoords);
+          setStatus('Moving…');
+          setHint('Player is moving to the destination (cached roads).');
+          addPlayerLog(`Route found via cached roads (${fullCoords.length} points). Player moving.`, 'good');
+          return;
+        }
+      }
+
+      // 2) Fall back to OSRM route/v1 API
       addPlayerLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
       setStatus('Calculating route…');
       const res = await fetchWithTimeout(url, {}, 8000);
@@ -3755,6 +3954,7 @@
         try { renderPlayer(); } catch (e) { console.warn(e); }
         try { renderStoryNpcs(); } catch (e) { console.warn(e); }
         try { renderDroneMarker(); } catch (e) { console.warn(e); }
+        // road backfill removed
         try { drawFog(); } catch (e) { console.warn(e); }
         try { drawRouteOverlay(); } catch (e) { console.warn(e); }
       });
@@ -3771,57 +3971,14 @@
         const destLat = e.lngLat.lat;
         const destLon = e.lngLat.lng;
 
-        if (pendingNpcSpawnType) {
-          const type = pendingNpcSpawnType;
-          let placeLat = destLat;
-          let placeLon = destLon;
-          // Snap to nearest road (same snap principle as player/movement targeting).
-          try {
-            const snapped = await snapToRoad(destLat, destLon);
-            if (snapped && Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) {
-              placeLat = snapped.lat;
-              placeLon = snapped.lon;
-            }
-          } catch {}
-
-          pendingNpcSpawnType = '';
-          clearNpcSpawnPreview();
-          const spawnNpcSelectEl = document.getElementById('spawnNpcSelect');
-          if (spawnNpcSelectEl) spawnNpcSelectEl.value = '';
-          try { updateCancelSpawnBtn(); } catch {}
-          try {
-            const npcPayload = { name: type === 'jammer' ? 'Jammer' : type, lat: placeLat, lon: placeLon, mode: type };
-            const res = await fetch('/api/map-objects/npcs', {
-              method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload)
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
-            const prevById = new Map(npcs.map(n => [n.id, n]));
-            npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
-            for (const npc of npcs) {
-              const prev = prevById.get(npc.id);
-              if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
-              if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
-              if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
-              if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
-              if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
-              if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
-                if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
-                if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
-              }
-            }
-            renderNpcs();
-            addLog(`Spawned ${npcPayload.name} at ${placeLat.toFixed(5)}, ${placeLon.toFixed(5)}.`, 'good');
-            if (autonomousDrone) {
-              const jammed = checkAutonomousDroneJammerProximity();
-              if (!jammed) renderAutonomousDrone();
-            }
-          } catch (err) {
-            console.error(err);
-            addLog(`NPC spawn failed: ${err.message}`, 'warn');
+        if (isEscortMode()) {
+          if (escortMode === 'attacker') {
+            const atk = getSelectedEscortAttackDrone();
+            if (atk) { flyEscortAttackDroneTo(atk, destLat, destLon); return; }
           }
-          return;
+          // fall through to normal player movement for both roles
         }
+
 
         if (autonomousDrone?.selected) {
           // Waypoint creation mode
@@ -4213,6 +4370,344 @@
       event.stopImmediatePropagation();
     }, true);
 
+    function escortMeters(lat1, lon1, lat2, lon2) { return haversineMetersLocal(lat1, lon1, lat2, lon2); }
+
+    function isEscortMode() { return escortMode === 'escorter' || escortMode === 'attacker'; }
+
+    function setEscortBanner(text) {
+      const title = document.getElementById('mapTitle');
+      if (title) title.textContent = text;
+    }
+
+    function renderEscortGoal() {
+      if (!map || escortMode !== 'escorter' || !escortState?.goal) return;
+      const g = escortState.goal;
+      if (!escortGoalMarker) {
+        const el = document.createElement('div');
+        el.style.width = '18px';
+        el.style.height = '18px';
+        el.style.borderRadius = '50%';
+        el.style.background = '#52d17c';
+        el.style.border = '3px solid #d8ffe6';
+        el.style.boxShadow = '0 0 0 3px rgba(82,209,124,.25)';
+        el.title = 'Extraction point';
+        escortGoalMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([g.lon, g.lat]).addTo(map);
+      } else {
+        escortGoalMarker.setLngLat([g.lon, g.lat]);
+      }
+    }
+
+    function renderEscortOther() {
+      if (!map) return;
+      const other = escortState?.other;
+      const visible = !!escortState?.otherVisible && other && Number.isFinite(other.lat) && Number.isFinite(other.lon);
+      if (!visible) {
+        if (escortOtherMarker) { try { escortOtherMarker.remove(); } catch {} escortOtherMarker = null; }
+        return;
+      }
+      if (!escortOtherMarker) {
+        const el = document.createElement('div');
+        el.className = 'player-marker';
+        el.style.background = escortMode === 'escorter' ? '#ff8a5c' : '#4fc3f7';
+        el.style.borderColor = '#fff';
+        el.textContent = escortMode === 'escorter' ? '⚔' : '🏃';
+        el.title = escortMode === 'escorter' ? 'Attacker (visible)' : 'Escort target (visible)';
+        escortOtherMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([other.lon, other.lat]).addTo(map);
+      } else {
+        escortOtherMarker.setLngLat([other.lon, other.lat]);
+      }
+    }
+
+    function renderEscortDrones() {
+      if (!map) return;
+      const drones = Array.isArray(escortState?.attackerDrones) ? escortState.attackerDrones : [];
+      const seen = new Set();
+      for (const d of drones) {
+        if (!d || !d.id || !Number.isFinite(d.lat) || !Number.isFinite(d.lon)) continue;
+        seen.add(d.id);
+        let marker = escortDroneMarkers.get(d.id);
+        if (!marker) {
+          const el = document.createElement('div');
+          el.style.width = '22px'; el.style.height = '22px'; el.style.borderRadius = '50%';
+          el.style.background = '#c62828'; el.style.border = '2px solid #ffb3b3';
+          el.style.display = 'flex'; el.style.alignItems = 'center'; el.style.justifyContent = 'center';
+          el.style.fontSize = '12px'; el.style.boxShadow = '0 0 0 2px rgba(255,80,80,.25)';
+          el.textContent = '✈';
+          el.title = 'Attacker drone';
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([d.lon, d.lat]).addTo(map);
+          escortDroneMarkers.set(d.id, marker);
+        } else {
+          marker.setLngLat([d.lon, d.lat]);
+        }
+      }
+      for (const [id, marker] of escortDroneMarkers.entries()) {
+        if (!seen.has(id)) { try { marker.remove(); } catch {} escortDroneMarkers.delete(id); }
+      }
+    }
+
+    function showEscortGameOver(winner) {
+      if (gameOver) return;
+      gameOver = true;
+      try { if (moveAnimation) cancelAnimationFrame(moveAnimation); } catch {}
+      moveAnimation = null;
+      clearRoute();
+      const overlay = document.getElementById('gameOverOverlay');
+      if (overlay) {
+        overlay.style.display = 'flex';
+        const title = overlay.querySelector('div[style*="font-size:34px"]');
+        const msg = overlay.querySelector('div[style*="margin-top:10px"]');
+        if (winner === 'escorter') {
+          if (title) { title.textContent = 'ESCORTER WON'; title.style.color = '#7ee0a3'; }
+          if (msg) msg.textContent = escortMode === 'escorter' ? 'You reached the extraction point safely.' : 'The escort reached the extraction point.';
+        } else if (winner === 'attacker') {
+          if (title) { title.textContent = 'ATTACKER WON'; title.style.color = '#ff8a8a'; }
+          if (msg) msg.textContent = escortMode === 'attacker' ? 'Your drone hit the target.' : 'You were hit by an attacker drone.';
+        } else {
+          if (title) { title.textContent = 'GAME OVER'; title.style.color = '#ff8a8a'; }
+          if (msg) msg.textContent = 'Game over.';
+        }
+        const restart = document.getElementById('restartGameBtn');
+        if (restart) restart.textContent = 'Close';
+      }
+      setStatus(winner === 'escorter' ? 'Escorter won' : (winner === 'attacker' ? 'Attacker won' : 'Game over'));
+    }
+
+    async function postEscortState() {
+      if (!isEscortMode() || !player) return;
+      try {
+        const payload = { role: escortMode, lat: player.lat, lon: player.lon };
+        if (escortMode === 'attacker') {
+          payload.attackerDrones = escortAttackDrones.map((d) => ({ id: d.id, lat: d.lat, lon: d.lon, heading: d.heading || 0 }));
+        }
+        const res = await fetch('/api/escort/state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+        const data = await res.json().catch(() => null);
+        if (data && !data.error) {
+          escortState = data;
+          renderEscortOther();
+          renderEscortDrones();
+          if (data.status && data.status !== 'active') showEscortGameOver(data.winner);
+        }
+      } catch {}
+    }
+
+    async function pollEscortState() {
+      if (!isEscortMode()) return;
+      try {
+        const res = await fetch('/api/escort/state');
+        const data = await res.json().catch(() => null);
+        if (data && !data.error) {
+          escortState = data;
+          renderEscortOther();
+          renderEscortDrones();
+          renderEscortGoal();
+          if (data.status && data.status !== 'active') showEscortGameOver(data.winner);
+        }
+      } catch {}
+    }
+
+    function startEscortLoops() {
+      if (escortPollTimer) clearInterval(escortPollTimer);
+      if (escortPostTimer) clearInterval(escortPostTimer);
+      escortPollTimer = setInterval(() => { void pollEscortState(); }, 1000);
+      escortPostTimer = setInterval(() => { void postEscortState(); }, 1000);
+      void pollEscortState();
+      void postEscortState();
+    }
+
+    function updateEscortHud() {
+      if (!isEscortMode()) return;
+      if (escortMode === 'escorter') {
+        setHint('Escort mode: reach the green extraction point. Avoid attacker drones. You are only visible when in line of sight.');
+        setEscortBanner('Escort mode: ESCORTER');
+      } else {
+        setHint('Attacker mode: select your player and click Fly drone to spawn red drones (max 4). Fly a drone into the escorter to win.');
+        setEscortBanner('Escort mode: ATTACKER');
+        updateFlyDroneButton();
+      }
+    }
+
+    function canSpawnEscortAttackDrone() {
+      return escortMode === 'attacker' && escortAttackDrones.length < 4 && !!player;
+    }
+
+    function spawnEscortAttackDrone() {
+      if (!canSpawnEscortAttackDrone()) {
+        if (escortMode === 'attacker' && escortAttackDrones.length >= 4) addLog('Max 4 attacker drones already spawned.', 'warn');
+        return;
+      }
+      const id = `atk-drone-${escortAttackDrones.length + 1}-${Date.now().toString(36).slice(-4)}`;
+      const d = {
+        id,
+        lat: player.lat,
+        lon: player.lon,
+        heading: 0,
+        moving: false,
+        target: null,
+        marker: null,
+        selected: false,
+        _anim: null,
+      };
+      escortAttackDrones.push(d);
+      renderEscortAttackDrones();
+      addLog(`Red drone spawned (${escortAttackDrones.length}/4): ${id}`, 'good');
+      setHint('Red drone spawned. Click the drone to select it, then click the map to fly it. Hit the escorter to win.');
+      void postEscortState();
+      updateFlyDroneButton();
+    }
+
+    function makeEscortAttackDroneEl(d) {
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.alignItems = 'center';
+      wrap.style.gap = '2px';
+      wrap.style.pointerEvents = 'auto';
+
+      const el = document.createElement('div');
+      el.className = 'auto-drone-icon';
+      el.style.width = '26px'; el.style.height = '26px'; el.style.borderRadius = '50%';
+      el.style.background = d.selected ? '#c0392b' : '#7a1f1f';
+      el.style.border = d.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
+      el.style.display = 'flex'; el.style.alignItems = 'center'; el.style.justifyContent = 'center';
+      el.style.fontSize = '14px'; el.style.cursor = 'pointer';
+      el.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+      el.textContent = '🚁';
+      el.title = 'Red drone (click to select)';
+
+      const label = document.createElement('div');
+      label.className = 'auto-drone-state';
+      label.style.fontSize = '9px';
+      label.style.lineHeight = '1';
+      label.style.padding = '2px 4px';
+      label.style.borderRadius = '999px';
+      label.style.background = 'rgba(30,10,10,.88)';
+      label.style.border = '1px solid #7a3a3a';
+      label.style.color = '#ffd2d2';
+      label.style.whiteSpace = 'nowrap';
+      label.textContent = d.moving ? 'flying' : 'grounded';
+
+      wrap.appendChild(el);
+      wrap.appendChild(label);
+      wrap.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        for (const other of escortAttackDrones) other.selected = (other.id === d.id) ? !other.selected : false;
+        if (player) player.selected = false;
+        updatePlayerMarker();
+        renderEscortAttackDrones();
+        addLog(d.selected ? `Selected ${d.id}. Click map to fly it.` : `Deselected ${d.id}.`);
+      });
+      return wrap;
+    }
+
+    function renderEscortAttackDrones() {
+      if (!map) return;
+      for (const d of escortAttackDrones) {
+        if (!d.marker) {
+          d.marker = new maplibregl.Marker({ element: makeEscortAttackDroneEl(d), anchor: 'center' }).setLngLat([d.lon, d.lat]).addTo(map);
+        } else {
+          d.marker.setLngLat([d.lon, d.lat]);
+          const root = d.marker.getElement();
+          if (root) {
+            const icon = root.querySelector('.auto-drone-icon') || root;
+            icon.style.background = d.selected ? '#c0392b' : '#7a1f1f';
+            icon.style.border = d.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
+            icon.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+            const state = root.querySelector('.auto-drone-state');
+            if (state) {
+              state.textContent = d.moving ? 'flying' : 'grounded';
+              state.style.color = d.moving ? '#b8ffcc' : '#ffd2d2';
+              state.style.borderColor = d.moving ? '#5fbf7a' : '#7a3a3a';
+              state.style.background = d.moving ? 'rgba(10,40,20,.88)' : 'rgba(30,10,10,.88)';
+            }
+          }
+        }
+      }
+    }
+
+    function getSelectedEscortAttackDrone() {
+      return escortAttackDrones.find((d) => d.selected) || null;
+    }
+
+    function flyEscortAttackDroneTo(drone, destLat, destLon) {
+      if (!drone) return;
+      if (drone._anim) { cancelAnimationFrame(drone._anim); drone._anim = null; }
+      const start = [drone.lon, drone.lat];
+      const end = [destLon, destLat];
+      const totalDist = haversine(start[1], start[0], end[1], end[0]);
+      drone.moving = true;
+      try { drawRoute([start, end]); } catch {}
+      renderEscortAttackDrones();
+      const speed = 20; // same as normal autonomous drone
+      const startMs = performance.now();
+      const step = (now) => {
+        if (!escortAttackDrones.includes(drone) || gameOver) return;
+        const t = Math.min(1, ((now - startMs) / 1000 * speed) / Math.max(totalDist, 0.1));
+        drone.lon = start[0] + (end[0] - start[0]) * t;
+        drone.lat = start[1] + (end[1] - start[1]) * t;
+        renderEscortAttackDrones();
+        // Server enforces actual win; post state periodically.
+        if (t >= 1) {
+          drone.lon = end[0]; drone.lat = end[1];
+          drone.moving = false;
+          drone._anim = null;
+          renderEscortAttackDrones();
+          try { clearRoute(); } catch {}
+          addLog(`${drone.id} arrived at ${drone.lat.toFixed(5)}, ${drone.lon.toFixed(5)}.`);
+          void postEscortState();
+          return;
+        }
+        drone._anim = requestAnimationFrame(step);
+      };
+      if (!Number.isFinite(totalDist) || totalDist < 0.5) {
+        drone.moving = false;
+        renderEscortAttackDrones();
+        try { clearRoute(); } catch {}
+        return;
+      }
+      drone._anim = requestAnimationFrame(step);
+      addLog(`${drone.id} flying to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'warn');
+    }
+
+    async function startEscortGameMode() {
+      try {
+        const res = await fetch('/api/escort/config');
+        const data = await res.json();
+        if (!data || !data.active || !data.mode) return false;
+        escortMode = data.mode;
+        escortState = data;
+        locationModal.style.display = 'none';
+        // fixed spawns
+        const spawn = (escortMode === 'escorter') ? (data.escortStart || { lat: 60.17069, lon: 24.93922 }) : (data.self || { lat: 60.17069, lon: 24.9419 });
+        const goal = data.goal || { lat: 60.17974, lon: 25.03398 };
+        player = { lat: Number(spawn.lat), lon: Number(spawn.lon), selected: false, marker: null };
+        ensureMap(player.lat, player.lon);
+        renderPlayer();
+        renderEscortGoal();
+        addWorldFootprints();
+        maybeAddExploredPoint(player.lat, player.lon);
+        // NO story NPCs, NO loadNpcs in escort mode
+        setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
+        drawFog();
+        drawRouteOverlay();
+        updateExploredStat();
+        updateFlyDroneButton();
+        updateEscortHud();
+        startEscortLoops();
+        setStatus(escortMode === 'escorter' ? 'Escort mode: reach extraction point' : 'Attacker mode: stop the escort');
+        addLog(`Escort mode started as ${escortMode.toUpperCase()}.`, 'good');
+        if (escortMode === 'escorter') {
+          addLog(`Goal: reach ${Number(goal.lat).toFixed(5)}, ${Number(goal.lon).toFixed(5)}.`, 'warn');
+        } else {
+          addLog('Spawn up to 4 red drones and fly them into the escorter.', 'warn');
+          addLog(`Escorter start: ${60.17069.toFixed(5)}, ${24.93922.toFixed(5)}`, 'warn');
+        }
+        return true;
+      } catch (e) {
+        console.warn('Escort init failed', e);
+        return false;
+      }
+    }
+
     async function startAt(lat, lon) {
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
         throw new Error('Enter valid latitude and longitude.');
@@ -4330,15 +4825,54 @@
       setHint('Object placement cancelled.');
       addLog('Object placement cancelled.');
     });
-    if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', () => {
-      pendingNpcSpawnType = String(spawnNpcSelect.value || '');
+    const hostileDroneToggleBtn = document.getElementById('hostileDroneToggleBtn');
+    if (hostileDroneToggleBtn) hostileDroneToggleBtn.addEventListener('click', () => {
+      suppressHostileDronesManual = !suppressHostileDronesManual;
+      updateHostileDroneToggleButton();
+      applyHostileDroneSuppression(); // same behavior as NPC dialog suppression: despawn existing + block new spawns
+      addLog(suppressHostileDronesManual ? 'Hostile drones disabled.' : 'Hostile drones enabled.', 'warn');
+    });
+    updateHostileDroneToggleButton();
+    applyHostileDroneSuppression();
+    if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', async () => {
+      const type = String(spawnNpcSelect.value || '');
+      spawnNpcSelect.value = '';
+      pendingNpcSpawnType = '';
       clearNpcSpawnPreview();
       updateCancelSpawnBtn();
-      if (pendingNpcSpawnType) {
-        setHint(`Spawn object mode: click on the map to place ${pendingNpcSpawnType}.`);
-        addLog(`Spawn object mode: ${pendingNpcSpawnType}. Click map to place.`, 'warn');
-      } else {
-        setHint('Object spawn mode cleared.');
+      if (!type) return;
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
+        setHint('Place/select player first to spawn an object.');
+        addLog('Cannot spawn object: no player location.', 'warn');
+        return;
+      }
+      try {
+        const npcPayload = { name: type === 'jammer' ? 'Jammer' : (type === 'snatcher' ? 'Snatcher' : (type === 'radar' ? 'Radar' : type)), lat: player.lat, lon: player.lon, mode: type };
+        const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to spawn object');
+        const prevById = new Map(npcs.map(n => [n.id, n]));
+        npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
+        for (const npc of npcs) {
+          const prev = prevById.get(npc.id);
+          if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
+          if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
+          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
+          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
+          if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
+          if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
+            if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
+            if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+          }
+        }
+        renderNpcs();
+        startNpcWander();
+        addLog(`${npcPayload.name} spawned at player location.`, 'good');
+        setHint(`${npcPayload.name} spawned at player location.`);
+      } catch (err) {
+        console.error(err);
+        addLog(`Failed to spawn object: ${err.message}`, 'warn');
+        setHint(`Failed to spawn object: ${err.message}`);
       }
     });
 
@@ -4421,6 +4955,12 @@
 
     flyDroneBtn.addEventListener('click', async () => {
       const mode = flyDroneBtn.dataset.mode || '';
+      if (mode === 'escort') {
+        if (escortMode !== 'attacker') return;
+        if (!player || !player.selected) { addLog('Select your player first, then click Fly drone.', 'warn'); return; }
+        spawnEscortAttackDrone();
+        return;
+      }
       if (mode === 'auto') {
         if (!player) return;
         if (autonomousDrone) return;
@@ -4482,6 +5022,37 @@
       } finally {
         flyDroneBtn.disabled = false;
         updateFlyDroneButton();
+      }
+    });
+
+    const modalEscortBtn = document.getElementById('modalEscortBtn');
+    if (modalEscortBtn) modalEscortBtn.addEventListener('click', async () => {
+      setModalError('');
+      modalEscortBtn.disabled = true;
+      modalEscortBtn.textContent = 'Starting escort game...';
+      try {
+        const res = await fetch('/api/escort/create', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to start escort game');
+        const box = document.getElementById('escortLinks');
+        if (box) {
+          box.style.display = 'block';
+          const escUrl = data.escorter?.url || '';
+          const atkUrl = data.attacker?.url || '';
+          box.innerHTML = `
+            <div style="font-weight:700;color:#d8efe6;margin-bottom:6px;">Escort session ready</div>
+            <div style="margin-bottom:8px;">Open one link yourself, share the other with the second player on the same local network.</div>
+            <div style="margin:6px 0;"><strong>Start escorting (escorter):</strong> <a href="${escUrl}" target="_blank" style="color:#7ee0a3;">${escUrl}</a></div>
+            <div style="margin:6px 0;"><strong>Prevent escort (attacker):</strong> <a href="${atkUrl}" target="_blank" style="color:#ffb38a;">${atkUrl}</a></div>
+            <div style="margin-top:8px;color:#8fa7a0;font-size:12px;">Escorter spawns at 60.17069, 24.93922. Goal: 60.17974, 25.03398. Attacker spawns 200m away and can launch 4 red drones.</div>
+          `;
+        }
+        addLog(`Escort game created. Escorter: ${data.escorter?.url} Attacker: ${data.attacker?.url}`, 'good');
+      } catch (e) {
+        setModalError(e.message || String(e));
+      } finally {
+        modalEscortBtn.disabled = false;
+        modalEscortBtn.textContent = 'Start an escort game';
       }
     });
 
@@ -4850,13 +5421,22 @@
         if (cfg && cfg.osrmUrl) osrmUrl = cfg.osrmUrl;
       } catch {}
       await loadWorldFootprints();
-      await loadRevealedMap();
-      window.addEventListener('beforeunload', () => { void flushRevealedMap(); });
-      document.addEventListener('visibilitychange', () => { if (document.hidden) void flushRevealedMap(); });
-      // Don't auto-request geolocation without user gesture in modal; modal provides buttons.
-      addLog('SMDR console online.');
-      addLog('Waiting for player start location...');
-      setStatus('Choose location to start');
+      startRadarAnimation();
+      const escortStarted = await startEscortGameMode();
+      if (!escortStarted) {
+        await loadRevealedMap();
+        // Fetch road geometry for already-explored areas (e.g. after page reload
+        // or after loading a saved revealed map) so yellow road lines appear.
+        // road backfill removed
+        window.addEventListener('beforeunload', () => { void flushRevealedMap(); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) void flushRevealedMap(); });
+        // Don't auto-request geolocation without user gesture in modal; modal provides buttons.
+        addLog('SMDR console online.');
+        addLog('Waiting for player start location...');
+        setStatus('Choose location to start');
+      } else {
+        addLog('Escort session active. No NPCs will be spawned.');
+      }
     }
 
     boot();
