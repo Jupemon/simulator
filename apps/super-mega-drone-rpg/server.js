@@ -541,8 +541,12 @@ async function readJsonBody(req) {
   return JSON.parse(body || '{}');
 }
 
-function revealedMapFile() {
-  return path.join(config.revealedMapDir, 'revealed_map.json');
+function safeEntityId(raw) {
+  const id = String(raw || 'player').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 120) || 'player';
+  return id;
+}
+function revealedMapFile(entityId = 'player') {
+  return path.join(config.revealedMapDir, `revealed_map_${safeEntityId(entityId)}.json`);
 }
 
 function normalizeNpc(input) {
@@ -582,13 +586,40 @@ function saveNpcs(data) {
   renameSync(tmp, file);
 }
 
-function loadRevealedMap() {
+function loadRevealedMap(entityId = 'player') {
   try {
-    const file = revealedMapFile();
-    if (!existsSync(file)) return { points: [] };
+    const file = revealedMapFile(entityId);
+    if (!existsSync(file)) return { entityId: safeEntityId(entityId), points: [] };
     const data = JSON.parse(readFileSync(file, 'utf8'));
     const points = Array.isArray(data.points) ? data.points
       .map((p) => ({ lat: Number(p.lat), lon: Number(p.lon) }))
+      .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180)
+      : [];
+    return { entityId: safeEntityId(entityId), points };
+  } catch {
+    return { entityId: safeEntityId(entityId), points: [] };
+  }
+}
+
+function saveRevealedMap(points, entityId = 'player') {
+  mkdirSync(config.revealedMapDir, { recursive: true });
+  const file = revealedMapFile(entityId);
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, entityId: safeEntityId(entityId), updatedAt: new Date().toISOString(), points }, null, 2));
+  renameSync(tmp, file);
+}
+
+function playerTrailFile() {
+  return path.join(config.mapObjectsDir, 'player_trail.json');
+}
+
+function loadPlayerTrail() {
+  try {
+    const file = playerTrailFile();
+    if (!existsSync(file)) return { points: [] };
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const points = Array.isArray(data.points) ? data.points
+      .map((p) => ({ lat: Number(p.lat), lon: Number(p.lon), t: Number(p.t) || null, heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null }))
       .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180)
       : [];
     return { points };
@@ -597,12 +628,28 @@ function loadRevealedMap() {
   }
 }
 
-function saveRevealedMap(points) {
-  mkdirSync(config.revealedMapDir, { recursive: true });
-  const file = revealedMapFile();
+function savePlayerTrail(points) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = playerTrailFile();
   const tmp = file + '.tmp';
   writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), points }, null, 2));
   renameSync(tmp, file);
+}
+
+function mergeTrailPoints(existing, incoming, minMeters = 2) {
+  const out = existing.slice();
+  for (const p of incoming) {
+    const lat = Number(p.lat), lon = Number(p.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const last = out[out.length - 1];
+    if (last) {
+      const d = haversineMeters(last.lat, last.lon, lat, lon);
+      if (d < minMeters) continue;
+    }
+    out.push({ lat, lon, t: Number(p.t) || Date.now(), heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null });
+    if (out.length > 20000) out.shift();
+  }
+  return out;
 }
 
 function mergeRevealedPoints(existing, incoming, minMeters = 10) {
@@ -1404,8 +1451,25 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message, worlds: [] });
       }
     }
+    if (req.method === 'GET' && url.pathname === '/api/player-trail') {
+      return sendJson(res, 200, loadPlayerTrail());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/player-trail') {
+      try {
+        const payload = await readJsonBody(req);
+        const incoming = Array.isArray(payload.points) ? payload.points : [];
+        const current = loadPlayerTrail().points;
+        const merged = mergeTrailPoints(current, incoming, 2);
+        savePlayerTrail(merged);
+        return sendJson(res, 200, { ok: true, count: merged.length });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/revealed-map') {
-      const data = loadRevealedMap();
+      const entityId = String(url.searchParams.get('entity') || 'player');
+      const data = loadRevealedMap(entityId);
       return sendJson(res, 200, data);
     }
     if (req.method === 'GET' && url.pathname === '/api/map-objects/npcs') {
@@ -1450,19 +1514,22 @@ const { server, protocol } = await createWebServer({
     if (req.method === 'POST' && url.pathname === '/api/revealed-map') {
       try {
         const payload = await readJsonBody(req);
+        const entityId = String(payload.entity || 'player');
         const incoming = Array.isArray(payload.points) ? payload.points : [];
-        const current = loadRevealedMap().points;
+        const current = loadRevealedMap(entityId).points;
         const merged = mergeRevealedPoints(current, incoming, 10);
-        saveRevealedMap(merged);
-        return sendJson(res, 200, { ok: true, count: merged.length });
+        saveRevealedMap(merged, entityId);
+        return sendJson(res, 200, { ok: true, entityId: safeEntityId(entityId), count: merged.length });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }
     }
     if (req.method === 'POST' && url.pathname === '/api/revealed-map/clear') {
       try {
-        saveRevealedMap([]);
-        return sendJson(res, 200, { ok: true, count: 0 });
+        const payload = await readJsonBody(req).catch(() => ({}));
+        const entityId = String(payload.entity || url.searchParams.get('entity') || 'player');
+        saveRevealedMap([], entityId);
+        return sendJson(res, 200, { ok: true, entityId: safeEntityId(entityId), count: 0 });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }

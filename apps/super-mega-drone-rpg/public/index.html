@@ -165,6 +165,12 @@
             <option value="guesser">Guesser</option>
           </select>
         </label>
+        <label>Drone spawner
+          <select id="droneSpawnerSelect" style="min-width:160px;">
+            <option value="">Select drone…</option>
+            <option value="tracker">Tracker drone</option>
+          </select>
+        </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
         <button id="hostileDroneToggleBtn" type="button" aria-pressed="false">Hostile drones: ON</button>
         <button id="dronePanicBtn" type="button" style="background:#5a1f1f;border-color:#c66;color:#ffe1e1;">Drone panic</button>
@@ -420,13 +426,42 @@
     let pendingGenerateMarker = null;
     let selectedWorldPath = '';
 
-    // Fog of war / exploration (also used as store currency)
-    const exploredPoints = []; // {lat, lon}
-    const LOS_RADIUS_M = 120;      // fully visible around player
+    // Fog of war / exploration (per-entity)
+    const playerId = (() => { try { const k='smdr.player.id'; let v=localStorage.getItem(k); if(!v){v='player_'+Math.random().toString(36).slice(2,10); localStorage.setItem(k,v);} return v; } catch { return 'player_local'; }})();
+    let exploredPoints = []; // active entity's revealed points
+    const LOS_RADIUS_M = 120;      // fully visible around player/drone
     const EXPLORED_RADIUS_M = 120; // remembered explored area
     const EXPLORE_SAMPLE_M = 25;
     let unsavedExploredPoints = [];
     let revealedSaveTimer = null;
+    const revealedMapsByEntity = new Map(); // entityId -> {points,cells,unsaved}
+    let activeRevealedEntityId = `player:${playerId}`;
+    function currentRevealedEntityId() {
+      if (player?.selected) return `player:${playerId}`;
+      if (autonomousDrone?.selected) return `drone:${autonomousDrone.id}`;
+      const util = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
+      if (util) return `drone:${util.id}`;
+      if (droneConsoleSelected && droneSim?.droneId) return `drone:${droneSim.droneId}`;
+      return activeRevealedEntityId || `player:${playerId}`;
+    }
+    function getRevealedStore(entityId) {
+      const id = String(entityId || `player:${playerId}`);
+      let store = revealedMapsByEntity.get(id);
+      if (!store) { store = { points: [], cells: new Set(), unsaved: [] }; revealedMapsByEntity.set(id, store); }
+      return store;
+    }
+    function setActiveRevealedEntity(entityId) {
+      activeRevealedEntityId = String(entityId || `player:${playerId}`);
+      const store = getRevealedStore(activeRevealedEntityId);
+      exploredPoints = store.points;
+      exploredCells = store.cells;
+      unsavedExploredPoints = store.unsaved;
+    }
+
+    // Player trail (saved to file; only shown in special conditions)
+    const playerTrail = []; // {lat, lon, t}
+    let unsavedTrailPoints = [];
+    let trailSaveTimer = null;
 
     // Story NPCs / quests
     const npcDialogBubble = () => document.getElementById('npcDialogBubble');
@@ -1988,8 +2023,13 @@
         moving: false,
         marker: null,
         selected: true,
+        ownerPlayerId: playerId,
       };
-      if (player) player.selected = false;
+      if (player) {
+        player.selected = false;
+        player.spawnedDroneIds = Array.isArray(player.spawnedDroneIds) ? player.spawnedDroneIds : [];
+        if (!player.spawnedDroneIds.includes(autonomousDrone.id)) player.spawnedDroneIds.push(autonomousDrone.id);
+      }
       droneConsoleSelected = false;
       updatePlayerMarker();
       renderDroneMarkers();
@@ -2033,7 +2073,7 @@
         autonomousDrone.moving = false;
         renderAutonomousDrone();
         if (!autonomousDrone.takeover) {
-          maybeAddExploredPoint(autonomousDrone.lat, autonomousDrone.lon);
+          maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
         }
         if (!(opts.onArrive && !opts.isReturn && !opts.isTakeover)) {
           clearRoute();
@@ -2075,7 +2115,7 @@
         if (autonomousDrone.takeover && !opts.isTakeover) return;
         renderAutonomousDrone();
         if (!autonomousDrone.takeover) {
-          maybeAddExploredPoint(autonomousDrone.lat, autonomousDrone.lon);
+          maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
         }
         // keep route line from current position to destination
         updateRouteLine([[autonomousDrone.lon, autonomousDrone.lat], end]);
@@ -2505,41 +2545,111 @@
       return meters / metersPerPixel;
     }
 
-    async function loadRevealedMap() {
+    async function loadRevealedMap(entityId = currentRevealedEntityId()) {
       try {
-        const res = await fetch('/api/revealed-map', { cache: 'no-store' });
+        const id = String(entityId || `player:${playerId}`);
+        const res = await fetch(`/api/revealed-map?entity=${encodeURIComponent(id)}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         const points = Array.isArray(data.points) ? data.points : [];
+        const store = getRevealedStore(id);
+        store.points.length = 0; store.cells.clear(); store.unsaved.length = 0;
         for (const p of points) {
           const lat = Number(p.lat), lon = Number(p.lon);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
           const key = exploredCellKey(lat, lon);
-          if (exploredCells.has(key)) continue;
-          exploredCells.add(key);
-          exploredPoints.push({ lat, lon });
+          if (store.cells.has(key)) continue;
+          store.cells.add(key);
+          store.points.push({ lat, lon });
         }
-        if (exploredPoints.length) addLog(`Loaded ${exploredPoints.length} revealed map points.`);
+        store._loaded = true;
+        if (id === activeRevealedEntityId) setActiveRevealedEntity(id);
+        if (store.points.length) addLog(`Loaded ${store.points.length} revealed map points (${id}).`);
         updateExploredStat();
       } catch (e) {
         console.warn('Failed to load revealed map', e);
       }
     }
 
+    async function switchRevealedEntity(entityId) {
+      const id = String(entityId || `player:${playerId}`);
+      const store = getRevealedStore(id);
+      if (!store._loaded) await loadRevealedMap(id);
+      setActiveRevealedEntity(id);
+      drawFog();
+      drawRouteOverlay();
+      updateExploredStat();
+    }
+
     async function flushRevealedMap() {
       if (!unsavedExploredPoints.length) return;
+      const entityId = activeRevealedEntityId;
       const batch = unsavedExploredPoints.splice(0, unsavedExploredPoints.length);
       try {
         await fetch('/api/revealed-map', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ points: batch })
+          body: JSON.stringify({ entity: entityId, points: batch })
         });
       } catch (e) {
         // put back for retry (best effort)
         unsavedExploredPoints.unshift(...batch);
         console.warn('Failed to save revealed map', e);
       }
+    }
+
+    async function loadPlayerTrail() {
+      try {
+        const res = await fetch('/api/player-trail', { cache: 'no-store' });
+        const data = await res.json();
+        const points = Array.isArray(data.points) ? data.points : [];
+        playerTrail.length = 0;
+        for (const p of points) {
+          const lat = Number(p.lat), lon = Number(p.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          playerTrail.push({ lat, lon, t: Number(p.t) || null, heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null });
+        }
+        if (playerTrail.length) addLog(`Loaded ${playerTrail.length} player trail points.`);
+      } catch (e) {
+        console.warn('Failed to load player trail', e);
+      }
+    }
+    async function flushPlayerTrail() {
+      if (!unsavedTrailPoints.length) return;
+      const batch = unsavedTrailPoints.splice(0, unsavedTrailPoints.length);
+      try {
+        await fetch('/api/player-trail', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ points: batch })
+        });
+      } catch (e) {
+        unsavedTrailPoints.unshift(...batch);
+        console.warn('Failed to save player trail', e);
+      }
+    }
+    function scheduleTrailSave() {
+      if (trailSaveTimer) return;
+      trailSaveTimer = setTimeout(async () => { trailSaveTimer = null; await flushPlayerTrail(); }, 3000);
+    }
+    function maybeAddTrailPoint(lat, lon) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const last = playerTrail[playerTrail.length - 1];
+      let heading = null;
+      if (last) {
+        const d = haversineMetersLocal(lat, lon, last.lat, last.lon);
+        if (d < 2) return;
+        const toRad = (v) => v * Math.PI / 180;
+        const toDeg = (v) => v * 180 / Math.PI;
+        const dLon = toRad(lon - last.lon);
+        const y = Math.sin(dLon) * Math.cos(toRad(lat));
+        const x = Math.cos(toRad(last.lat)) * Math.sin(toRad(lat)) - Math.sin(toRad(last.lat)) * Math.cos(toRad(lat)) * Math.cos(dLon);
+        heading = (toDeg(Math.atan2(y, x)) + 360) % 360;
+      }
+      const pt = { lat, lon, t: Date.now(), heading };
+      playerTrail.push(pt);
+      unsavedTrailPoints.push(pt);
+      if (playerTrail.length > 20000) playerTrail.shift();
+      scheduleTrailSave();
     }
 
     function scheduleRevealSave() {
@@ -2550,7 +2660,7 @@
       }, 3000);
     }
 
-    const exploredCells = new Set();
+    // exploredCells is managed by per-entity revealed map store
     function exploredCellKey(lat, lon) {
       // ~25m grid cell dedupe so revisiting explored territory doesn't increase count
       const mPerDegLat = 111320;
@@ -2606,22 +2716,47 @@
       addLog(`Map of Oulu revealed (${added} cells).`, 'good');
     }
 
+    function scheduleEntityRevealSave(entityId) {
+      const store = getRevealedStore(entityId);
+      if (store._saveTimer) return;
+      store._saveTimer = setTimeout(async () => {
+        store._saveTimer = null;
+        if (!store.unsaved.length) return;
+        const batch = store.unsaved.splice(0, store.unsaved.length);
+        try {
+          await fetch('/api/revealed-map', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ entity: entityId, points: batch }) });
+        } catch (e) { store.unsaved.unshift(...batch); }
+      }, 3000);
+    }
     function maybeAddExploredPoint(lat, lon) {
+      return maybeAddExploredPointForEntity(activeRevealedEntityId, lat, lon);
+    }
+    function maybeAddExploredPointForEntity(entityId, lat, lon) {
+      const id = String(entityId || activeRevealedEntityId);
+      const store = getRevealedStore(id);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
       const key = exploredCellKey(lat, lon);
-      if (exploredCells.has(key)) return;
-      exploredCells.add(key);
+      if (store.cells.has(key)) return false;
+      store.cells.add(key);
       const pt = { lat, lon };
-      exploredPoints.push(pt);
-      unsavedExploredPoints.push(pt);
-      if (exploredPoints.length > 10000) {
-        exploredPoints.shift();
-        rebuildExploredCells();
+      store.points.push(pt);
+      store.unsaved.push(pt);
+      if (store.points.length > 10000) {
+        store.points.shift();
+        store.cells.clear();
+        for (const p of store.points) store.cells.add(exploredCellKey(p.lat, p.lon));
       }
-      updateExploredStat();
-      scheduleRevealSave();
-      renderQuestLog();
-      checkQuestCompletion();
-      // Road backfill removed.
+      if (id === activeRevealedEntityId) {
+        // globals already reference this store
+        updateExploredStat();
+        scheduleRevealSave();
+        renderQuestLog();
+        checkQuestCompletion();
+        drawFog();
+      } else {
+        scheduleEntityRevealSave(id);
+      }
+      return true;
     }
 
     function resizeFogCanvas() {
@@ -2676,7 +2811,8 @@
       radarCtx.restore();
 
       const radars = (npcs || []).filter(isRadarNpc);
-      if (!radars.length) { radarTrail.length = 0; return; }
+      const trackerDrones = (typeof utilityDrones !== 'undefined' ? utilityDrones : []).filter(d => d && d.type === 'tracker' && Number.isFinite(d.lat) && Number.isFinite(d.lon));
+      if (!radars.length) { radarTrail.length = 0; }
 
       if (typeof nowMs === 'number') {
         if (!radarAnimLast) radarAnimLast = nowMs;
@@ -2691,6 +2827,8 @@
           if (radarTrail[i].age > 0.45) radarTrail.splice(i, 1); // brief moment
         }
       }
+
+      if (!radars.length && !trackerDrones.length) return;
 
       for (const npc of radars) {
         const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
@@ -2740,6 +2878,73 @@
         radarCtx.lineWidth = 2;
         radarCtx.stroke();
 
+        radarCtx.restore();
+      }
+
+      // Tracker drones: green 500m circle + reveal walked player trail inside circle
+      for (const d of trackerDrones) {
+        const p = map.project([d.lon, d.lat]);
+        const r = metersToPixelsAt(d.lat, 500);
+        if (p.x < -r - 50 || p.y < -r - 50 || p.x > width + r + 50 || p.y > height + r + 50) continue;
+        radarCtx.save();
+        radarCtx.beginPath();
+        radarCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        radarCtx.fillStyle = 'rgba(80, 255, 140, 0.06)';
+        radarCtx.fill();
+        radarCtx.strokeStyle = 'rgba(120, 255, 170, 0.75)';
+        radarCtx.lineWidth = 1.8;
+        radarCtx.stroke();
+        radarCtx.restore();
+      }
+
+      if (trackerDrones.length && playerTrail.length > 1) {
+        radarCtx.save();
+        // Clip to union of all tracker circles
+        radarCtx.beginPath();
+        for (const d of trackerDrones) {
+          const p = map.project([d.lon, d.lat]);
+          const r = metersToPixelsAt(d.lat, 500);
+          radarCtx.moveTo(p.x + r, p.y);
+          radarCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        }
+        radarCtx.clip();
+
+        radarCtx.beginPath();
+        let started = false;
+        for (let i = 0; i < playerTrail.length; i++) {
+          const pt = playerTrail[i];
+          if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+          const p = map.project([pt.lon, pt.lat]);
+          if (!started) { radarCtx.moveTo(p.x, p.y); started = true; }
+          else radarCtx.lineTo(p.x, p.y);
+        }
+        radarCtx.strokeStyle = 'rgba(120, 255, 170, 0.95)';
+        radarCtx.lineWidth = 2.5;
+        radarCtx.lineJoin = 'round';
+        radarCtx.lineCap = 'round';
+        radarCtx.stroke();
+
+        // Direction arrows (show walked direction)
+        for (let i = 0; i < playerTrail.length; i++) {
+          const pt = playerTrail[i];
+          if (!Number.isFinite(pt.heading)) continue;
+          // draw every ~8 points to avoid clutter
+          if (i % 8 !== 0) continue;
+          const p = map.project([pt.lon, pt.lat]);
+          const ang = (pt.heading - 90) * Math.PI / 180; // screen angle
+          const size = 11;
+          radarCtx.save();
+          radarCtx.translate(p.x, p.y);
+          radarCtx.rotate(ang);
+          radarCtx.beginPath();
+          radarCtx.moveTo(size, 0);
+          radarCtx.lineTo(-size * 0.6, -size * 0.5);
+          radarCtx.lineTo(-size * 0.6, size * 0.5);
+          radarCtx.closePath();
+          radarCtx.fillStyle = 'rgba(180,255,210,0.95)';
+          radarCtx.fill();
+          radarCtx.restore();
+        }
         radarCtx.restore();
       }
     }
@@ -2949,10 +3154,20 @@
         fogCtx.fill();
       }
 
-      // 3) current line of sight (fully revealed)
-      if (player) {
-        const p = map.project([player.lon, player.lat]);
-        const r = metersToPixelsAt(player.lat, LOS_RADIUS_M);
+      // 3) current line of sight (fully revealed) for active actor
+      const visionActors = [];
+      if (player?.selected) visionActors.push({ lat: player.lat, lon: player.lon });
+      else {
+        const util = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
+        if (util) visionActors.push({ lat: util.lat, lon: util.lon });
+        else if (autonomousDrone?.selected) visionActors.push({ lat: autonomousDrone.lat, lon: autonomousDrone.lon });
+        else if (droneConsoleSelected && droneSim?.droneId && Number.isFinite(droneSim.lat) && Number.isFinite(droneSim.lon)) visionActors.push({ lat: droneSim.lat, lon: droneSim.lon });
+        else if (player) visionActors.push({ lat: player.lat, lon: player.lon });
+      }
+      for (const a of visionActors) {
+        if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+        const p = map.project([a.lon, a.lat]);
+        const r = metersToPixelsAt(a.lat, LOS_RADIUS_M);
         fogCtx.fillStyle = 'rgba(0,0,0,1)';
         fogCtx.beginPath();
         fogCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -2976,12 +3191,14 @@
     function getActiveConsoleMode() {
       if (player?.selected) return { kind: 'player' };
       if (autonomousDrone?.selected) return { kind: 'auto-drone', droneId: autonomousDrone.id };
+      const util = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
+      if (util) return { kind: 'utility-drone', droneId: util.id };
       if (droneConsoleSelected && droneSim?.droneId) return { kind: 'drone', droneId: droneSim.droneId };
       return { kind: 'general' };
     }
     function getConsoleBuffer(mode = getActiveConsoleMode()) {
       if (mode.kind === 'player') return consoleBuffers.player;
-      if (mode.kind === 'drone') {
+      if (mode.kind === 'drone' || mode.kind === 'utility-drone' || mode.kind === 'auto-drone') {
         const id = mode.droneId || 'unknown';
         if (!consoleBuffers.drones.has(id)) consoleBuffers.drones.set(id, []);
         return consoleBuffers.drones.get(id);
@@ -2992,6 +3209,8 @@
       return `[${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}:${String(date.getSeconds()).padStart(2,'0')}]`;
     }
     function renderConsole() {
+      const desiredEntity = (typeof currentRevealedEntityId === 'function') ? currentRevealedEntityId() : activeRevealedEntityId;
+      if (desiredEntity !== activeRevealedEntityId) { void switchRevealedEntity(desiredEntity); }
       const mode = getActiveConsoleMode();
       const items = getConsoleBuffer(mode);
       consoleLog.innerHTML = '';
@@ -3036,6 +3255,11 @@
       } else if (mode.kind === 'auto-drone') {
         if (titleEl) titleEl.textContent = `Autonomous Drone (${mode.droneId})`;
         if (statusEl2) statusEl2.textContent = 'Autonomous';
+        if (input) { input.disabled = true; input.placeholder = ''; }
+        if (sendBtn) sendBtn.disabled = true;
+      } else if (mode.kind === 'utility-drone') {
+        if (titleEl) titleEl.textContent = `Tracker Drone (${mode.droneId})`;
+        if (statusEl2) statusEl2.textContent = 'Utility';
         if (input) { input.disabled = true; input.placeholder = ''; }
         if (sendBtn) sendBtn.disabled = true;
       } else if (mode.kind === 'drone') {
@@ -3901,7 +4125,8 @@
           const lastPt = coords[coords.length - 1];
           player.lon = lastPt[0]; player.lat = lastPt[1];
           renderPlayer();
-          maybeAddExploredPoint(player.lat, player.lon);
+          maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
+          maybeAddTrailPoint(player.lat, player.lon);
           clearRoute();
           drawFog();
           updateFlyDroneButton();
@@ -3931,7 +4156,8 @@
             player.lon = seg.a[0] + (seg.b[0] - seg.a[0]) * t;
             player.lat = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
             renderPlayer();
-            maybeAddExploredPoint(player.lat, player.lon);
+            maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
+            maybeAddTrailPoint(player.lat, player.lon);
             // Keep route line from current player position to destination (remaining path)
             const remainingCoords = [[player.lon, player.lat], seg.b, ...coords.slice(seg.index + 2)];
             updateRouteLine(remainingCoords);
@@ -4083,6 +4309,14 @@
           // fall through to normal player movement for both roles
         }
 
+        const util = getSelectedUtilityDrone();
+        if (util) {
+          util.selected = false;
+          renderUtilityDrones();
+          try { flyUtilityDroneTo(util, destLat, destLon); } catch (err) { console.error(err); addLog(`Drone route failed: ${err.message}`, 'warn'); }
+          renderConsole();
+          return;
+        }
 
         if (autonomousDrone?.selected) {
           // Waypoint creation mode
@@ -4728,6 +4962,110 @@
       }
     }
 
+    const utilityDrones = []; // {id,type,lat,lon,moving,selected,marker,_anim}
+    function getSelectedUtilityDrone() { return utilityDrones.find(d => d.selected) || null; }
+    function makeUtilityDroneEl(d) {
+      const wrap = document.createElement('div');
+      wrap.style.display='flex'; wrap.style.flexDirection='column'; wrap.style.alignItems='center'; wrap.style.gap='2px'; wrap.style.pointerEvents='auto';
+      const el = document.createElement('div');
+      el.className='auto-drone-icon';
+      el.style.width='26px'; el.style.height='26px'; el.style.borderRadius='50%';
+      el.style.background = d.selected ? '#2ecc71' : '#1f7a4a';
+      el.style.border = d.selected ? '2px solid #d8ffe8' : '2px solid #9be7b8';
+      el.style.display='flex'; el.style.alignItems='center'; el.style.justifyContent='center';
+      el.style.fontSize='14px'; el.style.cursor='pointer'; el.textContent='🛰';
+      el.title = 'Tracker drone (click to select)';
+      const label = document.createElement('div');
+      label.className='auto-drone-state';
+      label.style.fontSize='9px'; label.style.lineHeight='1'; label.style.padding='2px 4px'; label.style.borderRadius='999px';
+      label.style.background='rgba(10,40,20,.88)'; label.style.border='1px solid #5fbf7a'; label.style.color='#b8ffcc'; label.style.whiteSpace='nowrap';
+      label.textContent = d.moving ? 'flying' : 'grounded';
+      wrap.appendChild(el); wrap.appendChild(label);
+      wrap.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        for (const other of utilityDrones) other.selected = (other.id === d.id) ? !other.selected : false;
+        if (autonomousDrone) { autonomousDrone.selected = false; try { renderAutonomousDrone(); } catch {} }
+        for (const atk of escortAttackDrones) atk.selected = false;
+        if (player) player.selected = false;
+        droneConsoleSelected = false;
+        updatePlayerMarker();
+        renderUtilityDrones();
+        renderEscortAttackDrones();
+        renderConsole();
+        addLog(d.selected ? `Selected ${d.id}. Click map to fly it.` : `Deselected ${d.id}.`);
+      });
+      return wrap;
+    }
+    function renderUtilityDrones() {
+      if (!map) return;
+      for (const d of utilityDrones) {
+        if (!d.marker) {
+          d.marker = new maplibregl.Marker({ element: makeUtilityDroneEl(d), anchor:'center' }).setLngLat([d.lon,d.lat]).addTo(map);
+        } else {
+          d.marker.setLngLat([d.lon,d.lat]);
+          const root = d.marker.getElement();
+          if (root) {
+            const icon = root.querySelector('.auto-drone-icon') || root.firstChild;
+            if (icon) { icon.style.background = d.selected ? '#2ecc71' : '#1f7a4a'; icon.style.border = d.selected ? '2px solid #d8ffe8' : '2px solid #9be7b8'; }
+            const label = root.querySelector('.auto-drone-state');
+            if (label) { label.textContent = d.moving ? 'flying' : 'grounded'; label.style.color = d.moving ? '#b8ffcc' : '#ffd2d2'; }
+          }
+        }
+      }
+    }
+    function flyUtilityDroneTo(drone, destLat, destLon) {
+      if (!drone) return;
+      if (drone._anim) { cancelAnimationFrame(drone._anim); drone._anim = null; }
+      const start=[drone.lon,drone.lat], end=[destLon,destLat];
+      const totalDist = haversine(start[1],start[0],end[1],end[0]);
+      drone.moving = true; try { drawRoute([start,end]); } catch {} renderUtilityDrones();
+      const speed = 20; const startMs = performance.now();
+      const step = (now) => {
+        if (!utilityDrones.includes(drone) || gameOver) return;
+        const t = Math.min(1, ((now-startMs)/1000*speed)/Math.max(totalDist,0.1));
+        drone.lon = start[0] + (end[0]-start[0])*t;
+        drone.lat = start[1] + (end[1]-start[1])*t;
+        renderUtilityDrones();
+        maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
+        const remainingCoords = [[drone.lon, drone.lat], end];
+        try { updateRouteLine(remainingCoords); } catch {}
+        if (t>=1) {
+          drone.lon=end[0]; drone.lat=end[1];
+          drone.moving=false; drone._anim=null;
+          renderUtilityDrones();
+          maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
+          try{clearRoute();}catch{}
+          addLog(`${drone.id} arrived.`);
+          return;
+        }
+        drone._anim = requestAnimationFrame(step);
+      };
+      if (!Number.isFinite(totalDist) || totalDist < 0.5) { drone.moving=false; renderUtilityDrones(); try{clearRoute();}catch{} return; }
+      drone._anim = requestAnimationFrame(step);
+      addLog(`${drone.id} flying to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'warn');
+    }
+    function spawnUtilityDrone(type) {
+      if (!player) { addLog('No player location.', 'warn'); return; }
+      const n = utilityDrones.filter(d => d.type === type).length + 1;
+      const id = `${type}-drone-${n}`;
+      const d = { id, type, lat: player.lat, lon: player.lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: playerId };
+      for (const o of utilityDrones) o.selected = false;
+      if (autonomousDrone) { autonomousDrone.selected = false; try { renderAutonomousDrone(); } catch {} }
+      if (player) {
+        player.selected = false;
+        player.spawnedDroneIds = Array.isArray(player.spawnedDroneIds) ? player.spawnedDroneIds : [];
+        player.spawnedDroneIds.push(id);
+      }
+      updatePlayerMarker();
+      utilityDrones.push(d);
+      renderUtilityDrones();
+      // initialize revealed map store for this drone
+      getRevealedStore(`drone:${id}`);
+      void switchRevealedEntity(`drone:${id}`);
+      addLog(`${id} spawned at player location.`, 'good');
+      setHint('Tracker drone spawned. Select it and click map to move it. Its 500m circle reveals walked trail.');
+    }
+
     function getSelectedEscortAttackDrone() {
       return escortAttackDrones.find((d) => d.selected) || null;
     }
@@ -4859,7 +5197,8 @@
       ensureMap(spawnPos.lat, spawnPos.lon);
       renderPlayer();
       addWorldFootprints();
-      maybeAddExploredPoint(spawnPos.lat, spawnPos.lon);
+      maybeAddExploredPointForEntity(`player:${playerId}`, spawnPos.lat, spawnPos.lon);
+      maybeAddTrailPoint(spawnPos.lat, spawnPos.lon);
       // Automatic NPC spawning removed (use NPC spawner dropdown).
       setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
       drawFog();
@@ -5113,6 +5452,15 @@
         addLog(`Failed to spawn NPC: ${err.message}`, 'warn');
         setHint(`Failed to spawn NPC: ${err.message}`);
       }
+    });
+
+    const droneSpawnerSelect = document.getElementById('droneSpawnerSelect');
+    if (droneSpawnerSelect) droneSpawnerSelect.addEventListener('change', () => {
+      const type = String(droneSpawnerSelect.value || '');
+      droneSpawnerSelect.value = '';
+      if (!type) return;
+      if (type === 'tracker') spawnUtilityDrone('tracker');
+      else addLog(`Unknown drone type: ${type}`, 'warn');
     });
 
     document.getElementById('worldSelect').addEventListener('change', async (e) => {
@@ -5692,16 +6040,15 @@
       const escortStarted = await startEscortGameMode();
       if (!escortStarted) {
         await loadRevealedMap();
-        // Fetch road geometry for already-explored areas (e.g. after page reload
-        // or after loading a saved revealed map) so yellow road lines appear.
-        // road backfill removed
-        window.addEventListener('beforeunload', () => { void flushRevealedMap(); });
-        document.addEventListener('visibilitychange', () => { if (document.hidden) void flushRevealedMap(); });
+        await loadPlayerTrail();
+        window.addEventListener('beforeunload', () => { void flushRevealedMap(); void flushPlayerTrail(); });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) { void flushRevealedMap(); void flushPlayerTrail(); } });
         // Don't auto-request geolocation without user gesture in modal; modal provides buttons.
         addLog('SMDR console online.');
         addLog('Waiting for player start location...');
         setStatus('Choose location to start');
       } else {
+        await loadPlayerTrail();
         addLog('Escort session active. No NPCs will be spawned.');
       }
     }
