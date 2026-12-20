@@ -153,8 +153,21 @@
             <option value="radar">Radar</option>
           </select>
         </label>
+        <label>NPC spawner
+          <select id="npcSpawnerSelect" style="min-width:170px;">
+            <option value="">Select NPC…</option>
+            <option value="npc_stand">NPC (stand)</option>
+            <option value="npc_wander">NPC (wander)</option>
+            <option value="starter">Guide (starter)</option>
+            <option value="traveller">Traveller</option>
+            <option value="yellow_guide">Yellow guide</option>
+            <option value="man_in_suit">Man in a suit</option>
+            <option value="guesser">Guesser</option>
+          </select>
+        </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
         <button id="hostileDroneToggleBtn" type="button" aria-pressed="false">Hostile drones: ON</button>
+        <button id="dronePanicBtn" type="button" style="background:#5a1f1f;border-color:#c66;color:#ffe1e1;">Drone panic</button>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
@@ -171,6 +184,7 @@
           <button id="autoWaypointBtn" class="overlay-ui" type="button" style="display:none;top:224px;right:52px;background:rgba(70,30,30,.95);border-color:#ff7b7b;color:#ffe1e1;font-weight:800;z-index:12;max-width:240px;">Create waypoints</button>
           <div id="droneLockHint" class="overlay-ui" style="display:none;top:270px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
           <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
+          <div id="playerDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#4fc3f7;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
             <img id="videoFeed" alt="Drone video feed" />
@@ -974,7 +988,31 @@
       addLog(`Quest declined: ${npc.quest?.title || 'quest'}`);
     }
 
+    let playerBubbleTimer = null;
+    function showPlayerBubble(text) {
+      const bubble = document.getElementById('playerDialogBubble');
+      if (!bubble || !map || !player || !String(text || '').trim()) return;
+      bubble.textContent = String(text).slice(0, 240);
+      bubble.style.display = 'block';
+      const p = map.project([player.lon, player.lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+      if (playerBubbleTimer) clearTimeout(playerBubbleTimer);
+      playerBubbleTimer = setTimeout(() => {
+        bubble.style.display = 'none';
+        playerBubbleTimer = null;
+      }, 3000);
+    }
+    function updatePlayerBubblePosition() {
+      const bubble = document.getElementById('playerDialogBubble');
+      if (!bubble || bubble.style.display === 'none' || !map || !player) return;
+      const p = map.project([player.lon, player.lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+    }
+
     function updateNpcDialogBubble() {
+      updatePlayerBubblePosition();
       const bubble = npcDialogBubble();
       if (!bubble) return;
       const npc = getActiveDialogNpc();
@@ -1020,9 +1058,21 @@
         const lines = npc._activeDialogLines || npc.dialogLines || [];
         const hint = document.createElement('span');
         hint.className = 'hintline';
-        hint.textContent = npc.dialogIndex < lines.length - 1 ? 'Tap to continue' : 'Tap to close';
-        bubble.appendChild(hint);
-        bubble.onclick = (e) => { e.preventDefault(); e.stopPropagation(); advanceQuestDialog(); };
+        const isGuesserAwaitLine = !!(npc?._guesser && !npc._guesser.solved && (
+          lines[npc.dialogIndex] === 'Can you tell me what city this is?' ||
+          lines[npc.dialogIndex] === "That doesn't seem right, try again"
+        ));
+        if (isGuesserAwaitLine) {
+          npc._guesser.awaitingAnswer = true;
+          hint.textContent = 'Type the city name in console and press Enter';
+          bubble.appendChild(hint);
+          bubble.onclick = null; // wait for console answer
+        } else {
+          if (npc?._guesser) npc._guesser.awaitingAnswer = false;
+          hint.textContent = npc.dialogIndex < lines.length - 1 ? 'Tap to continue' : 'Tap to close';
+          bubble.appendChild(hint);
+          bubble.onclick = (e) => { e.preventDefault(); e.stopPropagation(); advanceQuestDialog(); };
+        }
       }
       bubble.style.display = 'block';
     }
@@ -2615,6 +2665,7 @@
 
     let radarSweepAngle = 0;
     let radarAnimLast = 0;
+    const radarTrail = []; // {angle, age} - fixed-position afterglow where sweep passed
     function isRadarNpc(npc) { return npc?.mode === 'radar' || npc?.type === 'radar'; }
     function drawRadarOverlay(nowMs) {
       if (!map) return;
@@ -2625,13 +2676,20 @@
       radarCtx.restore();
 
       const radars = (npcs || []).filter(isRadarNpc);
-      if (!radars.length) return;
+      if (!radars.length) { radarTrail.length = 0; return; }
 
       if (typeof nowMs === 'number') {
         if (!radarAnimLast) radarAnimLast = nowMs;
         const dt = Math.min(0.05, (nowMs - radarAnimLast) / 1000);
         radarAnimLast = nowMs;
         radarSweepAngle = (radarSweepAngle + dt * 1.2) % (Math.PI * 2); // spin speed
+        // record current sweep position for afterglow
+        radarTrail.push({ angle: radarSweepAngle, age: 0 });
+        // age/fade trail entries (fade out in place)
+        for (let i = radarTrail.length - 1; i >= 0; i--) {
+          radarTrail[i].age += dt;
+          if (radarTrail[i].age > 0.45) radarTrail.splice(i, 1); // brief moment
+        }
       }
 
       for (const npc of radars) {
@@ -2658,7 +2716,21 @@
         radarCtx.fillStyle = 'rgba(120,255,170,0.9)';
         radarCtx.fill();
 
-        // spinning sweep line
+        // afterglow: faint lines stay where the sweep passed, then fade out
+        for (const t of radarTrail) {
+          const alpha = (1 - t.age / 0.45) * 0.35;
+          if (alpha <= 0.01) continue;
+          const tx = p.x + Math.cos(t.angle) * r;
+          const ty = p.y + Math.sin(t.angle) * r;
+          radarCtx.beginPath();
+          radarCtx.moveTo(p.x, p.y);
+          radarCtx.lineTo(tx, ty);
+          radarCtx.strokeStyle = `rgba(120,255,170,${alpha.toFixed(3)})`;
+          radarCtx.lineWidth = 2;
+          radarCtx.stroke();
+        }
+
+        // main spinning sweep line (only moving line)
         const x2 = p.x + Math.cos(radarSweepAngle) * r;
         const y2 = p.y + Math.sin(radarSweepAngle) * r;
         radarCtx.beginPath();
@@ -2668,18 +2740,6 @@
         radarCtx.lineWidth = 2;
         radarCtx.stroke();
 
-        // faint sweep trail
-        for (let i = 1; i <= 8; i++) {
-          const a = radarSweepAngle - i * 0.06;
-          const tx = p.x + Math.cos(a) * r;
-          const ty = p.y + Math.sin(a) * r;
-          radarCtx.beginPath();
-          radarCtx.moveTo(p.x, p.y);
-          radarCtx.lineTo(tx, ty);
-          radarCtx.strokeStyle = `rgba(120,255,170,${0.12 - i * 0.012})`;
-          radarCtx.lineWidth = 2;
-          radarCtx.stroke();
-        }
         radarCtx.restore();
       }
     }
@@ -2971,8 +3031,8 @@
       if (mode.kind === 'player') {
         if (titleEl) titleEl.textContent = 'Player Console';
         if (statusEl2) statusEl2.textContent = 'Player';
-        if (input) { input.disabled = true; input.placeholder = ''; }
-        if (sendBtn) sendBtn.disabled = true;
+        if (input) { input.disabled = false; input.placeholder = 'Type a message...'; }
+        if (sendBtn) sendBtn.disabled = false;
       } else if (mode.kind === 'auto-drone') {
         if (titleEl) titleEl.textContent = `Autonomous Drone (${mode.droneId})`;
         if (statusEl2) statusEl2.textContent = 'Autonomous';
@@ -3379,6 +3439,51 @@
       updateHostileDroneLabel(d);
       hostileDrones.push(d);
       addLog('Hostile drone detected nearby!', 'warn');
+    }
+
+    function spawnHostileDroneAt(lat, lon) {
+      if (!map || !player || gameOver) return null;
+      const d = { id: `hostile_${Date.now()}_${Math.random().toString(36).slice(2,6)}`, lat, lon, speed: 22 };
+      d.marker = new maplibregl.Marker({ element: makeHostileDroneEl(d), anchor: 'center' }).setLngLat([d.lon, d.lat]).addTo(map);
+      updateHostileDroneLabel(d);
+      hostileDrones.push(d);
+      return d;
+    }
+
+    function triggerDronePanic() {
+      if (!map || !player || gameOver) {
+        addLog('Drone panic unavailable (no active player).', 'warn');
+        return;
+      }
+      // Ensure they are not immediately cleared by suppression.
+      suppressHostileDronesManual = false;
+      updateHostileDroneToggleButton();
+
+      const count = 28;
+      const minRadiusM = 140;
+      const maxRadiusM = 320;
+      const slots = Array.from({ length: count }, (_, i) => {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * ((Math.PI * 2 / count) * 0.6);
+        const radiusM = minRadiusM + Math.random() * (maxRadiusM - minRadiusM);
+        return { angle, radiusM };
+      });
+      // Random spawn order so adjacent ring positions don't appear sequentially.
+      for (let i = slots.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [slots[i], slots[j]] = [slots[j], slots[i]];
+      }
+
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        const pos = offsetLatLon(player.lat, player.lon, Math.cos(slot.angle) * slot.radiusM, Math.sin(slot.angle) * slot.radiusM);
+        const delay = (i / count) * 1000; // spawn all within 1 second
+        setTimeout(() => {
+          if (!map || !player || gameOver) return;
+          spawnHostileDroneAt(pos.lat, pos.lon);
+        }, delay);
+      }
+      addLog('Drone panic: spawning 28 hostile drones around player.', 'warn');
+      setHint('Drone panic: 28 hostile drones are converging on you!');
     }
 
     function triggerGameOver() {
@@ -3950,7 +4055,6 @@
       map.addControl(new maplibregl.NavigationControl({ showZoom: false, showCompass: true, visualizePitch: false }), 'top-right');
       map.on('load', () => {
         try { addWorldFootprints(); } catch (e) { console.warn(e); }
-        try { if (player) ensureStoryNpcs(); } catch (e) { console.warn(e); }
         try { renderPlayer(); } catch (e) { console.warn(e); }
         try { renderStoryNpcs(); } catch (e) { console.warn(e); }
         try { renderDroneMarker(); } catch (e) { console.warn(e); }
@@ -4756,14 +4860,13 @@
       renderPlayer();
       addWorldFootprints();
       maybeAddExploredPoint(spawnPos.lat, spawnPos.lon);
-      ensureStoryNpcs();
+      // Automatic NPC spawning removed (use NPC spawner dropdown).
       setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
       drawFog();
       drawRouteOverlay();
       startDronePosePolling();
       updateExploredStat();
       updateFlyDroneButton();
-      loadNpcs();
       setStatus(`Ready (${spawnPos.lat.toFixed(5)}, ${spawnPos.lon.toFixed(5)})`);
       setHint('Player placed. Click the player to select it, then click the map to calculate a route and move.');
       const latInputEl = document.getElementById('latInput');
@@ -4832,6 +4935,10 @@
       applyHostileDroneSuppression(); // same behavior as NPC dialog suppression: despawn existing + block new spawns
       addLog(suppressHostileDronesManual ? 'Hostile drones disabled.' : 'Hostile drones enabled.', 'warn');
     });
+    const dronePanicBtn = document.getElementById('dronePanicBtn');
+    if (dronePanicBtn) dronePanicBtn.addEventListener('click', () => {
+      triggerDronePanic();
+    });
     updateHostileDroneToggleButton();
     applyHostileDroneSuppression();
     if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', async () => {
@@ -4873,6 +4980,138 @@
         console.error(err);
         addLog(`Failed to spawn object: ${err.message}`, 'warn');
         setHint(`Failed to spawn object: ${err.message}`);
+      }
+    });
+
+    const KNOWN_CITIES = [
+      { name: 'Oulu', lat: 65.0121, lon: 25.4651 },
+      { name: 'Helsinki', lat: 60.1699, lon: 24.9384 },
+      { name: 'Espoo', lat: 60.2055, lon: 24.6559 },
+      { name: 'Tampere', lat: 61.4978, lon: 23.7610 },
+      { name: 'Vantaa', lat: 60.2934, lon: 25.0378 },
+      { name: 'Turku', lat: 60.4518, lon: 22.2666 },
+      { name: 'Jyväskylä', lat: 62.2426, lon: 25.7473 },
+      { name: 'Kuopio', lat: 62.8924, lon: 27.6770 },
+      { name: 'Lahti', lat: 60.9827, lon: 25.6615 },
+      { name: 'Pori', lat: 61.4851, lon: 21.7974 },
+      { name: 'Rovaniemi', lat: 66.5039, lon: 25.7294 },
+      { name: 'Vaasa', lat: 63.0951, lon: 21.6165 },
+      { name: 'Seinäjoki', lat: 62.7903, lon: 22.8403 },
+      { name: 'Joensuu', lat: 62.6010, lon: 29.7636 },
+      { name: 'Lappeenranta', lat: 61.0587, lon: 28.1887 },
+      { name: 'Kajaani', lat: 64.2273, lon: 27.7285 },
+      { name: 'Kokkola', lat: 63.8385, lon: 23.1307 },
+      { name: 'Stockholm', lat: 59.3293, lon: 18.0686 },
+      { name: 'Tallinn', lat: 59.4370, lon: 24.7536 },
+      { name: 'Riga', lat: 56.9496, lon: 24.1052 },
+      { name: 'Oslo', lat: 59.9139, lon: 10.7522 },
+      { name: 'Copenhagen', lat: 55.6761, lon: 12.5683 },
+      { name: 'Berlin', lat: 52.5200, lon: 13.4050 },
+      { name: 'London', lat: 51.5074, lon: -0.1278 },
+      { name: 'Paris', lat: 48.8566, lon: 2.3522 },
+      { name: 'New York', lat: 40.7128, lon: -74.0060 },
+      { name: 'Tokyo', lat: 35.6762, lon: 139.6503 },
+    ];
+    function nearestCityName(lat, lon) {
+      let best = KNOWN_CITIES[0];
+      let bestD = Infinity;
+      for (const c of KNOWN_CITIES) {
+        const d = haversineMetersLocal(lat, lon, c.lat, c.lon);
+        if (d < bestD) { bestD = d; best = c; }
+      }
+      return best?.name || 'Unknown';
+    }
+
+    const npcSpawnerSelect = document.getElementById('npcSpawnerSelect');
+    if (npcSpawnerSelect) npcSpawnerSelect.addEventListener('change', async () => {
+      const type = String(npcSpawnerSelect.value || '');
+      npcSpawnerSelect.value = '';
+      if (!type) return;
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
+        setHint('Place/select player first to spawn an NPC.');
+        addLog('Cannot spawn NPC: no player location.', 'warn');
+        return;
+      }
+      const lat = player.lat, lon = player.lon;
+      try {
+        if (type === 'npc_stand' || type === 'npc_wander') {
+          const mode = type === 'npc_wander' ? 'wander' : 'stand';
+          const npcPayload = { name: 'NPC', lat, lon, mode };
+          const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
+          const prevById = new Map(npcs.map(n => [n.id, n]));
+          npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
+          for (const npc of npcs) {
+            const prev = prevById.get(npc.id);
+            if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
+            if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
+          }
+          renderNpcs(); startNpcWander();
+          addLog(`Spawned ${mode} NPC at player location.`, 'good');
+          setHint(`Spawned ${mode} NPC at player location.`);
+          return;
+        }
+
+        const templates = {
+          starter: () => makeStoryNpc({
+            id: 'starter', name: 'Guide', lat, lon,
+            dialogLines: ['Hello, welcome to the world.','You can fly around in the yellow marked areas of the map.','Your Objective is to map out the entire world.','Just select your player, go to the yellow marked area and launch your drone.','Have fun!'],
+            quest: { id:'map_entire_world', title:'Map out the entire world', description:'Reveal the whole world by exploring. No black unexplored areas should remain.', type:'map_entire_world', promptYesNo:false, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['Amazing! You mapped out the entire world.','Every corner is revealed. Great work, explorer!'] }
+          }),
+          traveller: () => makeStoryNpc({
+            id: 'traveller', name: 'Traveller', lat, lon,
+            dialogLines: ['Hello buddy.','I need someone to deliver this package','Could you help me with my problem.','In exchange, i will give you a map of Oulu','What do you say?'],
+            quest: { id:'package_delivery', title:'Package delivery', description:"Deliver the traveller's package.", type:'package_delivery', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, declineDialogLines:['Too bad, see ya!'], acceptDialogLines:['Thanks','I mark his location on your map'], completionDialogLines:['Thanks for delivering the package.'] }
+          }),
+          yellow_guide: () => makeStoryNpc({
+            id: 'yellow_guide', name: 'Surveyor', lat, lon,
+            dialogLines: ['hello','These yellow map areas are simulation areas','You can walk inside the yellow area, and click the fly drone button','Could you explore then entire yellow area for me?','Do you accept this quest?'],
+            quest: { id:'explore_yellow_area', title:'Explore Oulu Market Square', description:'Explore the Oulu Market Square yellow map area until there are no black unexplored areas inside its boundary.', type:'explore_yellow_area', worldName:'Oulu_market_square', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['You explored the entire Oulu Market Square area!','Thank you for your help.'] }
+          }),
+          man_in_suit: () => makeStoryNpc({
+            id: 'man_in_suit', name: 'Man in a suit', lat, lon,
+            dialogLines: ['Hey. I got you this drone, take it, you will need it', 'This place is not safe.']
+          }),
+          guesser: () => {
+            const answer = nearestCityName(lat, lon);
+            const npc = makeStoryNpc({
+              id: 'guesser', name: 'Guesser', lat, lon,
+              dialogLines: ['Hello there!', 'My boss told me to map out the area.', 'Can you tell me what city this is?']
+            });
+            npc._guesser = { answer, awaitingAnswer: false, solved: false };
+            return npc;
+          },
+        };
+        const make = templates[type];
+        if (!make) { addLog(`Unknown NPC type: ${type}`, 'warn'); return; }
+        const existing = getStoryNpc(type);
+        if (existing) {
+          existing.lat = lat; existing.lon = lon; existing.spawned = true;
+          if (type === 'guesser') {
+            existing._guesser = { answer: nearestCityName(lat, lon), awaitingAnswer: false, solved: false };
+            existing._activeDialogLines = null;
+            existing._dialogCloseMode = null;
+            existing.dialogIndex = -1;
+            existing.dialogActive = false;
+            activeDialogNpcId = null;
+          }
+          renderStoryNpcs();
+          addLog(`${existing.name} moved to player location.`, 'good');
+          setHint(`${existing.name} moved to player location.`);
+        } else {
+          const npc = make();
+          npc.spawned = true;
+          storyNpcs.push(npc);
+          renderStoryNpcs();
+          renderQuestLog();
+          addLog(`${npc.name} spawned at player location.`, 'good');
+          setHint(`${npc.name} spawned at player location.`);
+        }
+      } catch (err) {
+        console.error(err);
+        addLog(`Failed to spawn NPC: ${err.message}`, 'warn');
+        setHint(`Failed to spawn NPC: ${err.message}`);
       }
     });
 
@@ -5088,6 +5327,34 @@
       const text = (input?.value || '').trim();
       if (!text) return;
       const mode = getActiveConsoleMode();
+      if (mode.kind === 'player') {
+        addPlayerLog(`You: ${text}`);
+        showPlayerBubble(text);
+        if (input) input.value = '';
+
+        // Guesser NPC answer handling
+        const active = (typeof getActiveDialogNpc === 'function') ? getActiveDialogNpc() : null;
+        const guesserNpc = (active && active._guesser && active._guesser.awaitingAnswer) ? active
+          : (Array.isArray(storyNpcs) ? storyNpcs.find(n => n && n._guesser && n._guesser.awaitingAnswer && n.dialogActive) : null);
+        if (guesserNpc && guesserNpc._guesser && !guesserNpc._guesser.solved) {
+          const answer = String(guesserNpc._guesser.answer || '').trim();
+          const guess = String(text || '').trim();
+          const ok = guess.toLowerCase() === answer.toLowerCase();
+          guesserNpc._guesser.awaitingAnswer = false;
+          if (ok) {
+            guesserNpc._guesser.solved = true;
+            guesserNpc._activeDialogLines = [`${answer}, huh?`, "That's right!"];
+          } else {
+            guesserNpc._activeDialogLines = [`${guess}, huh?`, "That doesn't seem right, try again"];
+          }
+          guesserNpc.dialogIndex = 0;
+          guesserNpc.dialogActive = true;
+          activeDialogNpcId = guesserNpc.id;
+          updateNpcDialogBubble();
+          addLog(`${guesserNpc.name}: ${guesserNpc._activeDialogLines[0]}`);
+        }
+        return;
+      }
       if (mode.kind !== 'drone' || !mode.droneId) {
         addLog('Select a drone to send PX4 shell commands.', 'warn');
         return;
