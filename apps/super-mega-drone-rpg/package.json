@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node clear-player-tracks.mjs && node server.js",
+    "clear-player-tracks": "node clear-player-tracks.mjs"
   },
   "dependencies": {}
 }

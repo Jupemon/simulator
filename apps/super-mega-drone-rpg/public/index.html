@@ -80,6 +80,8 @@
     .waypoint-marker { width:14px; height:14px; border-radius:50%; background:#52d17c; border:2px solid #d8ffe6; box-shadow:0 0 0 2px rgba(82,209,124,.25); }
     .npc-marker { width:24px; height:24px; border-radius:50%; background:#ffd166; border:2px solid #fff2bf; display:flex; align-items:center; justify-content:center; font-size:13px; box-shadow:0 0 0 2px rgba(255,209,102,.2); }
     .npc-marker.wander { background:#7ee0a3; border-color:#d9ffe8; box-shadow:0 0 0 2px rgba(126,224,163,.2); }
+    .npc-hover-name { display:none; position:absolute; left:50%; top:-8px; transform:translate(-50%,-100%); white-space:nowrap; background:rgba(8,24,28,.96); color:#e7f3ef; border:1px solid #3f7a82; border-radius:6px; padding:3px 7px; font-size:11px; font-weight:700; pointer-events:none; z-index:50; box-shadow:0 4px 10px rgba(0,0,0,.35); }
+    .npc-marker:hover .npc-hover-name, .player-marker:hover .npc-hover-name, .drone-marker:hover .npc-hover-name, .quest-npc-marker:hover .npc-hover-name, .auto-drone-wrap:hover .npc-hover-name, .auto-drone-icon:hover .npc-hover-name { display:block; }
     .quest-npc-marker { width:30px; height:30px; border-radius:50%; background:#ffb347; border:2px solid #ffe2a8; display:flex; align-items:center; justify-content:center; font-size:16px; box-shadow:0 0 0 3px rgba(255,179,71,.25); position:relative; }
     .quest-npc-marker::after { content: attr(data-badge); position:absolute; top:-56px; left:50%; transform:translateX(-50%); color:#ffd166; font-weight:900; font-size:60px; line-height:1; text-shadow:0 2px 8px rgba(0,0,0,.9); pointer-events:none; }
     .npc-dialog-bubble { position:absolute; z-index:20; max-width:260px; background:rgba(16,33,38,.97); color:#e7f3ef; border:1px solid #7ee0a3; border-radius:12px; padding:10px 12px; font-size:13px; line-height:1.4; box-shadow:0 8px 24px rgba(0,0,0,.35); cursor:pointer; display:none; transform:translate(-50%, -100%); }
@@ -151,6 +153,8 @@
             <option value="jammer">Jammer</option>
             <option value="snatcher">Snatcher</option>
             <option value="radar">Radar</option>
+            <option value="charging_station">Charging station</option>
+            <option value="drainer">Drainer</option>
           </select>
         </label>
         <label>NPC spawner
@@ -168,12 +172,14 @@
         <label>Drone spawner
           <select id="droneSpawnerSelect" style="min-width:160px;">
             <option value="">Select drone…</option>
+            <option value="drone">Drone</option>
             <option value="tracker">Tracker drone</option>
           </select>
         </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
         <button id="hostileDroneToggleBtn" type="button" aria-pressed="false">Hostile drones: ON</button>
         <button id="dronePanicBtn" type="button" style="background:#5a1f1f;border-color:#c66;color:#ffe1e1;">Drone panic</button>
+        <button id="resetMapBtn" type="button" style="background:#3a2a1a;border-color:#d6a15b;color:#ffe8c9;">Reset map</button>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
@@ -191,6 +197,7 @@
           <div id="droneLockHint" class="overlay-ui" style="display:none;top:270px;right:52px;background:rgba(50,35,10,.94);border:1px solid #b58a2a;color:#ffd166;border-radius:10px;padding:8px 10px;font-size:12px;z-index:12;max-width:240px;text-align:right;"></div>
           <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
           <div id="playerDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#4fc3f7;"></div>
+          <div id="droneDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#ffd166;color:#fff6d6;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
             <img id="videoFeed" alt="Drone video feed" />
@@ -427,7 +434,11 @@
     let selectedWorldPath = '';
 
     // Fog of war / exploration (per-entity)
-    const playerId = (() => { try { const k='smdr.player.id'; let v=localStorage.getItem(k); if(!v){v='player_'+Math.random().toString(36).slice(2,10); localStorage.setItem(k,v);} return v; } catch { return 'player_local'; }})();
+    // Player identity is assigned by server over WebSocket (Player 1, Player 2, ...).
+    let playerId = (() => { try { return localStorage.getItem('smdr.player.id') || ''; } catch { return ''; } })();
+    let playerSessionId = playerId || 'pending_player';
+    let playerNum = null;
+    let playerDisplayName = 'Player';
     let exploredPoints = []; // active entity's revealed points
     const LOS_RADIUS_M = 120;      // fully visible around player/drone
     const EXPLORED_RADIUS_M = 120; // remembered explored area
@@ -1046,8 +1057,43 @@
       bubble.style.top = `${p.y - 24}px`;
     }
 
+    let droneBubbleTimer = null;
+    function getSelectedDroneForBubble() {
+      if (autonomousDrone?.selected) return { lat: autonomousDrone.lat, lon: autonomousDrone.lon };
+      const ud = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
+      if (ud) return { lat: ud.lat, lon: ud.lon };
+      const ea = (typeof getSelectedEscortAttackDrone === 'function') ? getSelectedEscortAttackDrone() : null;
+      if (ea) return { lat: ea.lat, lon: ea.lon };
+      return null;
+    }
+    function showDroneBubble(text) {
+      const bubble = document.getElementById('droneDialogBubble');
+      const target = getSelectedDroneForBubble();
+      if (!bubble || !map || !target || !String(text || '').trim()) return;
+      bubble.textContent = String(text).slice(0, 240);
+      bubble.style.display = 'block';
+      const p = map.project([target.lon, target.lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+      if (droneBubbleTimer) clearTimeout(droneBubbleTimer);
+      droneBubbleTimer = setTimeout(() => {
+        bubble.style.display = 'none';
+        droneBubbleTimer = null;
+      }, 3000);
+    }
+    function updateDroneBubblePosition() {
+      const bubble = document.getElementById('droneDialogBubble');
+      if (!bubble || bubble.style.display === 'none' || !map) return;
+      const target = getSelectedDroneForBubble();
+      if (!target) { bubble.style.display = 'none'; return; }
+      const p = map.project([target.lon, target.lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+    }
+
     function updateNpcDialogBubble() {
       updatePlayerBubblePosition();
+      updateDroneBubblePosition();
       const bubble = npcDialogBubble();
       if (!bubble) return;
       const npc = getActiveDialogNpc();
@@ -1432,6 +1478,7 @@
       if (autonomousDrone.takeoverTimer) { clearInterval(autonomousDrone.takeoverTimer); autonomousDrone.takeoverTimer = null; }
       try { autonomousDrone.marker?.remove?.(); } catch {}
       const id = autonomousDrone.id;
+      try { fetch('/api/game-state/drone/remove', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ id }) }).catch(()=>{}); } catch {}
       autonomousDrone = null;
       pendingAutonomousDronePickup = false;
       autonomousWaypointMode = false;
@@ -1461,6 +1508,28 @@
     const JAMMER_KILL_M = 40;
     const SNATCHER_WARN_M = 120;
     const JAMMER_BATTERY_MAX_SEC = 120;
+    const CHARGING_STATION_RANGE_M = 25;
+    const CHARGING_RATE_PER_SEC = 2;
+    function getChargingStations() {
+      return npcs.filter(n => n && (n.mode === 'charging_station' || n.type === 'charging_station') && Number.isFinite(Number(n.lat)) && Number.isFinite(Number(n.lon)));
+    }
+    function isNearChargingStation(lat, lon, rangeM = CHARGING_STATION_RANGE_M) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+      for (const s of getChargingStations()) {
+        if (haversineMetersLocal(lat, lon, Number(s.lat), Number(s.lon)) <= rangeM) return true;
+      }
+      return false;
+    }
+    function isNearDrainer(lat, lon, rangeM = JAMMER_WARN_M) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+      for (const npc of npcs) {
+        if (!(npc.mode === 'drainer' || npc.type === 'drainer')) continue;
+        const nlat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        const nlon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        if (haversineMetersLocal(lat, lon, nlat, nlon) <= rangeM) return true;
+      }
+      return false;
+    }
 
     function isJammerNpc(npc) { return npc?.mode === 'jammer' || npc?.type === 'jammer'; }
     function isSnatcherNpc(npc) { return npc?.mode === 'snatcher' || npc?.type === 'snatcher'; }
@@ -1476,8 +1545,19 @@
           if (!isJammerNpc(npc) && !isSnatcherNpc(npc)) continue;
           if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
           if (!Number.isFinite(Number(npc.batteryRemainingSec))) { npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC; changed = true; }
+          const maxSec = Number(npc.batteryMaxSec) || JAMMER_BATTERY_MAX_SEC;
+          const nearCharger = isNearChargingStation(Number(npc.lat), Number(npc.lon));
+          if (nearCharger) {
+            const prev = Number(npc.batteryRemainingSec) || 0;
+            const next = Math.min(maxSec, prev + CHARGING_RATE_PER_SEC);
+            if (next !== prev) { npc.batteryRemainingSec = next; changed = true; }
+            continue;
+          }
           if ((npc.batteryRemainingSec || 0) <= 0) continue;
-          npc.batteryRemainingSec = Math.max(0, Number(npc.batteryRemainingSec) - 1);
+          const nlat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+          const nlon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+          const drain = isNearDrainer(nlat, nlon) ? 8 : 1;
+          npc.batteryRemainingSec = Math.max(0, Number(npc.batteryRemainingSec) - drain);
           changed = true;
           if (npc.batteryRemainingSec === 0) {
             const kind = isSnatcherNpc(npc) ? 'Snatcher' : 'Jammer';
@@ -1565,12 +1645,13 @@
       if (autonomousDrone.takeoverTimer) { clearInterval(autonomousDrone.takeoverTimer); autonomousDrone.takeoverTimer = null; }
       try { autonomousDrone.marker?.remove?.(); } catch {}
       const id = autonomousDrone.id;
+      try { fetch('/api/game-state/drone/remove', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ id }) }).catch(()=>{}); } catch {}
+      clearRouteForOwnerKey(`drone:${id}`);
       autonomousDrone = null;
       pendingAutonomousDronePickup = false;
       autonomousWaypointMode = false;
       autonomousWaypoints = [];
       clearAutonomousWaypointMarkers();
-      clearRoute();
       updateFlyDroneButton();
       renderConsole();
       if (reason) addLog(reason, 'warn');
@@ -1659,7 +1740,7 @@
           autonomousWaypointMode = false;
           autonomousWaypoints = [];
           clearAutonomousWaypointMarkers();
-          clearRoute();
+          clearRouteForOwnerKey(`drone:${id}`);
           updateFlyDroneButton();
           renderConsole();
           addLog(`Red drone ${id} crashed by jammer.`, 'warn');
@@ -1785,16 +1866,19 @@
         if (autonomousDrone.selected) {
           if (player) player.selected = false;
           droneConsoleSelected = false;
+          for (const d of utilityDrones) d.selected = false;
+          for (const d of escortAttackDrones) d.selected = false;
         } else {
           autonomousWaypointMode = false;
-          clearAutonomousWaypointMarkers();
-          autonomousWaypoints = [];
           updateAutoWaypointButton();
         }
         updatePlayerMarker();
         renderDroneMarkers();
         renderAutonomousDrone();
+        renderUtilityDrones();
+        renderEscortAttackDrones();
         renderConsole();
+        showRouteForSelectedEntity();
         addDroneLog(autonomousDrone.id, autonomousDrone.selected
           ? 'Autonomous drone selected. Click anywhere on the map to set a destination.'
           : 'Autonomous drone deselected.');
@@ -1819,9 +1903,9 @@
       if (el) {
         const icon = el.classList?.contains('auto-drone-icon') ? el : el.querySelector('.auto-drone-icon');
         if (icon) {
-          icon.style.background = autonomousDrone.selected ? '#c0392b' : '#7a1f1f';
-          icon.style.border = autonomousDrone.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
-          icon.style.boxShadow = autonomousDrone.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+          icon.style.background = autonomousDrone.selected ? '#ffd166' : '#7a1f1f';
+          icon.style.border = autonomousDrone.selected ? '2px solid #fff2b8' : '2px solid #ff9b9b';
+          icon.style.boxShadow = autonomousDrone.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(255,90,90,.18)';
         }
         const state = el.querySelector('.auto-drone-state');
         if (state) {
@@ -1850,6 +1934,7 @@
           else { batt.style.color = '#ffd2d2'; batt.style.borderColor = '#7a3a3a'; }
         }
       }
+      updateDroneBubblePosition();
     }
 
     let autonomousDroneBatteryTimer = null;
@@ -1921,16 +2006,18 @@
         if (!next) {
           clearAutonomousWaypointMarkers();
           autonomousWaypoints = [];
-          clearRoute();
+          clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
           updateAutoWaypointButton();
           addDroneLog(autonomousDrone.id, 'Waypoint path completed.', 'good');
           return;
         }
         const start = [autonomousDrone.lon, autonomousDrone.lat];
         const end = next;
-        drawRoute([start, end, ...queue]);
+        const routeTail = queue.slice();
+        drawRoute([start, end, ...routeTail], `drone:${autonomousDrone.id}`);
         addDroneLog(autonomousDrone.id, `Flying to waypoint (${end[1].toFixed(5)}, ${end[0].toFixed(5)}). ${queue.length} remaining.`, 'good');
         animateAutonomousDroneAlongLine(start, end, {
+          routeTail,
           onArrive: () => {
             // remove reached waypoint marker visually
             autonomousWaypoints = queue.slice();
@@ -1977,17 +2064,81 @@
       stopAutonomousDroneBatteryTimer();
       autonomousDroneBatteryTimer = setInterval(() => {
         if (!autonomousDrone) { stopAutonomousDroneBatteryTimer(); return; }
-        if (autonomousDrone.returning) { updateAutonomousDroneBatteryUi(); return; }
-        autonomousDrone.batteryRemainingSec = Math.max(0, (autonomousDrone.batteryRemainingSec || 0) - 1);
-        updateAutonomousDroneBatteryUi();
-        if (autonomousDrone.batteryRemainingSec <= 0) {
-          triggerAutonomousDroneReturnToLaunch();
+        const nearCharger = isNearChargingStation(autonomousDrone.lat, autonomousDrone.lon);
+        if (nearCharger) {
+          const maxSec = Number(autonomousDrone.batteryMaxSec) || 120;
+          const prev = Number(autonomousDrone.batteryRemainingSec) || 0;
+          autonomousDrone.batteryRemainingSec = Math.min(maxSec, prev + CHARGING_RATE_PER_SEC);
+          if (autonomousDrone._batteryDepleted && autonomousDrone.batteryRemainingSec > 0) {
+            autonomousDrone._batteryDepleted = false;
+            addDroneLog(autonomousDrone.id, 'Battery charging. Drone will accept commands when charged.', 'good');
+          }
+          updateAutonomousDroneBatteryUi();
+          if (autonomousDrone.returning && (autonomousDrone.batteryRemainingSec || 0) > 0 && !autonomousDrone.moving) {
+            autonomousDrone.returning = false;
+          }
+          renderAutonomousDrone();
+          try { drawRouteOverlay(); } catch {}
+          return;
+        }
+        if (autonomousDrone.returnToPlayer) { updateAutonomousDroneBatteryUi(); return; }
+        const maxSec = Number(autonomousDrone.batteryMaxSec) || 120;
+        const nearDrainerNow = isNearDrainer(autonomousDrone.lat, autonomousDrone.lon);
+        if (nearDrainerNow) {
+          const stepPct = maxSec / 100; // 1% per numeric tick
+          const doStep = () => {
+            if (!autonomousDrone || autonomousDrone._batteryDepleted) return;
+            if (isNearChargingStation(autonomousDrone.lat, autonomousDrone.lon)) return;
+            if (autonomousDrone.returnToPlayer) return;
+            autonomousDrone.batteryRemainingSec = Math.max(0, (Number(autonomousDrone.batteryRemainingSec) || 0) - stepPct);
+            updateAutonomousDroneBatteryUi();
+            renderAutonomousDrone();
+            try { drawRouteOverlay(); } catch {}
+            if ((autonomousDrone.batteryRemainingSec || 0) <= 0 && !autonomousDrone._batteryDepleted) {
+              autonomousDrone._batteryDepleted = true;
+              if (autonomousDroneAnim) { cancelAnimationFrame(autonomousDroneAnim); autonomousDroneAnim = null; }
+              autonomousDrone.moving = false;
+              autonomousDrone.returning = false;
+              autonomousDrone.returnToPlayer = false;
+              autonomousWaypointMode = false;
+              clearAutonomousWaypointMarkers();
+              autonomousWaypoints = [];
+              clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
+              updateAutoWaypointButton();
+              renderAutonomousDrone();
+              renderConsole();
+              addDroneLog(autonomousDrone.id, 'Battery depleted. Drone grounded.', 'warn');
+              setHint('Autonomous drone battery depleted. Drone grounded.');
+            }
+          };
+          for (let i = 0; i < 8; i++) setTimeout(doStep, i * 120);
+        } else {
+          autonomousDrone.batteryRemainingSec = Math.max(0, (autonomousDrone.batteryRemainingSec || 0) - 1);
+          updateAutonomousDroneBatteryUi();
+          if (autonomousDrone.batteryRemainingSec <= 0) {
+            if (!autonomousDrone._batteryDepleted) {
+              autonomousDrone._batteryDepleted = true;
+              if (autonomousDroneAnim) { cancelAnimationFrame(autonomousDroneAnim); autonomousDroneAnim = null; }
+              autonomousDrone.moving = false;
+              autonomousDrone.returning = false;
+              autonomousDrone.returnToPlayer = false;
+              autonomousWaypointMode = false;
+              clearAutonomousWaypointMarkers();
+              autonomousWaypoints = [];
+              clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
+              updateAutoWaypointButton();
+              renderAutonomousDrone();
+              renderConsole();
+              addDroneLog(autonomousDrone.id, 'Battery depleted. Drone grounded.', 'warn');
+              setHint('Autonomous drone battery depleted. Drone grounded.');
+            }
+          }
         }
       }, 1000);
     }
 
     function triggerAutonomousDroneReturnToLaunch() {
-      if (!autonomousDrone || autonomousDrone.returning) return;
+      if (!autonomousDrone || autonomousDrone.returning || autonomousDrone.returnToPlayer) return;
       autonomousDrone.returning = true;
       autonomousWaypointMode = false;
       autonomousWaypoints = [];
@@ -2002,7 +2153,7 @@
       if (Number.isFinite(launchLat) && Number.isFinite(launchLon)) {
         const start = [autonomousDrone.lon, autonomousDrone.lat];
         const end = [launchLon, launchLat];
-        drawRoute([start, end]);
+        drawRoute([start, end], `drone:${autonomousDrone.id}`);
         animateAutonomousDroneAlongLine(start, end, { isReturn: true });
       }
       renderConsole();
@@ -2011,7 +2162,7 @@
     function spawnAutonomousDroneAt(lat, lon) {
       if (!map) return;
       autonomousDrone = {
-        id: 'auto-drone-1',
+        id: `auto-drone-${playerSessionId}`,
         lat, lon,
         launchLat: lat,
         launchLon: lon,
@@ -2035,6 +2186,7 @@
       renderDroneMarkers();
       renderAutonomousDrone();
       renderConsole();
+      showRouteForSelectedEntity();
       startAutonomousDroneBatteryTimer();
       updateFlyDroneButton();
       addDroneLog(autonomousDrone.id, `Autonomous drone spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
@@ -2054,9 +2206,14 @@
         addDroneLog(autonomousDrone.id, 'Battery depleted. Drone is returning to launch point and cannot accept movement commands.', 'warn');
         return;
       }
+      autonomousDrone.returnToPlayer = false;
+      autonomousWaypoints = [];
+      clearAutonomousWaypointMarkers();
+      autonomousWaypointMode = false;
+      updateAutoWaypointButton();
       const start = [autonomousDrone.lon, autonomousDrone.lat];
       const end = [destLon, destLat];
-      drawRoute([start, end]);
+      drawRoute([start, end], `drone:${autonomousDrone.id}`);
       addDroneLog(autonomousDrone.id, `Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
       animateAutonomousDroneAlongLine(start, end);
       addDroneLog(autonomousDrone.id, 'Route set (straight line). Autonomous drone moving.', 'good');
@@ -2076,7 +2233,7 @@
           maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
         }
         if (!(opts.onArrive && !opts.isReturn && !opts.isTakeover)) {
-          clearRoute();
+          clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
         }
         drawFog();
         if (opts.isReturn) {
@@ -2084,6 +2241,12 @@
           setHint('Autonomous drone returned to launch point. Select player and click the drone to pick it up.');
         } else if (opts.isTakeover) {
           // takeover onArrive handles despawn
+        } else if (opts.returnToPlayer) {
+          autonomousDroneAnim = null;
+          autonomousDrone.returnToPlayer = false;
+          addDroneLog(autonomousDrone.id, 'Drone reached player and was returned to inventory.', 'good');
+          removeAutonomousDrone(true);
+          return;
         } else if (opts.onArrive) {
           // waypoint step arrival; caller handles next action/logging
         } else {
@@ -2117,8 +2280,9 @@
         if (!autonomousDrone.takeover) {
           maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
         }
-        // keep route line from current position to destination
-        updateRouteLine([[autonomousDrone.lon, autonomousDrone.lat], end]);
+        // keep route line from current position to destination (and remaining waypoint tail, if any)
+        const tail = Array.isArray(opts.routeTail) ? opts.routeTail : [];
+        updateRouteLine([[autonomousDrone.lon, autonomousDrone.lat], end, ...tail], `drone:${autonomousDrone.id}`);
         drawFog();
         if (t >= 1) {
           finishArrival();
@@ -2965,6 +3129,27 @@
       routeCtx.clearRect(0, 0, routeCanvas.width, routeCanvas.height);
       routeCtx.restore();
 
+      // Player/drone path lines (drawn on overlay so they remain visible over fog)
+      const routeEntries = (typeof getAllRouteEntries === 'function') ? getAllRouteEntries() : [];
+      for (const e of routeEntries) {
+        const coords = Array.isArray(e.coords) ? e.coords : [];
+        if (coords.length < 2) continue;
+        routeCtx.save();
+        routeCtx.strokeStyle = e.color || '#52d17c';
+        routeCtx.lineWidth = 4;
+        routeCtx.globalAlpha = 0.9;
+        routeCtx.setLineDash([]);
+        routeCtx.beginPath();
+        for (let i = 0; i < coords.length; i++) {
+          const c = coords[i];
+          if (!Array.isArray(c) || c.length < 2) continue;
+          const p = map.project([c[0], c[1]]);
+          if (i === 0) routeCtx.moveTo(p.x, p.y); else routeCtx.lineTo(p.x, p.y);
+        }
+        routeCtx.stroke();
+        routeCtx.restore();
+      }
+
       // Jammer NPC radius (visible effectiveness range) - only while battery active
       for (const npc of npcs) {
         if (!isJammerActive(npc)) continue;
@@ -3003,6 +3188,82 @@
         routeCtx.setLineDash([6, 4]);
         routeCtx.stroke();
         routeCtx.restore();
+      }
+
+      // Drainer links (line to drained battery-bearing entities, same range as jammer)
+      for (const npc of npcs) {
+        if (!(npc.mode === 'drainer' || npc.type === 'drainer')) continue;
+        const dlat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        const dlon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        if (!Number.isFinite(dlat) || !Number.isFinite(dlon)) continue;
+        const drawDrainLine = (toLat, toLon) => {
+          if (haversineMetersLocal(dlat, dlon, toLat, toLon) > JAMMER_WARN_M) return;
+          const a = map.project([dlon, dlat]);
+          const b = map.project([toLon, toLat]);
+          routeCtx.save();
+          routeCtx.strokeStyle = '#ff8a5a';
+          routeCtx.lineWidth = 2;
+          routeCtx.globalAlpha = 0.85;
+          routeCtx.setLineDash([4, 4]);
+          routeCtx.beginPath();
+          routeCtx.moveTo(a.x, a.y);
+          routeCtx.lineTo(b.x, b.y);
+          routeCtx.stroke();
+          routeCtx.restore();
+        };
+        if (autonomousDrone && Number.isFinite(autonomousDrone.lat) && Number.isFinite(autonomousDrone.lon)) {
+          drawDrainLine(autonomousDrone.lat, autonomousDrone.lon);
+        }
+        for (const other of npcs) {
+          if (!isJammerNpc(other) && !isSnatcherNpc(other)) continue;
+          const olat = Number.isFinite(other.renderLat) ? other.renderLat : other.lat;
+          const olon = Number.isFinite(other.renderLon) ? other.renderLon : other.lon;
+          if (!Number.isFinite(olat) || !Number.isFinite(olon)) continue;
+          drawDrainLine(olat, olon);
+        }
+      }
+
+      // Charging station links (active charging)
+      const chargingStations = getChargingStations();
+      const nearestStation = (lat, lon) => {
+        let best = null, bestD = Infinity;
+        for (const s of chargingStations) {
+          const slat = Number.isFinite(s.renderLat) ? s.renderLat : s.lat;
+          const slon = Number.isFinite(s.renderLon) ? s.renderLon : s.lon;
+          const d = haversineMetersLocal(lat, lon, slat, slon);
+          if (d < bestD) { bestD = d; best = { lat: slat, lon: slon, d }; }
+        }
+        return best;
+      };
+      const drawChargeLine = (fromLat, fromLon) => {
+        const st = nearestStation(fromLat, fromLon);
+        if (!st || st.d > CHARGING_STATION_RANGE_M) return;
+        const a = map.project([fromLon, fromLat]);
+        const b = map.project([st.lon, st.lat]);
+        routeCtx.save();
+        routeCtx.strokeStyle = '#7fd8ff';
+        routeCtx.lineWidth = 2;
+        routeCtx.globalAlpha = 0.85;
+        routeCtx.setLineDash([4, 4]);
+        routeCtx.beginPath();
+        routeCtx.moveTo(a.x, a.y);
+        routeCtx.lineTo(b.x, b.y);
+        routeCtx.stroke();
+        routeCtx.restore();
+      };
+      if (chargingStations.length) {
+        if (autonomousDrone && Number.isFinite(autonomousDrone.lat) && Number.isFinite(autonomousDrone.lon) && (Number(autonomousDrone.batteryRemainingSec) || 0) < (Number(autonomousDrone.batteryMaxSec) || 120)) {
+          drawChargeLine(autonomousDrone.lat, autonomousDrone.lon);
+        }
+        for (const npc of npcs) {
+          if (!isJammerNpc(npc) && !isSnatcherNpc(npc)) continue;
+          const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+          const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const maxSec = Number(npc.batteryMaxSec) || JAMMER_BATTERY_MAX_SEC;
+          if ((Number(npc.batteryRemainingSec) || 0) >= maxSec) continue;
+          drawChargeLine(lat, lon);
+        }
       }
 
       // Hostile drone takeover lines (to snatcher)
@@ -3255,8 +3516,8 @@
       } else if (mode.kind === 'auto-drone') {
         if (titleEl) titleEl.textContent = `Autonomous Drone (${mode.droneId})`;
         if (statusEl2) statusEl2.textContent = 'Autonomous';
-        if (input) { input.disabled = true; input.placeholder = ''; }
-        if (sendBtn) sendBtn.disabled = true;
+        if (input) { input.disabled = false; input.placeholder = 'Type a command...'; }
+        if (sendBtn) sendBtn.disabled = false;
       } else if (mode.kind === 'utility-drone') {
         if (titleEl) titleEl.textContent = `Tracker Drone (${mode.droneId})`;
         if (statusEl2) statusEl2.textContent = 'Utility';
@@ -3316,15 +3577,18 @@
           if (autonomousDrone) {
             autonomousDrone.selected = false;
             autonomousWaypointMode = false;
-            clearAutonomousWaypointMarkers();
-            autonomousWaypoints = [];
             updateAutoWaypointButton();
             renderAutonomousDrone();
           }
+          for (const d of utilityDrones) d.selected = false;
+          for (const d of escortAttackDrones) d.selected = false;
+          renderUtilityDrones();
+          renderEscortAttackDrones();
         }
         updatePlayerMarker();
         renderDroneMarkers();
         renderAutonomousDrone();
+        showRouteForSelectedEntity();
         setHint(player.selected ? 'Player selected. Click anywhere on the map to set a destination.' : 'Player unselected.');
         if (player.selected) addPlayerLog('Player selected.'); else addLog('Player deselected.');
         renderConsole();
@@ -3379,6 +3643,39 @@
       const isJammer = npc.mode === 'jammer' || npc.type === 'jammer';
       const isSnatcher = npc.mode === 'snatcher' || npc.type === 'snatcher';
       const isRadar = npc.mode === 'radar' || npc.type === 'radar';
+      const isChargingStation = npc.mode === 'charging_station' || npc.type === 'charging_station';
+      const isDrainer = npc.mode === 'drainer' || npc.type === 'drainer';
+
+      if (isChargingStation) {
+        const el = document.createElement('div');
+        el.className = 'npc-marker charging-station';
+        el.textContent = '⚡';
+        el.title = npc.name || 'Charging station';
+        el.style.width = '28px';
+        el.style.height = '28px';
+        el.style.background = '#1f5f7a';
+        el.style.borderColor = '#7fd8ff';
+        el.style.color = '#fff6a8';
+        el.style.fontSize = '16px';
+        el.style.pointerEvents = 'auto';
+        el.style.boxShadow = '0 0 0 2px rgba(127,216,255,.2)';
+        return el;
+      }
+
+      if (isDrainer) {
+        const el = document.createElement('div');
+        el.className = 'npc-marker drainer';
+        el.textContent = '🩸';
+        el.title = npc.name || 'Drainer';
+        el.style.width = '24px';
+        el.style.height = '24px';
+        el.style.background = '#7a2a1a';
+        el.style.borderColor = '#ffb08a';
+        el.style.color = '#fff';
+        el.style.fontSize = '14px';
+        el.style.pointerEvents = 'auto';
+        return el;
+      }
 
       if (isRadar) {
         const el = document.createElement('div');
@@ -3471,6 +3768,14 @@
         seen.add(npc.id);
         let marker = npcMarkers.get(npc.id);
         const el = makeNpcMarkerEl(npc);
+        // Hover label: name + owner (all spawned objects)
+        const ownerLabel = npc.ownerName || npc.ownerPlayerId || '';
+        const npcLabel = `${npc.name || 'Object'}${ownerLabel ? ` (owner: ${ownerLabel})` : ''}`;
+        el.title = npcLabel;
+        const hover = document.createElement('div');
+        hover.className = 'npc-hover-name';
+        hover.textContent = npcLabel;
+        el.appendChild(hover);
         // Jammer/Snatcher click: load batteries mode OR pickup (select player then click object).
         if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
           el.style.cursor = 'pointer';
@@ -3565,10 +3870,8 @@
 
     function makeHostileDroneEl(d) {
       const wrap = document.createElement('div');
-      wrap.style.display = 'flex';
-      wrap.style.flexDirection = 'column';
-      wrap.style.alignItems = 'center';
-      wrap.style.gap = '2px';
+      wrap.style.width = '26px';
+      wrap.style.height = '26px';
       wrap.style.pointerEvents = 'none';
 
       const el = document.createElement('div');
@@ -3584,10 +3887,15 @@
       el.style.boxShadow = '0 0 0 2px rgba(255,80,80,.25)';
       el.textContent = '☠';
       el.title = 'Hostile drone';
+      el.style.position = 'relative';
       wrap.appendChild(el);
 
       const label = document.createElement('div');
       label.className = 'hostile-drone-label';
+      label.style.position = 'absolute';
+      label.style.left = '50%';
+      label.style.top = '100%';
+      label.style.transform = 'translate(-50%, 4px)';
       label.style.fontSize = '9px';
       label.style.lineHeight = '1';
       label.style.padding = '2px 4px';
@@ -3598,7 +3906,7 @@
       label.style.boxShadow = '0 1px 4px rgba(0,0,0,.35)';
       label.style.whiteSpace = 'nowrap';
       label.style.display = 'none';
-      wrap.appendChild(label);
+      el.appendChild(label);
 
       d._el = el;
       d._labelEl = label;
@@ -3742,6 +4050,10 @@
       exploredPoints.length = 0;
       exploredCells.clear();
       unsavedExploredPoints.length = 0;
+      try { if (trailSaveTimer) { clearTimeout(trailSaveTimer); trailSaveTimer = null; } } catch {}
+      playerTrail.length = 0;
+      unsavedTrailPoints.length = 0;
+      try { await fetch('/api/player-trail/clear', { method: 'POST' }); } catch {}
       const overlay = document.getElementById('gameOverOverlay');
       if (overlay) overlay.style.display = 'none';
       gameOver = false;
@@ -3979,21 +4291,123 @@
       }
     }
 
-    function clearRoute() {
-      if (destinationMarker) { destinationMarker.remove(); destinationMarker = null; }
+    const routeDestinationMarkers = new Map(); // ownerKey -> marker
+
+    function clearRouteDisplay() {
+      for (const m of routeDestinationMarkers.values()) { try { m.remove(); } catch {} }
+      routeDestinationMarkers.clear();
+      if (destinationMarker) { try { destinationMarker.remove(); } catch {} destinationMarker = null; }
       currentRouteCoords = [];
       if (map && map.getLayer && map.getLayer('route-line')) map.removeLayer('route-line');
       if (map && map.getSource && map.getSource('route-line')) map.removeSource('route-line');
       drawRouteOverlay();
     }
 
-    function drawRoute(coords) {
-      clearRoute();
-      updateRouteLine(coords);
-      const dest = coords[coords.length - 1];
-      const el = document.createElement('div');
-      el.className = 'waypoint-marker';
-      destinationMarker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(dest).addTo(map);
+    function clearRoute() {
+      clearRouteDisplay();
+    }
+
+    function selectedRouteOwnerKey() {
+      if (player?.selected) return `player:${playerId}`;
+      if (autonomousDrone?.selected) return `drone:${autonomousDrone.id}`;
+      const ud = typeof getSelectedUtilityDrone === 'function' ? getSelectedUtilityDrone() : null;
+      if (ud) return `utility:${ud.id}`;
+      const ea = typeof getSelectedEscortAttackDrone === 'function' ? getSelectedEscortAttackDrone() : null;
+      if (ea) return `escort:${ea.id}`;
+      return null;
+    }
+
+    function routeOwnerKeyIsSelected(ownerKey) {
+      return !!ownerKey && selectedRouteOwnerKey() === ownerKey;
+    }
+
+    function getRouteCoordsForOwnerKey(ownerKey) {
+      if (!ownerKey) return [];
+      if (ownerKey === `player:${playerId}`) return Array.isArray(player?.routeCoords) ? player.routeCoords : [];
+      if (autonomousDrone && ownerKey === `drone:${autonomousDrone.id}`) return Array.isArray(autonomousDrone.routeCoords) ? autonomousDrone.routeCoords : [];
+      if (ownerKey.startsWith('utility:')) {
+        const id = ownerKey.slice('utility:'.length);
+        const d = utilityDrones.find(x => x.id === id);
+        return Array.isArray(d?.routeCoords) ? d.routeCoords : [];
+      }
+      if (ownerKey.startsWith('escort:')) {
+        const id = ownerKey.slice('escort:'.length);
+        const d = escortAttackDrones.find(x => x.id === id);
+        return Array.isArray(d?.routeCoords) ? d.routeCoords : [];
+      }
+      return [];
+    }
+
+    function setRouteCoordsForOwnerKey(ownerKey, coords) {
+      const arr = Array.isArray(coords) ? coords : [];
+      if (!ownerKey) return;
+      if (ownerKey === `player:${playerId}`) { if (player) player.routeCoords = arr; return; }
+      if (autonomousDrone && ownerKey === `drone:${autonomousDrone.id}`) { autonomousDrone.routeCoords = arr; return; }
+      if (ownerKey.startsWith('utility:')) {
+        const id = ownerKey.slice('utility:'.length);
+        const d = utilityDrones.find(x => x.id === id);
+        if (d) d.routeCoords = arr;
+        return;
+      }
+      if (ownerKey.startsWith('escort:')) {
+        const id = ownerKey.slice('escort:'.length);
+        const d = escortAttackDrones.find(x => x.id === id);
+        if (d) d.routeCoords = arr;
+      }
+    }
+
+    function getAllRouteEntries() {
+      const entries = [];
+      if (player && Array.isArray(player.routeCoords) && player.routeCoords.length >= 2) entries.push({ ownerKey: `player:${playerId}`, coords: player.routeCoords, color: '#52d17c' });
+      if (autonomousDrone && Array.isArray(autonomousDrone.routeCoords) && autonomousDrone.routeCoords.length >= 2) entries.push({ ownerKey: `drone:${autonomousDrone.id}`, coords: autonomousDrone.routeCoords, color: '#ffb347' });
+      for (const d of utilityDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `utility:${d.id}`, coords: d.routeCoords, color: '#7fd8ff' });
+      for (const d of escortAttackDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `escort:${d.id}`, coords: d.routeCoords, color: '#ff7b7b' });
+      return entries;
+    }
+
+    function refreshRouteDisplay() {
+      if (!map) return;
+      const entries = getAllRouteEntries();
+
+      // Destination markers (DOM markers stay visible over fog).
+      const seen = new Set();
+      for (const e of entries) {
+        seen.add(e.ownerKey);
+        const dest = e.coords[e.coords.length - 1];
+        if (!Array.isArray(dest) || dest.length < 2) continue;
+        const existing = routeDestinationMarkers.get(e.ownerKey);
+        if (existing) {
+          try { existing.setLngLat(dest); } catch {}
+        } else {
+          try {
+            const el = document.createElement('div');
+            el.className = 'waypoint-marker';
+            const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(dest).addTo(map);
+            routeDestinationMarkers.set(e.ownerKey, m);
+          } catch {}
+        }
+      }
+      for (const [k, m] of Array.from(routeDestinationMarkers.entries())) {
+        if (!seen.has(k)) { try { m.remove(); } catch {} routeDestinationMarkers.delete(k); }
+      }
+
+      currentRouteCoords = (entries[0]?.coords) || [];
+      drawRouteOverlay();
+    }
+
+    function clearRouteForOwnerKey(ownerKey) {
+      setRouteCoordsForOwnerKey(ownerKey, []);
+      refreshRouteDisplay();
+    }
+
+    function showRouteForSelectedEntity() {
+      refreshRouteDisplay();
+    }
+
+    function drawRoute(coords, ownerKey = null) {
+      const owner = ownerKey || selectedRouteOwnerKey();
+      if (owner) setRouteCoordsForOwnerKey(owner, coords);
+      refreshRouteDisplay();
     }
 
     async function canPathfindTo(destLat, destLon) {
@@ -4058,14 +4472,24 @@
           return;
         }
       }
+      addPlayerLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
+      // Server-authoritative movement: server calculates route and simulates movement, then broadcasts to all players.
+      if (smdrWs && smdrWs.readyState === 1 && playerSessionId && !playerSessionId.startsWith('pending_')) {
+        // stop local animation if any (server will drive position)
+        if (moveAnimation) { try { cancelAnimationFrame(moveAnimation); } catch {} moveAnimation = null; }
+        setStatus('Calculating route…');
+        wsSendMsg({ type: 'player.move', lat: Number(destLat), lon: Number(destLon), fromLat: player.lat, fromLon: player.lon });
+        setHint('Server is calculating route and moving player...');
+        return;
+      }
+
+      // Fallback (offline/no WS): local route calculation + local animation
       const start = `${player.lon},${player.lat}`;
       const end = `${destLon},${destLat}`;
-      // Support both base URL (https://host) and full profile base (https://host/routed-foot/route/v1/driving)
       const base = osrmUrl.replace(/\/$/, '');
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=full&geometries=geojson`
         : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
-      // 1) Try local cached road network first (no API call)
       const startNode = nearestRoadNode(player.lat, player.lon);
       const goalNode = nearestRoadNode(destLat, destLon);
       if (startNode && goalNode && startNode.dist < 80 && goalNode.dist < 80) {
@@ -4073,7 +4497,7 @@
         if (keys) {
           const coords = pathCoordsFromKeys(keys);
           const fullCoords = [[player.lon, player.lat], ...coords, [destLon, destLat]];
-          drawRoute(fullCoords);
+          drawRoute(fullCoords, `player:${playerId}`);
           animateAlongRoute(fullCoords);
           setStatus('Moving…');
           setHint('Player is moving to the destination (cached roads).');
@@ -4081,25 +4505,23 @@
           return;
         }
       }
-
-      // 2) Fall back to OSRM route/v1 API
-      addPlayerLog(`Route requested to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`);
       setStatus('Calculating route…');
       const res = await fetchWithTimeout(url, {}, 8000);
       if (!res.ok) throw new Error(`Routing failed (${res.status})`);
       const data = await res.json();
       const coords = data?.routes?.[0]?.geometry?.coordinates;
       if (!Array.isArray(coords) || coords.length < 2) throw new Error('No route found.');
-      drawRoute(coords);
+      drawRoute(coords, `player:${playerId}`);
       animateAlongRoute(coords);
       setStatus('Moving…');
       setHint('Player is moving to the destination.');
       addPlayerLog(`Route found (${coords.length} points). Player moving.`, 'good');
     }
 
-    function updateRouteLine(coords) {
-      currentRouteCoords = Array.isArray(coords) ? coords : [];
-      drawRouteOverlay();
+    function updateRouteLine(coords, ownerKey = null) {
+      const owner = ownerKey || selectedRouteOwnerKey();
+      if (owner) setRouteCoordsForOwnerKey(owner, Array.isArray(coords) ? coords : []);
+      refreshRouteDisplay();
     }
 
     function animateAlongRoute(coords) {
@@ -4127,7 +4549,7 @@
           renderPlayer();
           maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
           maybeAddTrailPoint(player.lat, player.lon);
-          clearRoute();
+          clearRouteForOwnerKey(`player:${playerId}`);
           drawFog();
           updateFlyDroneButton();
           checkQuestNpcProximity();
@@ -4160,7 +4582,7 @@
             maybeAddTrailPoint(player.lat, player.lon);
             // Keep route line from current player position to destination (remaining path)
             const remainingCoords = [[player.lon, player.lat], seg.b, ...coords.slice(seg.index + 2)];
-            updateRouteLine(remainingCoords);
+            updateRouteLine(remainingCoords, `player:${playerId}`);
             drawFog();
             updateFlyDroneButton();
             checkQuestNpcProximity();
@@ -4346,6 +4768,10 @@
           }
 
           autonomousDrone.selected = false;
+          autonomousWaypointMode = false;
+          autonomousWaypoints = [];
+          clearAutonomousWaypointMarkers();
+          updateAutoWaypointButton();
           renderAutonomousDrone();
           try {
             routeAutonomousDroneTo(destLat, destLon);
@@ -4670,6 +5096,16 @@
         if (wasGenerateMode) {
           applyGenerateBoxSelection(minX, minY, maxX, maxY);
         } else {
+          if (map && typeof map.unproject === 'function') {
+            const corners = [
+              map.unproject([minX, minY]),
+              map.unproject([maxX, minY]),
+              map.unproject([maxX, maxY]),
+              map.unproject([minX, maxY]),
+            ];
+            const fmt = (p) => `${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`;
+            addLog(`Selection box corners: NW ${fmt(corners[0])} | NE ${fmt(corners[1])} | SE ${fmt(corners[2])} | SW ${fmt(corners[3])}`);
+          }
           applyBoxSelection(minX, minY, maxX, maxY);
         }
       } else {
@@ -4895,25 +5331,28 @@
 
     function makeEscortAttackDroneEl(d) {
       const wrap = document.createElement('div');
-      wrap.style.display = 'flex';
-      wrap.style.flexDirection = 'column';
-      wrap.style.alignItems = 'center';
-      wrap.style.gap = '2px';
+      wrap.style.width = '26px';
+      wrap.style.height = '26px';
       wrap.style.pointerEvents = 'auto';
 
       const el = document.createElement('div');
       el.className = 'auto-drone-icon';
       el.style.width = '26px'; el.style.height = '26px'; el.style.borderRadius = '50%';
-      el.style.background = d.selected ? '#c0392b' : '#7a1f1f';
-      el.style.border = d.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
+      el.style.background = d.selected ? '#ffd166' : '#7a1f1f';
+      el.style.border = d.selected ? '2px solid #fff2b8' : '2px solid #ff9b9b';
       el.style.display = 'flex'; el.style.alignItems = 'center'; el.style.justifyContent = 'center';
       el.style.fontSize = '14px'; el.style.cursor = 'pointer';
-      el.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+      el.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(255,90,90,.18)';
       el.textContent = '🚁';
       el.title = 'Red drone (click to select)';
+      el.style.position = 'relative';
 
       const label = document.createElement('div');
       label.className = 'auto-drone-state';
+      label.style.position = 'absolute';
+      label.style.left = '50%';
+      label.style.top = '100%';
+      label.style.transform = 'translate(-50%, 4px)';
       label.style.fontSize = '9px';
       label.style.lineHeight = '1';
       label.style.padding = '2px 4px';
@@ -4922,16 +5361,24 @@
       label.style.border = '1px solid #7a3a3a';
       label.style.color = '#ffd2d2';
       label.style.whiteSpace = 'nowrap';
+      label.style.pointerEvents = 'none';
       label.textContent = d.moving ? 'flying' : 'grounded';
 
+      el.appendChild(label);
       wrap.appendChild(el);
-      wrap.appendChild(label);
       wrap.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
         for (const other of escortAttackDrones) other.selected = (other.id === d.id) ? !other.selected : false;
         if (player) player.selected = false;
+        if (autonomousDrone) autonomousDrone.selected = false;
+        for (const ud of utilityDrones) ud.selected = false;
+        droneConsoleSelected = false;
         updatePlayerMarker();
+        renderAutonomousDrone();
+        renderUtilityDrones();
         renderEscortAttackDrones();
+        renderConsole();
+        showRouteForSelectedEntity();
         addLog(d.selected ? `Selected ${d.id}. Click map to fly it.` : `Deselected ${d.id}.`);
       });
       return wrap;
@@ -4947,9 +5394,9 @@
           const root = d.marker.getElement();
           if (root) {
             const icon = root.querySelector('.auto-drone-icon') || root;
-            icon.style.background = d.selected ? '#c0392b' : '#7a1f1f';
-            icon.style.border = d.selected ? '2px solid #ffd2d2' : '2px solid #ff9b9b';
-            icon.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,90,90,.35)' : '0 0 0 2px rgba(255,90,90,.18)';
+            icon.style.background = d.selected ? '#ffd166' : '#7a1f1f';
+            icon.style.border = d.selected ? '2px solid #fff2b8' : '2px solid #ff9b9b';
+            icon.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(255,90,90,.18)';
             const state = root.querySelector('.auto-drone-state');
             if (state) {
               state.textContent = d.moving ? 'flying' : 'grounded';
@@ -4966,21 +5413,31 @@
     function getSelectedUtilityDrone() { return utilityDrones.find(d => d.selected) || null; }
     function makeUtilityDroneEl(d) {
       const wrap = document.createElement('div');
-      wrap.style.display='flex'; wrap.style.flexDirection='column'; wrap.style.alignItems='center'; wrap.style.gap='2px'; wrap.style.pointerEvents='auto';
+      wrap.style.width = '26px';
+      wrap.style.height = '26px';
+      wrap.style.pointerEvents = 'auto';
       const el = document.createElement('div');
       el.className='auto-drone-icon';
       el.style.width='26px'; el.style.height='26px'; el.style.borderRadius='50%';
-      el.style.background = d.selected ? '#2ecc71' : '#1f7a4a';
-      el.style.border = d.selected ? '2px solid #d8ffe8' : '2px solid #9be7b8';
+      el.style.background = d.selected ? '#ffd166' : '#1f7a4a';
+      el.style.border = d.selected ? '2px solid #fff2b8' : '2px solid #9be7b8';
+      el.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(155,231,184,.18)';
       el.style.display='flex'; el.style.alignItems='center'; el.style.justifyContent='center';
       el.style.fontSize='14px'; el.style.cursor='pointer'; el.textContent='🛰';
       el.title = 'Tracker drone (click to select)';
+      el.style.position = 'relative';
       const label = document.createElement('div');
       label.className='auto-drone-state';
+      label.style.position='absolute';
+      label.style.left='50%';
+      label.style.top='100%';
+      label.style.transform='translate(-50%, 4px)';
       label.style.fontSize='9px'; label.style.lineHeight='1'; label.style.padding='2px 4px'; label.style.borderRadius='999px';
       label.style.background='rgba(10,40,20,.88)'; label.style.border='1px solid #5fbf7a'; label.style.color='#b8ffcc'; label.style.whiteSpace='nowrap';
+      label.style.pointerEvents='none';
       label.textContent = d.moving ? 'flying' : 'grounded';
-      wrap.appendChild(el); wrap.appendChild(label);
+      el.appendChild(label);
+      wrap.appendChild(el);
       wrap.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
         for (const other of utilityDrones) other.selected = (other.id === d.id) ? !other.selected : false;
@@ -4992,6 +5449,7 @@
         renderUtilityDrones();
         renderEscortAttackDrones();
         renderConsole();
+        showRouteForSelectedEntity();
         addLog(d.selected ? `Selected ${d.id}. Click map to fly it.` : `Deselected ${d.id}.`);
       });
       return wrap;
@@ -5006,7 +5464,11 @@
           const root = d.marker.getElement();
           if (root) {
             const icon = root.querySelector('.auto-drone-icon') || root.firstChild;
-            if (icon) { icon.style.background = d.selected ? '#2ecc71' : '#1f7a4a'; icon.style.border = d.selected ? '2px solid #d8ffe8' : '2px solid #9be7b8'; }
+            if (icon) {
+              icon.style.background = d.selected ? '#ffd166' : '#1f7a4a';
+              icon.style.border = d.selected ? '2px solid #fff2b8' : '2px solid #9be7b8';
+              icon.style.boxShadow = d.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(155,231,184,.18)';
+            }
             const label = root.querySelector('.auto-drone-state');
             if (label) { label.textContent = d.moving ? 'flying' : 'grounded'; label.style.color = d.moving ? '#b8ffcc' : '#ffd2d2'; }
           }
@@ -5018,7 +5480,30 @@
       if (drone._anim) { cancelAnimationFrame(drone._anim); drone._anim = null; }
       const start=[drone.lon,drone.lat], end=[destLon,destLat];
       const totalDist = haversine(start[1],start[0],end[1],end[0]);
-      drone.moving = true; try { drawRoute([start,end]); } catch {} renderUtilityDrones();
+      const ownerKey = `utility:${drone.id}`;
+      if (!Number.isFinite(totalDist) || totalDist < 0.5) { drone.moving=false; renderUtilityDrones(); try{clearRouteForOwnerKey(ownerKey);}catch{} return; }
+
+      // Server-authoritative drone movement (path calculated on server, broadcast to all players)
+      if (smdrWs && smdrWs.readyState === 1 && playerSessionId && !playerSessionId.startsWith('pending_')) {
+        drone.moving = true;
+        renderUtilityDrones();
+        addLog(`${drone.id} flying to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'warn');
+        wsSendMsg({
+          type: 'drone.move',
+          droneId: drone.id,
+          kind: drone.type || 'utility',
+          name: drone.id,
+          lat: Number(destLat),
+          lon: Number(destLon),
+          fromLat: drone.lat,
+          fromLon: drone.lon,
+          speedMps: 20,
+        });
+        return;
+      }
+
+      // Fallback local animation
+      drone.moving = true; try { drawRoute([start,end], ownerKey); } catch {} renderUtilityDrones();
       const speed = 20; const startMs = performance.now();
       const step = (now) => {
         if (!utilityDrones.includes(drone) || gameOver) return;
@@ -5028,27 +5513,26 @@
         renderUtilityDrones();
         maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
         const remainingCoords = [[drone.lon, drone.lat], end];
-        try { updateRouteLine(remainingCoords); } catch {}
+        try { updateRouteLine(remainingCoords, ownerKey); } catch {}
         if (t>=1) {
           drone.lon=end[0]; drone.lat=end[1];
           drone.moving=false; drone._anim=null;
           renderUtilityDrones();
           maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
-          try{clearRoute();}catch{}
+          try{clearRouteForOwnerKey(ownerKey);}catch{}
           addLog(`${drone.id} arrived.`);
           return;
         }
         drone._anim = requestAnimationFrame(step);
       };
-      if (!Number.isFinite(totalDist) || totalDist < 0.5) { drone.moving=false; renderUtilityDrones(); try{clearRoute();}catch{} return; }
       drone._anim = requestAnimationFrame(step);
       addLog(`${drone.id} flying to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'warn');
     }
     function spawnUtilityDrone(type) {
       if (!player) { addLog('No player location.', 'warn'); return; }
       const n = utilityDrones.filter(d => d.type === type).length + 1;
-      const id = `${type}-drone-${n}`;
-      const d = { id, type, lat: player.lat, lon: player.lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: playerId };
+      const id = `${type}-drone-${n}-${String(playerSessionId || playerId || 'p').slice(-6)}`;
+      const d = { id, type, lat: player.lat, lon: player.lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
       for (const o of utilityDrones) o.selected = false;
       if (autonomousDrone) { autonomousDrone.selected = false; try { renderAutonomousDrone(); } catch {} }
       if (player) {
@@ -5059,10 +5543,12 @@
       updatePlayerMarker();
       utilityDrones.push(d);
       renderUtilityDrones();
+      showRouteForSelectedEntity();
       // initialize revealed map store for this drone
       getRevealedStore(`drone:${id}`);
       void switchRevealedEntity(`drone:${id}`);
       addLog(`${id} spawned at player location.`, 'good');
+      wsSendMsg({ type:'drone.register', droneId: id, kind: type || 'utility', name: id, lat: d.lat, lon: d.lon });
       setHint('Tracker drone spawned. Select it and click map to move it. Its 500m circle reveals walked trail.');
     }
 
@@ -5076,8 +5562,9 @@
       const start = [drone.lon, drone.lat];
       const end = [destLon, destLat];
       const totalDist = haversine(start[1], start[0], end[1], end[0]);
+      const ownerKey = `escort:${drone.id}`;
       drone.moving = true;
-      try { drawRoute([start, end]); } catch {}
+      try { drawRoute([start, end], ownerKey); } catch {}
       renderEscortAttackDrones();
       const speed = 20; // same as normal autonomous drone
       const startMs = performance.now();
@@ -5087,13 +5574,14 @@
         drone.lon = start[0] + (end[0] - start[0]) * t;
         drone.lat = start[1] + (end[1] - start[1]) * t;
         renderEscortAttackDrones();
+        try { updateRouteLine([[drone.lon, drone.lat], end], ownerKey); } catch {}
         // Server enforces actual win; post state periodically.
         if (t >= 1) {
           drone.lon = end[0]; drone.lat = end[1];
           drone.moving = false;
           drone._anim = null;
           renderEscortAttackDrones();
-          try { clearRoute(); } catch {}
+          try { clearRouteForOwnerKey(ownerKey); } catch {}
           addLog(`${drone.id} arrived at ${drone.lat.toFixed(5)}, ${drone.lon.toFixed(5)}.`);
           void postEscortState();
           return;
@@ -5103,7 +5591,7 @@
       if (!Number.isFinite(totalDist) || totalDist < 0.5) {
         drone.moving = false;
         renderEscortAttackDrones();
-        try { clearRoute(); } catch {}
+        try { clearRouteForOwnerKey(ownerKey); } catch {}
         return;
       }
       drone._anim = requestAnimationFrame(step);
@@ -5199,7 +5687,7 @@
       addWorldFootprints();
       maybeAddExploredPointForEntity(`player:${playerId}`, spawnPos.lat, spawnPos.lon);
       maybeAddTrailPoint(spawnPos.lat, spawnPos.lon);
-      // Automatic NPC spawning removed (use NPC spawner dropdown).
+      await loadNpcs();
       setTimeout(() => { try { map && map.resize(); drawFog(); } catch {} }, 50);
       drawFog();
       drawRouteOverlay();
@@ -5278,6 +5766,44 @@
     if (dronePanicBtn) dronePanicBtn.addEventListener('click', () => {
       triggerDronePanic();
     });
+
+    async function resetMapLocalState() {
+      try { npcs = []; } catch {}
+      try { renderNpcs(); } catch {}
+      // clear revealed map stores
+      try {
+        revealedMapsByEntity.clear();
+        setActiveRevealedEntity(`player:${playerId}`);
+        exploredPoints = [];
+        exploredCells = new Set();
+        unsavedExploredPoints = [];
+      } catch {}
+      try { playerTrail.length = 0; } catch {}
+      try { clearBatteryDrops(); } catch {}
+      try { drawFog(); } catch {}
+      try { renderConsole(); } catch {}
+    }
+
+    const resetMapBtn = document.getElementById('resetMapBtn');
+    if (resetMapBtn) resetMapBtn.addEventListener('click', async () => {
+      const ok = confirm('Reset map? This clears NPCs, revealed map, and placed map objects.');
+      if (!ok) return;
+      try {
+        resetMapBtn.disabled = true;
+        const res = await fetch('/api/reset-map', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Reset failed (${res.status})`);
+        await resetMapLocalState();
+        addLog('Map reset: NPCs, revealed map, and placed objects cleared.', 'warn');
+        setHint('Map reset complete.');
+        void loadNpcs?.();
+      } catch (err) {
+        console.error(err);
+        addLog(`Map reset failed: ${err.message}`, 'warn');
+      } finally {
+        resetMapBtn.disabled = false;
+      }
+    });
     updateHostileDroneToggleButton();
     applyHostileDroneSuppression();
     if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', async () => {
@@ -5293,7 +5819,8 @@
         return;
       }
       try {
-        const npcPayload = { name: type === 'jammer' ? 'Jammer' : (type === 'snatcher' ? 'Snatcher' : (type === 'radar' ? 'Radar' : type)), lat: player.lat, lon: player.lon, mode: type };
+        const typeNames = { jammer: 'Jammer', snatcher: 'Snatcher', radar: 'Radar', charging_station: 'Charging station', drainer: 'Drainer' };
+        const npcPayload = { name: typeNames[type] || type, lat: player.lat, lon: player.lon, mode: type, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
         const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Failed to spawn object');
@@ -5375,7 +5902,7 @@
       try {
         if (type === 'npc_stand' || type === 'npc_wander') {
           const mode = type === 'npc_wander' ? 'wander' : 'stand';
-          const npcPayload = { name: 'NPC', lat, lon, mode };
+          const npcPayload = { name: 'NPC', lat, lon, mode, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
           const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
@@ -5459,8 +5986,20 @@
       const type = String(droneSpawnerSelect.value || '');
       droneSpawnerSelect.value = '';
       if (!type) return;
-      if (type === 'tracker') spawnUtilityDrone('tracker');
-      else addLog(`Unknown drone type: ${type}`, 'warn');
+      if (type === 'tracker') { spawnUtilityDrone('tracker'); return; }
+      if (type === 'drone') {
+        if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
+          addLog('Cannot launch drone: no player location.', 'warn');
+          return;
+        }
+        if (autonomousDrone) {
+          addLog('Drone already exists.', 'warn');
+          return;
+        }
+        spawnAutonomousDroneAt(player.lat, player.lon);
+        return;
+      }
+      addLog(`Unknown drone type: ${type}`, 'warn');
     });
 
     document.getElementById('worldSelect').addEventListener('change', async (e) => {
@@ -5703,6 +6242,43 @@
         }
         return;
       }
+      if (mode.kind === 'auto-drone') {
+        if (!autonomousDrone) { addLog('No autonomous drone.', 'warn'); return; }
+        addDroneLog(autonomousDrone.id, `> ${text}`);
+        showDroneBubble(text);
+        if (input) input.value = '';
+        const cmd = text.trim().toLowerCase();
+        if ((autonomousDrone.batteryRemainingSec || 0) <= 0 || autonomousDrone._batteryDepleted) {
+          addDroneLog(autonomousDrone.id, 'Battery depleted. Drone is grounded and cannot accept commands.', 'warn');
+          return;
+        }
+        if (cmd === 'return') {
+          if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
+            addDroneLog(autonomousDrone.id, 'Cannot return: player location unavailable.', 'warn');
+            return;
+          }
+          if (autonomousDrone.takeover) {
+            addDroneLog(autonomousDrone.id, 'Cannot return: hostile takeover in progress.', 'warn');
+            return;
+          }
+          autonomousDrone.returnToPlayer = true;
+          // Allow return command even if low-battery return mode was active.
+          autonomousDrone.returning = false;
+          autonomousWaypointMode = false;
+          clearAutonomousWaypointMarkers();
+          autonomousWaypoints = [];
+          updateAutoWaypointButton();
+          const start = [autonomousDrone.lon, autonomousDrone.lat];
+          const end = [player.lon, player.lat];
+          drawRoute([start, end], `drone:${autonomousDrone.id}`);
+          addDroneLog(autonomousDrone.id, `Returning to player at ${player.lat.toFixed(5)}, ${player.lon.toFixed(5)}...`, 'warn');
+          animateAutonomousDroneAlongLine(start, end, { returnToPlayer: true });
+          renderConsole();
+          return;
+        }
+        addDroneLog(autonomousDrone.id, `Unknown command: ${text}`, 'warn');
+        return;
+      }
       if (mode.kind !== 'drone' || !mode.droneId) {
         addLog('Select a drone to send PX4 shell commands.', 'warn');
         return;
@@ -5747,6 +6323,517 @@
     if (restartGameBtn) restartGameBtn.addEventListener('click', () => { void restartGame(); });
 
     // (Store replaced by Inventory)
+
+    // --- Multiplayer / shared game state sync ---
+    const otherPlayerMarkers = new Map(); // playerId -> marker
+    const remoteDroneMarkers = new Map(); // droneId -> marker
+
+    const remotePlayerRouteLines = new Map(); // playerId -> {lineSourceId,lineLayerId,casSourceId,casLayerId}
+    const remotePlayerDestMarkers = new Map(); // playerId -> marker
+
+    function clearRemotePlayerRoute(playerId) {
+      const ids = remotePlayerRouteLines.get(playerId);
+      if (ids && map) {
+        try { if (map.getLayer(ids.lineLayerId)) map.removeLayer(ids.lineLayerId); } catch {}
+        try { if (map.getLayer(ids.casLayerId)) map.removeLayer(ids.casLayerId); } catch {}
+        try { if (map.getSource(ids.lineSourceId)) map.removeSource(ids.lineSourceId); } catch {}
+        try { if (map.getSource(ids.casSourceId)) map.removeSource(ids.casSourceId); } catch {}
+      }
+      remotePlayerRouteLines.delete(playerId);
+      const m = remotePlayerDestMarkers.get(playerId);
+      if (m) { try { m.remove(); } catch {} remotePlayerDestMarkers.delete(playerId); }
+    }
+
+    function renderRemotePlayerRoute(p) {
+      if (!map || !p || p.id === playerSessionId) return;
+      const coords = Array.isArray(p.routeCoords) ? p.routeCoords.filter(c => Array.isArray(c) && c.length >= 2).map(c => [Number(c[0]), Number(c[1])]) : [];
+      const ids = remotePlayerRouteLines.get(p.id) || {
+        lineSourceId: `remote-player-route-${p.id}`,
+        lineLayerId: `remote-player-route-line-${p.id}`,
+        casSourceId: `remote-player-route-cas-${p.id}`,
+        casLayerId: `remote-player-route-cas-line-${p.id}`,
+      };
+      const data = { type:'FeatureCollection', features: coords.length >= 2 ? [{ type:'Feature', properties:{}, geometry:{ type:'LineString', coordinates: coords } }] : [] };
+      try {
+        if (map.getSource(ids.lineSourceId)) map.getSource(ids.lineSourceId).setData(data);
+        else {
+          map.addSource(ids.casSourceId, { type:'geojson', data });
+          map.addLayer({ id: ids.casLayerId, type:'line', source: ids.casSourceId, paint:{ 'line-color':'#ff8a5a', 'line-width':7, 'line-opacity':0.35 } });
+          map.addSource(ids.lineSourceId, { type:'geojson', data });
+          map.addLayer({ id: ids.lineLayerId, type:'line', source: ids.lineSourceId, paint:{ 'line-color':'#ffb08a', 'line-width':4, 'line-opacity':0.9 } });
+        }
+        if (map.getSource(ids.casSourceId)) map.getSource(ids.casSourceId).setData(data);
+      } catch {}
+      remotePlayerRouteLines.set(p.id, ids);
+
+      // destination waypoint marker
+      const target = p.target && Number.isFinite(Number(p.target.lon)) && Number.isFinite(Number(p.target.lat)) ? p.target : (coords.length >= 2 ? { lon: coords[coords.length-1][0], lat: coords[coords.length-1][1] } : null);
+      const existing = remotePlayerDestMarkers.get(p.id);
+      if (target) {
+        if (existing) existing.setLngLat([Number(target.lon), Number(target.lat)]);
+        else {
+          const el = document.createElement('div');
+          el.className = 'waypoint-marker';
+          el.style.background = '#ff8a5a';
+          el.style.borderColor = '#ffd0bf';
+          el.title = `${p.name || 'Player'} destination`;
+          remotePlayerDestMarkers.set(p.id, new maplibregl.Marker({ element: el, anchor:'center' }).setLngLat([Number(target.lon), Number(target.lat)]).addTo(map));
+        }
+      } else if (existing) {
+        try { existing.remove(); } catch {}
+        remotePlayerDestMarkers.delete(p.id);
+      }
+    }
+
+    function makeOtherPlayerEl(p) {
+      const el = document.createElement('div');
+      el.className = 'player-marker';
+      el.style.background = '#ff8a5a';
+      el.style.borderColor = '#ffd0bf';
+      const label = p.name || p.id || 'Other player';
+      el.title = label;
+      el.textContent = (p.playerNum ? String(p.playerNum) : 'P');
+      // hover name tag
+      const tag = document.createElement('div');
+      tag.className = 'npc-hover-name';
+      tag.textContent = label;
+      el.appendChild(tag);
+      return el;
+    }
+
+    function renderOtherPlayers(players) {
+      if (!map) return;
+      const seen = new Set();
+      for (const p of (players || [])) {
+        if (!p || p.id === playerSessionId) continue;
+        if (!Number.isFinite(Number(p.lat)) || !Number.isFinite(Number(p.lon))) continue;
+        seen.add(p.id);
+        let marker = otherPlayerMarkers.get(p.id);
+        const label = p.name || p.id || 'Other player';
+        if (!marker) {
+          const el = makeOtherPlayerEl(p);
+          marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+            .setLngLat([Number(p.lon), Number(p.lat)])
+            .addTo(map);
+          otherPlayerMarkers.set(p.id, marker);
+        } else {
+          marker.setLngLat([Number(p.lon), Number(p.lat)]);
+          const el = marker.getElement?.();
+          if (el) {
+            el.title = label;
+            const tag = el.querySelector?.('.npc-hover-name');
+            if (tag) tag.textContent = label;
+          }
+        }
+        // draw other player's route/path if present
+        renderRemotePlayerRoute(p);
+      }
+      // clear routes for players no longer present
+      for (const [id] of Array.from(remotePlayerRouteLines.entries())) {
+        if (!seen.has(id)) clearRemotePlayerRoute(id);
+      }
+      for (const [id, marker] of Array.from(otherPlayerMarkers.entries())) {
+        if (seen.has(id)) continue;
+        try { marker.remove(); } catch {}
+        otherPlayerMarkers.delete(id);
+        clearRemotePlayerRoute(id);
+      }
+    }
+
+    const remoteDroneRouteLines = new Map(); // droneId -> ids
+    const remoteDroneDestMarkers = new Map();
+
+    function clearRemoteDroneRoute(droneId) {
+      const ids = remoteDroneRouteLines.get(droneId);
+      if (ids && map) {
+        try { if (map.getLayer(ids.lineLayerId)) map.removeLayer(ids.lineLayerId); } catch {}
+        try { if (map.getLayer(ids.casLayerId)) map.removeLayer(ids.casLayerId); } catch {}
+        try { if (map.getSource(ids.lineSourceId)) map.removeSource(ids.lineSourceId); } catch {}
+        try { if (map.getSource(ids.casSourceId)) map.removeSource(ids.casSourceId); } catch {}
+      }
+      remoteDroneRouteLines.delete(droneId);
+      const m = remoteDroneDestMarkers.get(droneId);
+      if (m) { try { m.remove(); } catch {} remoteDroneDestMarkers.delete(droneId); }
+    }
+
+    function renderRemoteDroneRoute(d) {
+      if (!map || !d || !d.id) return;
+      const coords = Array.isArray(d.routeCoords) ? d.routeCoords.filter(c => Array.isArray(c) && c.length >= 2).map(c => [Number(c[0]), Number(c[1])]) : [];
+      const ids = remoteDroneRouteLines.get(d.id) || {
+        lineSourceId: `remote-drone-route-${d.id}`,
+        lineLayerId: `remote-drone-route-line-${d.id}`,
+        casSourceId: `remote-drone-route-cas-${d.id}`,
+        casLayerId: `remote-drone-route-cas-line-${d.id}`,
+      };
+      const data = { type:'FeatureCollection', features: coords.length >= 2 ? [{ type:'Feature', properties:{}, geometry:{ type:'LineString', coordinates: coords } }] : [] };
+      try {
+        if (map.getSource(ids.lineSourceId)) map.getSource(ids.lineSourceId).setData(data);
+        else {
+          map.addSource(ids.casSourceId, { type:'geojson', data });
+          map.addLayer({ id: ids.casLayerId, type:'line', source: ids.casSourceId, paint:{ 'line-color':'#4fa3ff', 'line-width':6, 'line-opacity':0.30 } });
+          map.addSource(ids.lineSourceId, { type:'geojson', data });
+          map.addLayer({ id: ids.lineLayerId, type:'line', source: ids.lineSourceId, paint:{ 'line-color':'#7fd8ff', 'line-width':3, 'line-opacity':0.9, 'line-dasharray':[2,2] } });
+        }
+        if (map.getSource(ids.casSourceId)) map.getSource(ids.casSourceId).setData(data);
+      } catch {}
+      remoteDroneRouteLines.set(d.id, ids);
+
+      const target = d.target && Number.isFinite(Number(d.target.lon)) && Number.isFinite(Number(d.target.lat)) ? d.target : (coords.length >= 2 ? { lon: coords[coords.length-1][0], lat: coords[coords.length-1][1] } : null);
+      const existing = remoteDroneDestMarkers.get(d.id);
+      if (target) {
+        if (existing) existing.setLngLat([Number(target.lon), Number(target.lat)]);
+        else {
+          const el = document.createElement('div');
+          el.className = 'waypoint-marker';
+          el.style.background = '#4fa3ff';
+          el.style.borderColor = '#d7ecff';
+          el.style.width = '10px'; el.style.height = '10px';
+          el.title = `${d.name || 'Drone'} destination`;
+          remoteDroneDestMarkers.set(d.id, new maplibregl.Marker({ element: el, anchor:'center' }).setLngLat([Number(target.lon), Number(target.lat)]).addTo(map));
+        }
+      } else if (existing) {
+        try { existing.remove(); } catch {}
+        remoteDroneDestMarkers.delete(d.id);
+      }
+    }
+
+    function makeRemoteDroneEl(d) {
+      const el = document.createElement('div');
+      el.className = 'drone-marker';
+      el.style.width = '18px';
+      el.style.height = '18px';
+      el.style.borderRadius = '50%';
+      el.style.background = '#4fa3ff';
+      el.style.border = '2px solid #d7ecff';
+      el.style.boxShadow = '0 0 0 2px rgba(79,163,255,.25)';
+      const label = d.name || d.id || 'Drone';
+      const owner = d.ownerName || d.ownerPlayerId || '';
+      el.title = owner ? `${label} (owner: ${owner})` : label;
+      const tag = document.createElement('div');
+      tag.className = 'npc-hover-name';
+      tag.textContent = owner ? `${label} (${owner})` : label;
+      el.appendChild(tag);
+      return el;
+    }
+
+    function renderRemoteDrones(drones) {
+      if (!map) return;
+      const seen = new Set();
+      for (const d of (drones || [])) {
+        if (!d || !d.id) continue;
+        if (d.ownerPlayerId === playerSessionId) continue;
+        if (!Number.isFinite(Number(d.lat)) || !Number.isFinite(Number(d.lon))) continue;
+        if (autonomousDrone && d.id === autonomousDrone.id) continue;
+        if (utilityDrones.some(u => u.id === d.id)) continue;
+        seen.add(d.id);
+        let marker = remoteDroneMarkers.get(d.id);
+        const label = d.name || d.id || 'Drone';
+        const owner = d.ownerName || d.ownerPlayerId || '';
+        if (!marker) {
+          marker = new maplibregl.Marker({ element: makeRemoteDroneEl(d), anchor: 'center' })
+            .setLngLat([Number(d.lon), Number(d.lat)])
+            .addTo(map);
+          remoteDroneMarkers.set(d.id, marker);
+        } else {
+          marker.setLngLat([Number(d.lon), Number(d.lat)]);
+          const el = marker.getElement?.();
+          if (el) {
+            el.title = owner ? `${label} (owner: ${owner})` : label;
+            const tag = el.querySelector?.('.npc-hover-name');
+            if (tag) tag.textContent = owner ? `${label} (${owner})` : label;
+          }
+        }
+        renderRemoteDroneRoute(d);
+      }
+      for (const [id, marker] of Array.from(remoteDroneMarkers.entries())) {
+        if (seen.has(id)) continue;
+        try { marker.remove(); } catch {}
+        remoteDroneMarkers.delete(id);
+        clearRemoteDroneRoute(id);
+      }
+      for (const [id] of Array.from(remoteDroneRouteLines.entries())) {
+        if (!seen.has(id)) clearRemoteDroneRoute(id);
+      }
+    }
+
+    async function postPlayerGameState() {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return;
+      try {
+        await fetch('/api/game-state/player', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: playerSessionId, name: playerDisplayName || 'Player', lat: player.lat, lon: player.lon, heading: null })
+        });
+      } catch {}
+    }
+
+    async function postDroneGameState() {
+      const tasks = [];
+      if (autonomousDrone && Number.isFinite(autonomousDrone.lat) && Number.isFinite(autonomousDrone.lon)) {
+        tasks.push(fetch('/api/game-state/drone', {
+          method:'POST', headers:{'content-type':'application/json'},
+          body: JSON.stringify({ id: autonomousDrone.id, kind:'autonomous', name: autonomousDrone.id, lat: autonomousDrone.lat, lon: autonomousDrone.lon, ownerPlayerId: playerSessionId, ownerName: playerDisplayName })
+        }).catch(()=>{}));
+      }
+      for (const d of utilityDrones) {
+        if (!d || !Number.isFinite(d.lat) || !Number.isFinite(d.lon)) continue;
+        tasks.push(fetch('/api/game-state/drone', {
+          method:'POST', headers:{'content-type':'application/json'},
+          body: JSON.stringify({ id: d.id, kind: d.type || 'utility', name: d.id, lat: d.lat, lon: d.lon, ownerPlayerId: playerSessionId, ownerName: playerDisplayName })
+        }).catch(()=>{}));
+      }
+      // also register via WS (server keeps authoritative movement state)
+      if (autonomousDrone && Number.isFinite(autonomousDrone.lat) && Number.isFinite(autonomousDrone.lon)) {
+        wsSendMsg({ type:'drone.register', droneId: autonomousDrone.id, kind:'autonomous', name: autonomousDrone.id, lat: autonomousDrone.lat, lon: autonomousDrone.lon });
+      }
+      for (const d of utilityDrones) {
+        if (!d || !Number.isFinite(d.lat) || !Number.isFinite(d.lon)) continue;
+        wsSendMsg({ type:'drone.register', droneId: d.id, kind: d.type || 'utility', name: d.id, lat: d.lat, lon: d.lon });
+      }
+      if (tasks.length) await Promise.all(tasks);
+    }
+
+    async function pollGameState() {
+      try {
+        const res = await fetch('/api/game-state', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        renderOtherPlayers(data.players || []);
+        renderRemoteDrones(data.drones || []);
+      } catch {}
+    }
+
+    // --- WebSocket multiplayer (server-authoritative movement) ---
+    let smdrWs = null;
+    let smdrWsReady = false;
+    let smdrWsReconnectTimer = null;
+    let lastServerPlayers = [];
+    let lastServerDrones = [];
+
+    function wsUrl() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${location.host}/ws`;
+    }
+    function wsSendMsg(obj) {
+      try { if (smdrWs && smdrWs.readyState === 1) smdrWs.send(JSON.stringify(obj)); } catch {}
+    }
+
+    function applyServerPlayerRoute(p) {
+      if (!p || p.id !== playerSessionId || !player) return;
+      // server is authoritative for player movement/path
+      const hadRoute = Array.isArray(player.routeCoords) && player.routeCoords.length >= 2;
+      if (Array.isArray(p.routeCoords) && p.routeCoords.length >= 2) {
+        player.routeCoords = p.routeCoords.map(c => [Number(c[0]), Number(c[1])]);
+        if (Number.isFinite(Number(p.lon)) && Number.isFinite(Number(p.lat))) {
+          player.lon = Number(p.lon); player.lat = Number(p.lat);
+        }
+        renderPlayer();
+        updateRouteLine(player.routeCoords, `player:${playerId}`);
+        setStatus('Moving…');
+      } else {
+        player.routeCoords = [];
+        if (Number.isFinite(Number(p.lon)) && Number.isFinite(Number(p.lat))) {
+          player.lon = Number(p.lon); player.lat = Number(p.lat);
+        }
+        renderPlayer();
+        clearRouteForOwnerKey(`player:${playerId}`);
+        if (hadRoute) {
+          // arrival handling (local side effects)
+          maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
+          maybeAddTrailPoint(player.lat, player.lon);
+          checkQuestNpcProximity();
+          pickupAutonomousDroneIfClose();
+          void pickupJammerIfClose();
+          pickupBatteryIfClose();
+          loadBatteryIfClose();
+          loadDroneBatteryIfClose();
+        }
+      }
+      // local side effects during movement
+      if (Number.isFinite(player.lat) && Number.isFinite(player.lon)) {
+        maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
+        maybeAddTrailPoint(player.lat, player.lon);
+        checkQuestNpcProximity();
+        pickupBatteriesByProximity(25);
+        loadBatteryIfClose();
+        loadDroneBatteryIfClose();
+      }
+      drawFog();
+      updateFlyDroneButton();
+    }
+
+    function applyServerDroneState(drones) {
+      lastServerDrones = Array.isArray(drones) ? drones : [];
+      // Update our own autonomous drone from server if present
+      for (const d of lastServerDrones) {
+        if (!d || !d.id) continue;
+        if (autonomousDrone && d.id === autonomousDrone.id) {
+          if (Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lon))) {
+            autonomousDrone.lat = Number(d.lat); autonomousDrone.lon = Number(d.lon);
+          }
+          autonomousDrone.routeCoords = Array.isArray(d.routeCoords) ? d.routeCoords.map(c => [Number(c[0]), Number(c[1])]) : [];
+          autonomousDrone.moving = !!(autonomousDrone.routeCoords && autonomousDrone.routeCoords.length >= 2);
+          autonomousDrone.target = d.target || null;
+          if (autonomousDrone.marker) autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
+          if (autonomousDrone.routeCoords.length >= 2) {
+            setRouteCoordsForOwnerKey(`drone:${autonomousDrone.id}`, autonomousDrone.routeCoords);
+          } else {
+            clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
+          }
+        }
+        // Utility drones owned by us
+        const util = utilityDrones.find(u => u.id === d.id);
+        if (util) {
+          if (Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lon))) { util.lat = Number(d.lat); util.lon = Number(d.lon); }
+          util.routeCoords = Array.isArray(d.routeCoords) ? d.routeCoords.map(c => [Number(c[0]), Number(c[1])]) : [];
+          util.moving = !!(util.routeCoords && util.routeCoords.length >= 2);
+          if (util.marker) util.marker.setLngLat([util.lon, util.lat]);
+          if (util.routeCoords.length >= 2) setRouteCoordsForOwnerKey(`utility:${util.id}`, util.routeCoords);
+          else clearRouteForOwnerKey(`utility:${util.id}`);
+        }
+      }
+      refreshRouteDisplay();
+      renderRemoteDrones(lastServerDrones);
+    }
+
+    function handleWsMessage(msg) {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'hello') {
+        const newId = String(msg.playerId || '').trim();
+        const newName = String(msg.name || 'Player').trim() || 'Player';
+        const newNum = Number(msg.playerNum);
+        if (newId) {
+          const oldId = playerId;
+          playerId = newId;
+          playerSessionId = newId;
+          playerDisplayName = newName;
+          playerNum = Number.isFinite(newNum) ? newNum : null;
+          try { localStorage.setItem('smdr.player.id', playerId); } catch {}
+          // migrate revealed map entity key if changed
+          setActiveRevealedEntity(`player:${playerId}`);
+          // report current position to server
+          if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon)) {
+            wsSendMsg({ type: 'player.spawn', lat: player.lat, lon: player.lon, name: playerDisplayName });
+          } else {
+            wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
+          }
+          addLog(`Connected as ${playerDisplayName} (${playerId}).`, 'good');
+          // refresh revealed map from server for this identity
+          void loadRevealedMap(`player:${playerId}`);
+        }
+        return;
+      }
+      if (msg.type === 'state') {
+        const players = Array.isArray(msg.players) ? msg.players : [];
+        const drones = Array.isArray(msg.drones) ? msg.drones : [];
+        lastServerPlayers = players;
+        // own player
+        const me = players.find(p => p && p.id === playerSessionId);
+        if (me) applyServerPlayerRoute(me);
+        renderOtherPlayers(players);
+        applyServerDroneState(drones);
+        // also keep NPCs in sync if server sent them
+        if (Array.isArray(msg.npcs)) {
+          // lightweight sync: update names/owner display by refreshing local cache when changed
+          // (NPC full refresh is handled elsewhere; avoid disruptive re-render here)
+        }
+        return;
+      }
+      if (msg.type === 'player_arrived') {
+        if (msg.playerId === playerSessionId) {
+          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) {
+            player.lat = Number(msg.lat); player.lon = Number(msg.lon); renderPlayer();
+          }
+          player.routeCoords = [];
+          clearRouteForOwnerKey(`player:${playerId}`);
+          setStatus('Arrived');
+          setHint('Destination reached. Select the player and click another destination to move again.');
+          addPlayerLog(`Player arrived at ${Number(player?.lat).toFixed(5)}, ${Number(player?.lon).toFixed(5)}.`, 'good');
+          drawFog();
+        }
+        return;
+      }
+      if (msg.type === 'drone_arrived') {
+        if (autonomousDrone && msg.droneId === autonomousDrone.id) {
+          autonomousDrone.moving = false;
+          autonomousDrone.routeCoords = [];
+          clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
+          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) {
+            autonomousDrone.lat = Number(msg.lat); autonomousDrone.lon = Number(msg.lon);
+            if (autonomousDrone.marker) autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
+          }
+          addDroneLog(autonomousDrone.id, `Drone arrived at ${Number(autonomousDrone.lat).toFixed(5)}, ${Number(autonomousDrone.lon).toFixed(5)}.`, 'good');
+        }
+        const util = utilityDrones.find(u => u.id === msg.droneId);
+        if (util) {
+          util.moving = false;
+          util.routeCoords = [];
+          clearRouteForOwnerKey(`utility:${util.id}`);
+          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) { util.lat = Number(msg.lat); util.lon = Number(msg.lon); if (util.marker) util.marker.setLngLat([util.lon, util.lat]); }
+          addLog(`Drone ${util.id} arrived.`, 'good');
+        }
+        refreshRouteDisplay();
+        return;
+      }
+      if (msg.type === 'map_reset') {
+        void resetMapLocalState().then(() => {
+          addLog('Map was reset.', 'warn');
+          setHint('Map reset: NPCs, revealed map, and placed objects cleared.');
+        });
+        return;
+      }
+      if (msg.type === 'error') {
+        console.warn('[smdr ws] server error:', msg.message);
+        addLog(`Server: ${msg.message || 'error'}`, 'warn');
+      }
+    }
+
+    function connectGameWs() {
+      if (smdrWs && (smdrWs.readyState === 0 || smdrWs.readyState === 1)) return;
+      try {
+        smdrWs = new WebSocket(wsUrl());
+      } catch (e) {
+        scheduleWsReconnect();
+        return;
+      }
+      smdrWs.addEventListener('open', () => {
+        smdrWsReady = true;
+        addLog('Multiplayer connected (WebSocket).', 'good');
+        // if we already know our id from a previous session, server will assign a new one; that's fine.
+      });
+      smdrWs.addEventListener('message', (ev) => {
+        try { handleWsMessage(JSON.parse(String(ev.data || ''))); } catch {}
+      });
+      smdrWs.addEventListener('close', () => {
+        smdrWsReady = false;
+        smdrWs = null;
+        scheduleWsReconnect();
+      });
+      smdrWs.addEventListener('error', () => {
+        try { smdrWs?.close(); } catch {}
+      });
+    }
+    function scheduleWsReconnect() {
+      if (smdrWsReconnectTimer) return;
+      smdrWsReconnectTimer = setTimeout(() => { smdrWsReconnectTimer = null; connectGameWs(); }, 1500);
+    }
+
+    function startGameStateSync() {
+      if (window.__smdrGameStateSyncStarted) return;
+      window.__smdrGameStateSyncStarted = true;
+      connectGameWs();
+      // keep a light HTTP poll as fallback for NPCs/objects and initial state
+      setInterval(() => { void pollGameState(); }, 3000);
+      setInterval(() => {
+        // keep server informed of our position if not moving (spawn/teleport cases)
+        if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon) && !(Array.isArray(player.routeCoords) && player.routeCoords.length >= 2)) {
+          wsSendMsg({ type:'player.position', lat: player.lat, lon: player.lon, name: playerDisplayName });
+        }
+        void postDroneGameState();
+      }, 2000);
+      void pollGameState();
+    }
+
+    startGameStateSync();
 
     loadGameState();
     updateExploredStat();

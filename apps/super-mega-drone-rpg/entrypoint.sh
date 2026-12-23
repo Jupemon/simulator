@@ -9,6 +9,8 @@ exec > >(tee -a "$RUN_LOG_FILE") 2>&1
 
 cd /opt/simulator/apps/super-mega-drone-rpg
 
+node ./clear-player-tracks.mjs
+
 exec env \
   PORT=${PORT:-8091} \
   SIMULATOR_ASSETS_PATH=${SIMULATOR_ASSETS_PATH:-/opt/simulator/assets} \

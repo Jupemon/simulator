@@ -1,54 +1,5 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-19T10:45:57.334Z",
-  "npcs": [
-    {
-      "id": "npc_mxq8y8c1_i70pha",
-      "name": "Jammer",
-      "lat": 60.166268,
-      "lon": 24.943885,
-      "mode": "jammer",
-      "wanderRadiusM": 30
-    },
-    {
-      "id": "npc_mxq8zmte_3lktt4",
-      "name": "snatcher",
-      "lat": 60.160950653386806,
-      "lon": 24.949349150034863,
-      "mode": "snatcher",
-      "wanderRadiusM": 30
-    },
-    {
-      "id": "npc_mxq9spyc_3av2jn",
-      "name": "snatcher",
-      "lat": 60.170233,
-      "lon": 24.938886,
-      "mode": "snatcher",
-      "wanderRadiusM": 30
-    },
-    {
-      "id": "npc_mxtcwuih_e195mq",
-      "name": "Radar",
-      "lat": 60.1701,
-      "lon": 24.938092,
-      "mode": "radar",
-      "wanderRadiusM": 30
-    },
-    {
-      "id": "npc_mxuajlmu_nbly2w",
-      "name": "Radar",
-      "lat": 60.166601,
-      "lon": 24.959171,
-      "mode": "radar",
-      "wanderRadiusM": 30
-    },
-    {
-      "id": "npc_mxuakc0m_ztkt0p",
-      "name": "Jammer",
-      "lat": 60.17048755699024,
-      "lon": 24.959646386089176,
-      "mode": "jammer",
-      "wanderRadiusM": 30
-    }
-  ]
+  "updatedAt": "2026-12-23T08:32:37.636Z",
+  "npcs": []
 }

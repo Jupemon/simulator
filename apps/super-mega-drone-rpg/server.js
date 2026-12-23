@@ -4,10 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { startGazeboWorldContainer } from './gazebo.js';
 import dgram from 'node:dgram';
 import * as mavlink from './mavlink.js';
 import { Px4Telemetry } from './px4-telemetry.js';
+import { clearPlayerTracks } from './clear-player-tracks.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const makerPublicDir = path.resolve(here, '../super-mega-drone-rpg-maker/public');
@@ -44,6 +46,8 @@ const config = {
   escortEscorterUrl: process.env.ESCORT_ESCORTER_URL || '',
   escortAttackerUrl: process.env.ESCORT_ATTACKER_URL || '',
 };
+
+clearPlayerTracks(config.mapObjectsDir);
 
 const ESCORT_START = { lat: 60.17069, lon: 24.93922 };
 const ESCORT_GOAL = { lat: 60.17974, lon: 25.03398 };
@@ -554,15 +558,19 @@ function normalizeNpc(input) {
   const lat = Number(input.lat);
   const lon = Number(input.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher' || input.mode === 'radar') ? input.mode : 'stand';
+  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher' || input.mode === 'radar' || input.mode === 'charging_station' || input.mode === 'drainer') ? input.mode : 'stand';
   const wanderRadiusM = Math.max(5, Math.min(500, Number(input.wanderRadiusM) || 30));
-  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : (mode === 'radar' ? 'Radar' : 'NPC'));
+  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : (mode === 'radar' ? 'Radar' : (mode === 'charging_station' ? 'Charging station' : (mode === 'drainer' ? 'Drainer' : 'NPC'))));
+  const ownerPlayerId = typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0, 80) : (input.ownerPlayerId == null ? null : String(input.ownerPlayerId).slice(0, 80));
+  const ownerName = typeof input.ownerName === 'string' ? input.ownerName.slice(0, 60) : (input.ownerName == null ? null : String(input.ownerName).slice(0, 60));
   return {
     id: typeof input.id === 'string' && input.id ? input.id : `npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     name: String(input.name || nameDefault).slice(0, 60),
     lat, lon,
     mode,
     wanderRadiusM,
+    ownerPlayerId: ownerPlayerId || null,
+    ownerName: ownerName || null,
   };
 }
 
@@ -584,6 +592,39 @@ function saveNpcs(data) {
   const tmp = file + '.tmp';
   writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), npcs: data.npcs }, null, 2));
   renameSync(tmp, file);
+}
+
+// In-memory game state (NPCs persisted to disk; drones/players are runtime-only)
+const serverGameState = {
+  npcs: loadNpcs().npcs || [],
+  drones: new Map(),  // id -> {id, kind, lat, lon, heading, ownerPlayerId, name, updatedAt}
+  players: new Map(), // id -> {id, name, lat, lon, heading, updatedAt}
+};
+
+function persistNpcs() {
+  saveNpcs({ npcs: serverGameState.npcs });
+}
+
+function pruneGameState() {
+  const now = Date.now();
+  const connectedIds = new Set(Array.from(wsClients).map((c) => c.playerId).filter(Boolean));
+  for (const [id, p] of serverGameState.players) {
+    if (connectedIds.has(id)) continue;
+    if (!p?.updatedAt || (now - p.updatedAt) > 15000) serverGameState.players.delete(id);
+  }
+  for (const [id, d] of serverGameState.drones) {
+    if (!d?.updatedAt || (now - d.updatedAt) > 15000) serverGameState.drones.delete(id);
+  }
+}
+
+function gameStateSnapshot() {
+  pruneGameState();
+  return {
+    npcs: serverGameState.npcs,
+    drones: Array.from(serverGameState.drones.values()),
+    players: Array.from(serverGameState.players.values()),
+    ts: Date.now(),
+  };
 }
 
 function loadRevealedMap(entityId = 'player') {
@@ -1313,6 +1354,441 @@ async function runGenerateWorldJob(jobId, opts) {
   }
 }
 
+// -----------------------------
+// Multiplayer WebSocket + server-authoritative movement
+// -----------------------------
+
+const wsClients = new Set(); // { ws, playerId }
+let nextPlayerNum = 1;
+
+function wsSend(ws, obj) {
+  try {
+    if (!ws || ws.socket?.destroyed) return;
+    const data = Buffer.from(JSON.stringify(obj));
+    let header;
+    if (data.length < 126) header = Buffer.from([0x81, data.length]);
+    else if (data.length < 65536) { header = Buffer.alloc(4); header[0]=0x81; header[1]=126; header.writeUInt16BE(data.length,2); }
+    else { header = Buffer.alloc(10); header[0]=0x81; header[1]=127; header.writeBigUInt64BE(BigInt(data.length),2); }
+    ws.socket.write(Buffer.concat([header, data]));
+  } catch {}
+}
+
+function wsBroadcast(obj) {
+  const msg = JSON.stringify(obj);
+  for (const c of wsClients) {
+    try {
+      if (!c.ws || c.ws.socket?.destroyed) { wsClients.delete(c); continue; }
+      const data = Buffer.from(msg);
+      let header;
+      if (data.length < 126) header = Buffer.from([0x81, data.length]);
+      else if (data.length < 65536) { header = Buffer.alloc(4); header[0]=0x81; header[1]=126; header.writeUInt16BE(data.length,2); }
+      else { header = Buffer.alloc(10); header[0]=0x81; header[1]=127; header.writeBigUInt64BE(BigInt(data.length),2); }
+      c.ws.socket.write(Buffer.concat([header, data]));
+    } catch { wsClients.delete(c); }
+  }
+}
+
+function wsBroadcastState() {
+  wsBroadcast({ type: 'state', ...gameStateSnapshot() });
+}
+
+function parseWsFrames(buffer, onMessage) {
+  // returns remaining buffer
+  let off = 0;
+  while (off + 2 <= buffer.length) {
+    const b0 = buffer[off];
+    const b1 = buffer[off + 1];
+    const fin = (b0 & 0x80) !== 0;
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let len = b1 & 0x7f;
+    let pos = off + 2;
+    if (len === 126) { if (buffer.length < pos + 2) break; len = buffer.readUInt16BE(pos); pos += 2; }
+    else if (len === 127) { if (buffer.length < pos + 8) break; const big = buffer.readBigUInt64BE(pos); len = Number(big); pos += 8; }
+    let mask = null;
+    if (masked) { if (buffer.length < pos + 4) break; mask = buffer.slice(pos, pos + 4); pos += 4; }
+    if (buffer.length < pos + len) break;
+    let payload = buffer.slice(pos, pos + len);
+    if (mask) { const out = Buffer.allocUnsafe(payload.length); for (let i=0;i<payload.length;i++) out[i]=payload[i]^mask[i%4]; payload = out; }
+    off = pos + len;
+    if (opcode === 0x8) { onMessage({ type: 'close' }); continue; }
+    if (opcode === 0x9) { onMessage({ type: 'ping', payload }); continue; }
+    if (opcode === 0xA) { continue; }
+    if (!fin) continue; // ignore fragmented (unlikely for our small messages)
+    if (opcode === 0x1) {
+      try { onMessage({ type: 'text', data: JSON.parse(payload.toString('utf8')) }); } catch {}
+    }
+  }
+  return buffer.slice(off);
+}
+
+async function fetchOsrmRoute(startLat, startLon, endLat, endLon) {
+  // Try OSRM upstream directly. Profile: routed-foot/driving (as used by proxy)
+  const start = `${startLon},${startLat}`;
+  const end = `${endLon},${endLat}`;
+  const base = config.osrmUpstream.replace(/\/$/, '');
+  // osrmUpstream is like https://routing.openstreetmap.de ; our app uses /routed-foot/route/v1/driving
+  const url = `${base}/routed-foot/route/v1/driving/${start};${end}?overview=full&geometries=geojson`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 10000);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { 'accept': 'application/json' } });
+    if (!res.ok) throw new Error(`OSRM ${res.status}`);
+    const data = await res.json();
+    const coords = data?.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) throw new Error('No route');
+    return coords.map((c) => [Number(c[0]), Number(c[1])]); // [lon,lat]
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ensurePlayer(playerId) {
+  let p = serverGameState.players.get(playerId);
+  if (!p) {
+    const num = nextPlayerNum++;
+    p = {
+      id: playerId,
+      playerNum: num,
+      name: `Player ${num}`,
+      lat: null, lon: null, heading: null,
+      routeCoords: [], // [lon,lat][]
+      target: null,
+      speedMps: 20,
+      updatedAt: Date.now(),
+    };
+    serverGameState.players.set(playerId, p);
+  }
+  return p;
+}
+
+function normalizeDrone(dr) {
+  if (!dr) return null;
+  return {
+    id: dr.id,
+    kind: dr.kind || 'drone',
+    name: dr.name || dr.id,
+    lat: dr.lat, lon: dr.lon,
+    heading: Number.isFinite(dr.heading) ? dr.heading : null,
+    ownerPlayerId: dr.ownerPlayerId || null,
+    ownerName: dr.ownerName || null,
+    routeCoords: Array.isArray(dr.routeCoords) ? dr.routeCoords : [],
+    target: dr.target || null,
+    speedMps: Number.isFinite(dr.speedMps) ? dr.speedMps : 15,
+    moving: !!dr.moving,
+    updatedAt: dr.updatedAt || Date.now(),
+  };
+}
+
+function ensureDrone(id, ownerPlayerId, ownerName) {
+  let d = serverGameState.drones.get(id);
+  if (!d) {
+    d = { id, kind:'drone', name:id, lat:null, lon:null, heading:null, ownerPlayerId: ownerPlayerId||null, ownerName: ownerName||null, routeCoords:[], target:null, speedMps:15, moving:false, updatedAt:Date.now() };
+    serverGameState.drones.set(id, d);
+  }
+  return d;
+}
+
+async function startPlayerMove(playerId, destLat, destLon) {
+  const p = ensurePlayer(playerId);
+  if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) throw new Error('Player position not set');
+  if (!Number.isFinite(destLat) || !Number.isFinite(destLon)) throw new Error('Invalid destination');
+  let coords;
+  try {
+    coords = await fetchOsrmRoute(p.lat, p.lon, destLat, destLon);
+  } catch (e) {
+    // fallback to straight line
+    coords = [[p.lon, p.lat], [destLon, destLat]];
+  }
+  // ensure starts at current pos
+  coords[0] = [p.lon, p.lat];
+  coords[coords.length - 1] = [destLon, destLat];
+  p.routeCoords = coords;
+  p.target = { lat: destLat, lon: destLon };
+  p.updatedAt = Date.now();
+  wsBroadcast({ type: 'player_route', playerId: p.id, routeCoords: p.routeCoords, target: p.target });
+  wsBroadcastState();
+  return p;
+}
+
+async function startDroneMove(droneId, destLat, destLon, speedMps, meta = {}) {
+  const d = ensureDrone(droneId, meta.ownerPlayerId, meta.ownerName);
+  if (Number.isFinite(meta.lat) && Number.isFinite(meta.lon)) { d.lat = meta.lat; d.lon = meta.lon; }
+  if (meta.name) d.name = String(meta.name).slice(0, 60);
+  if (meta.kind) d.kind = String(meta.kind).slice(0, 40);
+  if (meta.ownerPlayerId) d.ownerPlayerId = String(meta.ownerPlayerId).slice(0, 80);
+  if (meta.ownerName) d.ownerName = String(meta.ownerName).slice(0, 60);
+  if (Number.isFinite(speedMps) && speedMps > 0) d.speedMps = speedMps;
+  if (!Number.isFinite(d.lat) || !Number.isFinite(d.lon)) throw new Error('Drone position not set');
+  let coords;
+  try {
+    coords = await fetchOsrmRoute(d.lat, d.lon, destLat, destLon);
+  } catch (e) {
+    coords = [[d.lon, d.lat], [destLon, destLat]];
+  }
+  coords[0] = [d.lon, d.lat];
+  coords[coords.length - 1] = [destLon, destLat];
+  d.routeCoords = coords;
+  d.target = { lat: destLat, lon: destLon };
+  d.moving = true;
+  d.updatedAt = Date.now();
+  wsBroadcast({ type: 'drone_route', droneId: d.id, routeCoords: d.routeCoords, target: d.target, ownerPlayerId: d.ownerPlayerId });
+  wsBroadcastState();
+  return d;
+}
+
+function stopDroneMove(droneId) {
+  const d = serverGameState.drones.get(droneId);
+  if (!d) return;
+  d.routeCoords = [];
+  d.target = null;
+  d.moving = false;
+  d.updatedAt = Date.now();
+  wsBroadcast({ type: 'drone_route', droneId: d.id, routeCoords: [], target: null, ownerPlayerId: d.ownerPlayerId });
+  wsBroadcastState();
+}
+
+function tickMovement(dtSec) {
+  let changed = false;
+  // players
+  for (const p of serverGameState.players.values()) {
+    const coords = Array.isArray(p.routeCoords) ? p.routeCoords : [];
+    if (coords.length < 2 || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    let remaining = (Number(p.speedMps) || 20) * dtSec;
+    // advance along polyline from current position
+    // rebuild coords so first is current pos
+    let curLon = p.lon, curLat = p.lat;
+    // find closest segment progress by walking from front
+    let i = 0;
+    // consume segments
+    let newCoords = [[curLon, curLat], ...coords.slice(1)];
+    while (remaining > 0 && newCoords.length >= 2) {
+      const a = newCoords[0];
+      const b = newCoords[1];
+      const seg = haversineMeters(a[1], a[0], b[1], b[0]);
+      if (seg <= 0.0001) { newCoords.splice(1, 1); continue; }
+      if (remaining >= seg) {
+        remaining -= seg;
+        curLon = b[0]; curLat = b[1];
+        newCoords.splice(0, 1); // advance past a
+        // newCoords[0] is now b; keep going
+        continue;
+      } else {
+        const t = remaining / seg;
+        curLon = a[0] + (b[0] - a[0]) * t;
+        curLat = a[1] + (b[1] - a[1]) * t;
+        newCoords[0] = [curLon, curLat];
+        remaining = 0;
+      }
+    }
+    p.lon = curLon; p.lat = curLat;
+    p.updatedAt = Date.now();
+    if (newCoords.length < 2) {
+      // arrived
+      if (p.target) { p.lon = p.target.lon; p.lat = p.target.lat; }
+      p.routeCoords = [];
+      p.target = null;
+      wsBroadcast({ type: 'player_arrived', playerId: p.id, lat: p.lat, lon: p.lon });
+    } else {
+      p.routeCoords = newCoords;
+    }
+    changed = true;
+  }
+
+  // drones
+  for (const d of serverGameState.drones.values()) {
+    const coords = Array.isArray(d.routeCoords) ? d.routeCoords : [];
+    if (!d.moving || coords.length < 2 || !Number.isFinite(d.lat) || !Number.isFinite(d.lon)) continue;
+    let remaining = (Number(d.speedMps) || 15) * dtSec;
+    let curLon = d.lon, curLat = d.lat;
+    let newCoords = [[curLon, curLat], ...coords.slice(1)];
+    while (remaining > 0 && newCoords.length >= 2) {
+      const a = newCoords[0];
+      const b = newCoords[1];
+      const seg = haversineMeters(a[1], a[0], b[1], b[0]);
+      if (seg <= 0.0001) { newCoords.splice(1, 1); continue; }
+      if (remaining >= seg) {
+        remaining -= seg;
+        curLon = b[0]; curLat = b[1];
+        newCoords.splice(0, 1);
+        continue;
+      } else {
+        const t = remaining / seg;
+        curLon = a[0] + (b[0] - a[0]) * t;
+        curLat = a[1] + (b[1] - a[1]) * t;
+        newCoords[0] = [curLon, curLat];
+        remaining = 0;
+      }
+    }
+    d.lon = curLon; d.lat = curLat;
+    d.updatedAt = Date.now();
+    if (newCoords.length < 2) {
+      if (d.target) { d.lon = d.target.lon; d.lat = d.target.lat; }
+      d.routeCoords = [];
+      d.target = null;
+      d.moving = false;
+      wsBroadcast({ type: 'drone_arrived', droneId: d.id, lat: d.lat, lon: d.lon, ownerPlayerId: d.ownerPlayerId });
+    } else {
+      d.routeCoords = newCoords;
+    }
+    changed = true;
+  }
+
+  if (changed) wsBroadcastState();
+}
+
+setInterval(() => {
+  try { tickMovement(0.1); } catch (e) { console.error('[smdr] tick error', e); }
+}, 100);
+
+function setupWebSocketServer(httpServer) {
+  httpServer.on('upgrade', (req, socket) => {
+    try {
+      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      if (url.pathname !== '/ws') { socket.destroy(); return; }
+      const key = String(req.headers['sec-websocket-key'] || '');
+      if (!key) { socket.destroy(); return; }
+      const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write([
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${accept}`,
+        '', ''
+      ].join('\r\n'));
+
+      const ws = { socket, playerId: null };
+      const client = { ws, playerId: null };
+      wsClients.add(client);
+
+      // assign player (unique sequential id: Player 1, Player 2, ...)
+      const num = nextPlayerNum++;
+      const playerId = `player-${num}`;
+      const assigned = {
+        id: playerId,
+        playerNum: num,
+        name: `Player ${num}`,
+        lat: null, lon: null, heading: null,
+        routeCoords: [],
+        target: null,
+        speedMps: 20,
+        updatedAt: Date.now(),
+      };
+      serverGameState.players.set(playerId, assigned);
+      client.playerId = playerId;
+      ws.playerId = playerId;
+
+      wsSend(ws, { type: 'hello', playerId: assigned.id, playerNum: assigned.playerNum, name: assigned.name });
+      wsBroadcastState();
+
+      let buf = Buffer.alloc(0);
+      socket.on('data', async (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        buf = parseWsFrames(buf, async (msg) => {
+          if (msg.type === 'close') { try { socket.end(); } catch {} return; }
+          if (msg.type === 'ping') {
+            // pong
+            try {
+              const p = msg.payload || Buffer.alloc(0);
+              let header;
+              if (p.length < 126) header = Buffer.from([0x8A, p.length]);
+              else if (p.length < 65536) { header = Buffer.alloc(4); header[0]=0x8A; header[1]=126; header.writeUInt16BE(p.length,2); }
+              else { header = Buffer.alloc(10); header[0]=0x8A; header[1]=127; header.writeBigUInt64BE(BigInt(p.length),2); }
+              socket.write(Buffer.concat([header, p]));
+            } catch {}
+            return;
+          }
+          if (msg.type !== 'text') return;
+          const data = msg.data || {};
+          try {
+            if (data.type === 'player.spawn') {
+              const p = ensurePlayer(client.playerId);
+              if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
+                p.lat = Number(data.lat); p.lon = Number(data.lon);
+              }
+              if (data.name) p.name = String(data.name).slice(0, 40);
+              p.updatedAt = Date.now();
+              wsBroadcastState();
+            } else if (data.type === 'player.move') {
+              const p = ensurePlayer(client.playerId);
+              // allow client to report current position as starting point (server-authoritative for path/progress)
+              const fromLat = Number(data.fromLat);
+              const fromLon = Number(data.fromLon);
+              if (Number.isFinite(fromLat) && Number.isFinite(fromLon)) {
+                if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon) || haversineMeters(p.lat, p.lon, fromLat, fromLon) < 500) {
+                  p.lat = fromLat; p.lon = fromLon;
+                }
+              }
+              await startPlayerMove(client.playerId, Number(data.lat), Number(data.lon));
+            } else if (data.type === 'player.stop') {
+              const p = ensurePlayer(client.playerId);
+              p.routeCoords = []; p.target = null; p.updatedAt = Date.now();
+              wsBroadcast({ type: 'player_route', playerId: p.id, routeCoords: [], target: null });
+              wsBroadcastState();
+            } else if (data.type === 'player.position') {
+              // lightweight position sync (e.g. initial placement / teleport) - only when not moving
+              const p = ensurePlayer(client.playerId);
+              if ((!p.routeCoords || p.routeCoords.length < 2) && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
+                p.lat = Number(data.lat); p.lon = Number(data.lon); p.updatedAt = Date.now();
+                wsBroadcastState();
+              }
+            } else if (data.type === 'drone.register') {
+              const id = String(data.droneId || '').trim().slice(0, 120);
+              if (!id) return;
+              const d = ensureDrone(id, client.playerId, ensurePlayer(client.playerId).name);
+              if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) { d.lat = Number(data.lat); d.lon = Number(data.lon); }
+              if (data.kind) d.kind = String(data.kind).slice(0,40);
+              if (data.name) d.name = String(data.name).slice(0,60);
+              d.ownerPlayerId = client.playerId;
+              d.ownerName = ensurePlayer(client.playerId).name;
+              d.updatedAt = Date.now();
+              wsBroadcastState();
+            } else if (data.type === 'drone.move') {
+              const id = String(data.droneId || '').trim().slice(0, 120);
+              if (!id) return;
+              const p = ensurePlayer(client.playerId);
+              await startDroneMove(id, Number(data.lat), Number(data.lon), Number(data.speedMps) || 15, {
+                ownerPlayerId: client.playerId,
+                ownerName: p.name,
+                lat: Number.isFinite(Number(data.fromLat)) ? Number(data.fromLat) : undefined,
+                lon: Number.isFinite(Number(data.fromLon)) ? Number(data.fromLon) : undefined,
+                kind: data.kind,
+                name: data.name,
+              });
+            } else if (data.type === 'drone.stop') {
+              const id = String(data.droneId || '').trim().slice(0, 120);
+              if (!id) return;
+              stopDroneMove(id);
+            } else if (data.type === 'drone.remove') {
+              const id = String(data.droneId || '').trim().slice(0, 120);
+              if (!id) return;
+              serverGameState.drones.delete(id);
+              wsBroadcast({ type:'drone_removed', droneId:id });
+              wsBroadcastState();
+            } else if (data.type === 'drone.position') {
+              const id = String(data.droneId || '').trim().slice(0, 120);
+              if (!id) return;
+              const d = ensureDrone(id, client.playerId, ensurePlayer(client.playerId).name);
+              if (!d.moving && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
+                d.lat = Number(data.lat); d.lon = Number(data.lon); d.updatedAt = Date.now();
+                wsBroadcastState();
+              }
+            } else if (data.type === 'ping') {
+              wsSend(ws, { type:'pong', t: Date.now() });
+            }
+          } catch (e) {
+            wsSend(ws, { type: 'error', message: e?.message || String(e) });
+          }
+        });
+      });
+      socket.on('close', () => { wsClients.delete(client); wsBroadcastState(); });
+      socket.on('error', () => { wsClients.delete(client); });
+    } catch (e) {
+      try { socket.destroy(); } catch {}
+    }
+  });
+}
+
 const { server, protocol } = await createWebServer({
   keyPath: config.sslKeyPath,
   certPath: config.sslCertPath,
@@ -1466,49 +1942,110 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message });
       }
     }
+    if (req.method === 'POST' && url.pathname === '/api/player-trail/clear') {
+      try {
+        await new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, [path.join(here, 'clear-player-tracks.mjs')], {
+            env: { ...process.env, MAP_OBJECTS_DIR: config.mapObjectsDir },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let stderr = '';
+          child.stderr.on('data', (d) => { stderr += String(d); });
+          child.on('error', reject);
+          child.on('exit', (code) => code === 0 ? resolve() : reject(new Error(stderr || `clear-player-tracks exited with code ${code}`)));
+        });
+        return sendJson(res, 200, { ok: true });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/revealed-map') {
       const entityId = String(url.searchParams.get('entity') || 'player');
       const data = loadRevealedMap(entityId);
       return sendJson(res, 200, data);
     }
+    if (req.method === 'GET' && url.pathname === '/api/game-state') {
+      return sendJson(res, 200, gameStateSnapshot());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/game-state/player') {
+      try {
+        const payload = await readJsonBody(req);
+        const id = String(payload.id || '').trim().slice(0, 80);
+        const lat = Number(payload.lat);
+        const lon = Number(payload.lon);
+        if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'id, lat, lon required' });
+        serverGameState.players.set(id, {
+          id,
+          name: String(payload.name || 'Player').trim().slice(0, 40) || 'Player',
+          lat, lon,
+          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : null,
+          updatedAt: Date.now(),
+        });
+        return sendJson(res, 200, { ok: true });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/game-state/drone') {
+      try {
+        const payload = await readJsonBody(req);
+        const id = String(payload.id || '').trim().slice(0, 120);
+        const lat = Number(payload.lat);
+        const lon = Number(payload.lon);
+        if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'id, lat, lon required' });
+        serverGameState.drones.set(id, {
+          id,
+          kind: String(payload.kind || 'drone').slice(0, 40),
+          name: String(payload.name || payload.id || 'Drone').slice(0, 60),
+          lat, lon,
+          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : null,
+          ownerPlayerId: String(payload.ownerPlayerId || '').slice(0, 80) || null,
+          updatedAt: Date.now(),
+        });
+        return sendJson(res, 200, { ok: true });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/game-state/drone/remove') {
+      try {
+        const payload = await readJsonBody(req);
+        const id = String(payload.id || '').trim();
+        if (id) serverGameState.drones.delete(id);
+        return sendJson(res, 200, { ok: true });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
     if (req.method === 'GET' && url.pathname === '/api/map-objects/npcs') {
-      return sendJson(res, 200, loadNpcs());
+      return sendJson(res, 200, { version: 1, npcs: serverGameState.npcs });
     }
     if (req.method === 'POST' && url.pathname === '/api/map-objects/npcs') {
       try {
         const payload = await readJsonBody(req);
         const npc = normalizeNpc(payload);
         if (!npc) return sendJson(res, 400, { error: 'Invalid NPC (lat/lon required)' });
-        const data = loadNpcs();
-        data.npcs.push(npc);
-        saveNpcs(data);
-        return sendJson(res, 200, { ok: true, npc, npcs: data.npcs });
+        serverGameState.npcs.push(npc);
+        persistNpcs();
+        return sendJson(res, 200, { ok: true, npc, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
     if (req.method === 'PUT' && url.pathname.startsWith('/api/map-objects/npcs/')) {
       try {
         const id = decodeURIComponent(url.pathname.split('/').pop() || '');
         const payload = await readJsonBody(req);
-        const data = loadNpcs();
-        const idx = data.npcs.findIndex(n => n.id === id);
+        const idx = serverGameState.npcs.findIndex(n => n.id === id);
         if (idx < 0) return sendJson(res, 404, { error: 'NPC not found' });
-        const npc = normalizeNpc({ ...data.npcs[idx], ...payload, id });
+        const npc = normalizeNpc({ ...serverGameState.npcs[idx], ...payload, id });
         if (!npc) return sendJson(res, 400, { error: 'Invalid NPC' });
-        data.npcs[idx] = npc;
-        saveNpcs(data);
-        return sendJson(res, 200, { ok: true, npc, npcs: data.npcs });
+        serverGameState.npcs[idx] = npc;
+        persistNpcs();
+        return sendJson(res, 200, { ok: true, npc, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
     if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/npcs/')) {
       try {
         const id = decodeURIComponent(url.pathname.split('/').pop() || '');
-        const data = loadNpcs();
-        const before = data.npcs.length;
-        data.npcs = data.npcs.filter(n => n.id !== id);
-        if (data.npcs.length === before) return sendJson(res, 404, { error: 'NPC not found' });
-        saveNpcs(data);
-        return sendJson(res, 200, { ok: true, npcs: data.npcs });
+        const before = serverGameState.npcs.length;
+        serverGameState.npcs = serverGameState.npcs.filter(n => n.id !== id);
+        if (serverGameState.npcs.length === before) return sendJson(res, 404, { error: 'NPC not found' });
+        persistNpcs();
+        return sendJson(res, 200, { ok: true, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/api/revealed-map') {
@@ -1530,6 +2067,30 @@ const { server, protocol } = await createWebServer({
         const entityId = String(payload.entity || url.searchParams.get('entity') || 'player');
         saveRevealedMap([], entityId);
         return sendJson(res, 200, { ok: true, entityId: safeEntityId(entityId), count: 0 });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/reset-map') {
+      try {
+        const scriptPath = path.join(here, 'reset-map.mjs');
+        const result = await new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, REVEALED_MAP_DIR: config.revealedMapDir, MAP_OBJECTS_DIR: config.mapObjectsDir },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let stdout = ''; let stderr = '';
+          child.stdout.on('data', (d) => { stdout += String(d); });
+          child.stderr.on('data', (d) => { stderr += String(d); });
+          child.on('error', reject);
+          child.on('exit', (code) => code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr || `reset-map exited with code ${code}`)));
+        });
+        serverGameState.npcs = [];
+        wsBroadcast({ type: 'map_reset', ts: Date.now() });
+        wsBroadcastState();
+        let details = {};
+        try { details = JSON.parse((result.stdout || '{}').trim() || '{}'); } catch {}
+        return sendJson(res, 200, { ok: true, ...details });
       } catch (error) {
         return sendJson(res, 500, { error: error.message });
       }
@@ -1925,6 +2486,7 @@ const { server, protocol } = await createWebServer({
 
 
 startCameraMavlinkListener();
+setupWebSocketServer(server);
 
 server.listen(config.port, () => {
   console.log(`[smdr] Super Mega Drone RPG listening on ${protocol} port ${config.port}`);
