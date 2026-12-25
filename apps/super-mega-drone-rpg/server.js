@@ -594,15 +594,180 @@ function saveNpcs(data) {
   renameSync(tmp, file);
 }
 
-// In-memory game state (NPCs persisted to disk; drones/players are runtime-only)
+function playersStateFile() {
+  return path.join(config.mapObjectsDir, 'players_state.json');
+}
+
+function loadPlayersState() {
+  try {
+    const file = playersStateFile();
+    if (!existsSync(file)) return { nextPlayerNum: 1, players: [] };
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const players = Array.isArray(data.players) ? data.players : [];
+    const nextPlayerNum = Number.isFinite(Number(data.nextPlayerNum)) ? Math.max(1, Number(data.nextPlayerNum)) : 1;
+    return { nextPlayerNum, players };
+  } catch {
+    return { nextPlayerNum: 1, players: [] };
+  }
+}
+
+function savePlayersState() {
+  try {
+    mkdirSync(config.mapObjectsDir, { recursive: true });
+    const players = Array.from(serverGameState.players.values()).map((p) => ({
+      id: p.id,
+      playerNum: p.playerNum,
+      name: p.name,
+      lat: Number.isFinite(Number(p.lat)) ? Number(p.lat) : null,
+      lon: Number.isFinite(Number(p.lon)) ? Number(p.lon) : null,
+      heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
+      updatedAt: p.updatedAt || Date.now(),
+    }));
+    const file = playersStateFile();
+    const tmp = file + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), nextPlayerNum, players }, null, 2));
+    renameSync(tmp, file);
+  } catch (e) {
+    console.warn('[smdr] failed to save players state:', e?.message || e);
+  }
+}
+
+const _loadedPlayersState = loadPlayersState();
+let nextPlayerNum = Math.max(1, Number(_loadedPlayersState.nextPlayerNum) || 1);
+
+// In-memory game state (NPCs persisted to disk; players persisted to disk; drones runtime-only)
 const serverGameState = {
   npcs: loadNpcs().npcs || [],
   drones: new Map(),  // id -> {id, kind, lat, lon, heading, ownerPlayerId, name, updatedAt}
   players: new Map(), // id -> {id, name, lat, lon, heading, updatedAt}
+  noFlyZones: loadNoFlyZones(),
+  mineZones: loadMineZones(),
 };
+
+// Restore persisted players (offline until they reconnect)
+for (const p of (_loadedPlayersState.players || [])) {
+  if (!p || !p.id) continue;
+  const id = String(p.id).slice(0, 80);
+  const playerNum = Number.isFinite(Number(p.playerNum)) ? Number(p.playerNum) : null;
+  if (playerNum != null) nextPlayerNum = Math.max(nextPlayerNum, playerNum + 1);
+  serverGameState.players.set(id, {
+    id,
+    playerNum: playerNum ?? nextPlayerNum++,
+    name: String(p.name || (playerNum ? `Player ${playerNum}` : 'Player')).slice(0, 40),
+    lat: Number.isFinite(Number(p.lat)) ? Number(p.lat) : null,
+    lon: Number.isFinite(Number(p.lon)) ? Number(p.lon) : null,
+    heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
+    routeCoords: [],
+    target: null,
+    speedMps: 20,
+    updatedAt: Number(p.updatedAt) || Date.now(),
+  });
+}
 
 function persistNpcs() {
   saveNpcs({ npcs: serverGameState.npcs });
+}
+
+function normalizeNoFlyZone(input) {
+  if (!input || typeof input !== 'object') return null;
+  const west = Number(input.west);
+  const south = Number(input.south);
+  const east = Number(input.east);
+  const north = Number(input.north);
+  if (![west,south,east,north].every(Number.isFinite)) return null;
+  if (east <= west || north <= south) return null;
+  if (Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) return null;
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id.slice(0, 80) : `nfz_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,8)}`,
+    name: String(input.name || 'No Fly Zone').slice(0, 60),
+    west, south, east, north,
+    ownerPlayerId: typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0,80) : null,
+    ownerName: typeof input.ownerName === 'string' ? input.ownerName.slice(0,60) : null,
+    createdAt: input.createdAt || new Date().toISOString(),
+  };
+}
+
+function noFlyZonesFile() {
+  return path.join(config.mapObjectsDir, 'no_fly_zones.json');
+}
+
+function loadNoFlyZones() {
+  try {
+    const file = noFlyZonesFile();
+    if (!existsSync(file)) return [];
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const zones = Array.isArray(data.zones) ? data.zones.map(normalizeNoFlyZone).filter(Boolean) : [];
+    return zones;
+  } catch {
+    return [];
+  }
+}
+
+function saveNoFlyZones(zones) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = noFlyZonesFile();
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), zones }, null, 2));
+  renameSync(tmp, file);
+}
+
+function persistNoFlyZones() {
+  saveNoFlyZones(serverGameState.noFlyZones || []);
+}
+
+function pointInNoFlyZone(lat, lon) {
+  const zones = Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [];
+  for (const z of zones) {
+    if (lon >= z.west && lon <= z.east && lat >= z.south && lat <= z.north) return z;
+  }
+  return null;
+}
+
+function normalizeMineZone(input) {
+  if (!input || typeof input !== 'object') return null;
+  const west = Number(input.west);
+  const south = Number(input.south);
+  const east = Number(input.east);
+  const north = Number(input.north);
+  if (![west,south,east,north].every(Number.isFinite)) return null;
+  if (east <= west || north <= south) return null;
+  if (Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) return null;
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id.slice(0, 80) : `mine_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,8)}`,
+    name: String(input.name || 'Mine Field').slice(0, 60),
+    west, south, east, north,
+    ownerPlayerId: typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0,80) : null,
+    ownerName: typeof input.ownerName === 'string' ? input.ownerName.slice(0,60) : null,
+    createdAt: input.createdAt || new Date().toISOString(),
+  };
+}
+
+function mineZonesFile() {
+  return path.join(config.mapObjectsDir, 'mine_zones.json');
+}
+
+function loadMineZones() {
+  try {
+    const file = mineZonesFile();
+    if (!existsSync(file)) return [];
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const zones = Array.isArray(data.zones) ? data.zones.map(normalizeMineZone).filter(Boolean) : [];
+    return zones;
+  } catch {
+    return [];
+  }
+}
+
+function saveMineZones(zones) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = mineZonesFile();
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), zones }, null, 2));
+  renameSync(tmp, file);
+}
+
+function persistMineZones() {
+  saveMineZones(serverGameState.mineZones || []);
 }
 
 function pruneGameState() {
@@ -623,6 +788,8 @@ function gameStateSnapshot() {
     npcs: serverGameState.npcs,
     drones: Array.from(serverGameState.drones.values()),
     players: Array.from(serverGameState.players.values()),
+    noFlyZones: Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [],
+    mineZones: Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [],
     ts: Date.now(),
   };
 }
@@ -1359,7 +1526,6 @@ async function runGenerateWorldJob(jobId, opts) {
 // -----------------------------
 
 const wsClients = new Set(); // { ws, playerId }
-let nextPlayerNum = 1;
 
 function wsSend(ws, obj) {
   try {
@@ -1493,6 +1659,7 @@ async function startPlayerMove(playerId, destLat, destLon) {
   const p = ensurePlayer(playerId);
   if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) throw new Error('Player position not set');
   if (!Number.isFinite(destLat) || !Number.isFinite(destLon)) throw new Error('Invalid destination');
+  if (haversineMeters(p.lat, p.lon, destLat, destLon) > 5000) throw new Error('Destination too far (max 5 km).');
   let coords;
   try {
     coords = await fetchOsrmRoute(p.lat, p.lon, destLat, destLon);
@@ -1520,14 +1687,11 @@ async function startDroneMove(droneId, destLat, destLon, speedMps, meta = {}) {
   if (meta.ownerName) d.ownerName = String(meta.ownerName).slice(0, 60);
   if (Number.isFinite(speedMps) && speedMps > 0) d.speedMps = speedMps;
   if (!Number.isFinite(d.lat) || !Number.isFinite(d.lon)) throw new Error('Drone position not set');
-  let coords;
-  try {
-    coords = await fetchOsrmRoute(d.lat, d.lon, destLat, destLon);
-  } catch (e) {
-    coords = [[d.lon, d.lat], [destLon, destLat]];
-  }
-  coords[0] = [d.lon, d.lat];
-  coords[coords.length - 1] = [destLon, destLat];
+  if (haversineMeters(d.lat, d.lon, destLat, destLon) > 5000) throw new Error('Destination too far (max 5 km).');
+  const nfzDest = pointInNoFlyZone(destLat, destLon);
+  if (nfzDest) throw new Error(`Destination is inside no-fly zone${nfzDest.name ? ` (${nfzDest.name})` : ''}.`);
+  // Drones fly straight line (not road/pathfinding).
+  const coords = [[d.lon, d.lat], [destLon, destLat]];
   d.routeCoords = coords;
   d.target = { lat: destLat, lon: destLon };
   d.moving = true;
@@ -1677,9 +1841,16 @@ function setupWebSocketServer(httpServer) {
       serverGameState.players.set(playerId, assigned);
       client.playerId = playerId;
       ws.playerId = playerId;
-
-      wsSend(ws, { type: 'hello', playerId: assigned.id, playerNum: assigned.playerNum, name: assigned.name });
-      wsBroadcastState();
+      let helloSent = false;
+      const sendInitialHello = () => {
+        if (helloSent) return;
+        helloSent = true;
+        const p = serverGameState.players.get(client.playerId) || assigned;
+        wsSend(ws, { type: 'hello', playerId: p.id, playerNum: p.playerNum, name: p.name, lat: p.lat, lon: p.lon });
+        wsBroadcastState();
+      };
+      // Give client a moment to send player.resume before sending default hello.
+      const helloTimer = setTimeout(sendInitialHello, 700);
 
       let buf = Buffer.alloc(0);
       socket.on('data', async (chunk) => {
@@ -1701,13 +1872,50 @@ function setupWebSocketServer(httpServer) {
           if (msg.type !== 'text') return;
           const data = msg.data || {};
           try {
-            if (data.type === 'player.spawn') {
+            if (data.type === 'player.resume') {
+              const requestedId = String(data.playerId || '').trim().slice(0, 80);
+              if (requestedId) {
+                const existing = serverGameState.players.get(requestedId);
+                if (existing) {
+                  if (client.playerId && client.playerId !== requestedId) {
+                    const temp = serverGameState.players.get(client.playerId);
+                    const otherUsingTemp = Array.from(wsClients).some(c => c !== client && c.playerId === client.playerId);
+                    if (!otherUsingTemp && temp && !Number.isFinite(temp.lat) && !Number.isFinite(temp.lon)) {
+                      serverGameState.players.delete(client.playerId);
+                    }
+                  }
+                  client.playerId = requestedId;
+                  ws.playerId = requestedId;
+                  existing.updatedAt = Date.now();
+                  if (data.name) existing.name = String(data.name).slice(0, 40);
+                  helloSent = true;
+                  try { clearTimeout(helloTimer); } catch {}
+                  wsSend(ws, { type: 'hello', playerId: existing.id, playerNum: existing.playerNum, name: existing.name, lat: existing.lat, lon: existing.lon });
+                  savePlayersState();
+                  wsBroadcastState();
+                  return;
+                }
+              }
+              // unknown id: fall through to normal hello/current assignment
+              helloSent = true;
+              try { clearTimeout(helloTimer); } catch {}
+              const cur = ensurePlayer(client.playerId);
+              wsSend(ws, { type: 'hello', playerId: cur.id, playerNum: cur.playerNum, name: cur.name, lat: cur.lat, lon: cur.lon });
+              return;
+            } else if (data.type === 'player.spawn') {
               const p = ensurePlayer(client.playerId);
               if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
-                p.lat = Number(data.lat); p.lon = Number(data.lon);
+                const nlat = Number(data.lat); const nlon = Number(data.lon);
+                const hasPos = Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+                const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
+                // Prevent accidental teleports/jumps once spawned; allow initial placement only.
+                if (!hasPos || dist <= 300) {
+                  p.lat = nlat; p.lon = nlon;
+                }
               }
               if (data.name) p.name = String(data.name).slice(0, 40);
               p.updatedAt = Date.now();
+              savePlayersState();
               wsBroadcastState();
             } else if (data.type === 'player.move') {
               const p = ensurePlayer(client.playerId);
@@ -1729,14 +1937,27 @@ function setupWebSocketServer(httpServer) {
               // lightweight position sync (e.g. initial placement / teleport) - only when not moving
               const p = ensurePlayer(client.playerId);
               if ((!p.routeCoords || p.routeCoords.length < 2) && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
-                p.lat = Number(data.lat); p.lon = Number(data.lon); p.updatedAt = Date.now();
-                wsBroadcastState();
+                const nlat = Number(data.lat); const nlon = Number(data.lon);
+                const hasPos = Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+                const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
+                // Once spawned, do not allow jumps to a far-away position.
+                if (!hasPos || dist <= 300) {
+                  p.lat = nlat; p.lon = nlon;
+                  p.updatedAt = Date.now();
+                  savePlayersState();
+                  wsBroadcastState();
+                }
               }
             } else if (data.type === 'drone.register') {
               const id = String(data.droneId || '').trim().slice(0, 120);
               if (!id) return;
+              const lat = Number(data.lat); const lon = Number(data.lon);
+              if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                const nfz = pointInNoFlyZone(lat, lon);
+                if (nfz) { wsSend(ws, { type:'error', message:`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.` }); return; }
+              }
               const d = ensureDrone(id, client.playerId, ensurePlayer(client.playerId).name);
-              if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) { d.lat = Number(data.lat); d.lon = Number(data.lon); }
+              if (Number.isFinite(lat) && Number.isFinite(lon)) { d.lat = lat; d.lon = lon; }
               if (data.kind) d.kind = String(data.kind).slice(0,40);
               if (data.name) d.name = String(data.name).slice(0,60);
               d.ownerPlayerId = client.playerId;
@@ -1770,7 +1991,10 @@ function setupWebSocketServer(httpServer) {
               if (!id) return;
               const d = ensureDrone(id, client.playerId, ensurePlayer(client.playerId).name);
               if (!d.moving && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
-                d.lat = Number(data.lat); d.lon = Number(data.lon); d.updatedAt = Date.now();
+                const nlat = Number(data.lat); const nlon = Number(data.lon);
+                const nfz = pointInNoFlyZone(nlat, nlon);
+                if (nfz) { wsSend(ws, { type:'error', message:`Drone cannot enter no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.` }); return; }
+                d.lat = nlat; d.lon = nlon; d.updatedAt = Date.now();
                 wsBroadcastState();
               }
             } else if (data.type === 'ping') {
@@ -1781,8 +2005,8 @@ function setupWebSocketServer(httpServer) {
           }
         });
       });
-      socket.on('close', () => { wsClients.delete(client); wsBroadcastState(); });
-      socket.on('error', () => { wsClients.delete(client); });
+      socket.on('close', () => { wsClients.delete(client); savePlayersState(); wsBroadcastState(); });
+      socket.on('error', () => { wsClients.delete(client); savePlayersState(); });
     } catch (e) {
       try { socket.destroy(); } catch {}
     }
@@ -2022,6 +2246,7 @@ const { server, protocol } = await createWebServer({
         if (!npc) return sendJson(res, 400, { error: 'Invalid NPC (lat/lon required)' });
         serverGameState.npcs.push(npc);
         persistNpcs();
+        wsBroadcastState();
         return sendJson(res, 200, { ok: true, npc, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
@@ -2035,6 +2260,7 @@ const { server, protocol } = await createWebServer({
         if (!npc) return sendJson(res, 400, { error: 'Invalid NPC' });
         serverGameState.npcs[idx] = npc;
         persistNpcs();
+        wsBroadcastState();
         return sendJson(res, 200, { ok: true, npc, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
@@ -2045,6 +2271,7 @@ const { server, protocol } = await createWebServer({
         serverGameState.npcs = serverGameState.npcs.filter(n => n.id !== id);
         if (serverGameState.npcs.length === before) return sendJson(res, 404, { error: 'NPC not found' });
         persistNpcs();
+        wsBroadcastState();
         return sendJson(res, 200, { ok: true, npcs: serverGameState.npcs });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
@@ -2071,6 +2298,92 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message });
       }
     }
+    if (req.method === 'GET' && url.pathname === '/api/map-objects/no-fly-zones') {
+      return sendJson(res, 200, { version: 1, zones: serverGameState.noFlyZones || [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map-objects/no-fly-zones') {
+      try {
+        const payload = await readJsonBody(req);
+        const zone = normalizeNoFlyZone(payload);
+        if (!zone) return sendJson(res, 400, { error: 'Invalid no-fly zone (west,south,east,north required)' });
+        serverGameState.noFlyZones = Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [];
+        serverGameState.noFlyZones.push(zone);
+        persistNoFlyZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zone, zones: serverGameState.noFlyZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/no-fly-zones/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const before = (serverGameState.noFlyZones || []).length;
+        serverGameState.noFlyZones = (serverGameState.noFlyZones || []).filter(z => z.id !== id);
+        if (serverGameState.noFlyZones.length === before) return sendJson(res, 404, { error: 'No-fly zone not found' });
+        persistNoFlyZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zones: serverGameState.noFlyZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/map-objects/mine-zones') {
+      return sendJson(res, 200, { version: 1, zones: serverGameState.mineZones || [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map-objects/mine-zones') {
+      try {
+        const payload = await readJsonBody(req);
+        const zone = normalizeMineZone(payload);
+        if (!zone) return sendJson(res, 400, { error: 'Invalid mine zone (west,south,east,north required)' });
+        serverGameState.mineZones = Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [];
+        serverGameState.mineZones.push(zone);
+        persistMineZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zone, zones: serverGameState.mineZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/mine-zones/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const before = (serverGameState.mineZones || []).length;
+        serverGameState.mineZones = (serverGameState.mineZones || []).filter(z => z.id !== id);
+        if (serverGameState.mineZones.length === before) return sendJson(res, 404, { error: 'Mine zone not found' });
+        persistMineZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zones: serverGameState.mineZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/save-map') {
+      try {
+        const payload = await readJsonBody(req).catch(() => ({}));
+        const rawName = String(payload.name || '').trim();
+        const name = rawName.slice(0, 60) || `map-${new Date().toISOString().replace(/[:.]/g,'-')}`;
+        const safeName = name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80) || `map_${Date.now()}`;
+        const dir = path.join(config.mapObjectsDir, 'saved_maps');
+        mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${safeName}.json`);
+        const data = {
+          version: 1,
+          name,
+          savedAt: new Date().toISOString(),
+          npcs: Array.isArray(serverGameState.npcs) ? serverGameState.npcs : [],
+          noFlyZones: Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [],
+          mineZones: Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [],
+        };
+        const tmp = file + '.tmp';
+        writeFileSync(tmp, JSON.stringify(data, null, 2));
+        renameSync(tmp, file);
+        return sendJson(res, 200, { ok: true, name, file: `${safeName}.json` });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
     if (req.method === 'POST' && url.pathname === '/api/reset-map') {
       try {
         const scriptPath = path.join(here, 'reset-map.mjs');
@@ -2086,6 +2399,8 @@ const { server, protocol } = await createWebServer({
           child.on('exit', (code) => code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr || `reset-map exited with code ${code}`)));
         });
         serverGameState.npcs = [];
+        serverGameState.noFlyZones = [];
+        serverGameState.mineZones = [];
         wsBroadcast({ type: 'map_reset', ts: Date.now() });
         wsBroadcastState();
         let details = {};
@@ -2487,6 +2802,15 @@ const { server, protocol } = await createWebServer({
 
 startCameraMavlinkListener();
 setupWebSocketServer(server);
+
+setInterval(() => { try { savePlayersState(); } catch {} }, 10000);
+function shutdownSaveAndExit(signal) {
+  try { console.log(`[smdr] saving player state on ${signal}`); } catch {}
+  try { savePlayersState(); } catch {}
+  process.exit(0);
+}
+process.on('SIGINT', () => shutdownSaveAndExit('SIGINT'));
+process.on('SIGTERM', () => shutdownSaveAndExit('SIGTERM'));
 
 server.listen(config.port, () => {
   console.log(`[smdr] Super Mega Drone RPG listening on ${protocol} port ${config.port}`);

@@ -176,10 +176,18 @@
             <option value="tracker">Tracker drone</option>
           </select>
         </label>
+        <label>Zone tool
+          <select id="zoneToolSelect" style="min-width:160px;">
+            <option value="">Select zone…</option>
+            <option value="no_fly_zone">No fly zone</option>
+            <option value="mine_zone">Mine zone</option>
+          </select>
+        </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
         <button id="hostileDroneToggleBtn" type="button" aria-pressed="false">Hostile drones: ON</button>
         <button id="dronePanicBtn" type="button" style="background:#5a1f1f;border-color:#c66;color:#ffe1e1;">Drone panic</button>
         <button id="resetMapBtn" type="button" style="background:#3a2a1a;border-color:#d6a15b;color:#ffe8c9;">Reset map</button>
+        <button id="saveMapBtn" type="button" style="background:#1f3a2a;border-color:#6bd68a;color:#dfffe8;">Save map</button>
       </div>
       <div class="map-console-layout">
         <div class="map-stage" id="mapStage">
@@ -219,7 +227,7 @@
           <div id="gameOverOverlay" style="display:none;position:absolute;inset:0;background:rgba(0,0,0,.72);z-index:30;align-items:center;justify-content:center;">
             <div style="background:#12181d;border:1px solid #5a2a2a;border-radius:16px;padding:28px 24px;min-width:min(420px,90vw);text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.55);">
               <div style="font-size:34px;font-weight:800;color:#ff8a8a;letter-spacing:.04em;">GAME OVER</div>
-              <div style="margin-top:10px;color:#d7c7c7;font-size:14px;line-height:1.5;">You got blown up by hostile drone.</div>
+              <div id="gameOverMessage" style="margin-top:10px;color:#d7c7c7;font-size:14px;line-height:1.5;">You got blown up by hostile drone.</div>
               <button id="restartGameBtn" type="button" style="margin-top:18px;background:#3a1a1a;border-color:#a44;color:#fff;padding:10px 16px;font-weight:700;">Restart</button>
             </div>
           </div>
@@ -2160,6 +2168,8 @@
     }
 
     function spawnAutonomousDroneAt(lat, lon) {
+      const nfz = isPointInNoFlyZone(lat, lon);
+      if (nfz) { addLog(`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
       if (!map) return;
       autonomousDrone = {
         id: `auto-drone-${playerSessionId}`,
@@ -2198,6 +2208,8 @@
 
     function routeAutonomousDroneTo(destLat, destLon) {
       if (!autonomousDrone) return;
+      const nfz = isPointInNoFlyZone(destLat, destLon);
+      if (nfz) { addDroneLog(autonomousDrone.id, `Cannot fly into no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
       if (autonomousDrone.takeover) {
         addDroneLog(autonomousDrone.id, 'Control lost: hostile takeover in progress.', 'warn');
         return;
@@ -3769,6 +3781,7 @@
         let marker = npcMarkers.get(npc.id);
         const el = makeNpcMarkerEl(npc);
         // Hover label: name + owner (all spawned objects)
+        el.style.position = 'relative';
         const ownerLabel = npc.ownerName || npc.ownerPlayerId || '';
         const npcLabel = `${npc.name || 'Object'}${ownerLabel ? ` (owner: ${ownerLabel})` : ''}`;
         el.title = npcLabel;
@@ -3776,6 +3789,10 @@
         hover.className = 'npc-hover-name';
         hover.textContent = npcLabel;
         el.appendChild(hover);
+        const wrap = document.createElement('div');
+        wrap.style.width = el.style.width || '24px';
+        wrap.style.height = el.style.height || '24px';
+        wrap.appendChild(el);
         // Jammer/Snatcher click: load batteries mode OR pickup (select player then click object).
         if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
           el.style.cursor = 'pointer';
@@ -3832,11 +3849,11 @@
           });
         }
         if (!marker) {
-          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+          marker = new maplibregl.Marker({ element: wrap, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
           npcMarkers.set(npc.id, marker);
         } else {
           try { marker.remove(); } catch {}
-          marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+          marker = new maplibregl.Marker({ element: wrap, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
           npcMarkers.set(npc.id, marker);
         }
       }
@@ -4039,9 +4056,21 @@
       clearHostileDrones();
       stopDroneControlUi();
       const overlay = document.getElementById('gameOverOverlay');
+      const msg = document.getElementById('gameOverMessage');
+      if (msg) msg.textContent = 'You got blown up by hostile drone.';
       if (overlay) overlay.style.display = 'flex';
       setStatus('Game over');
       setHint('Game over. Press Restart to try again.');
+    }
+
+    function triggerMineGameOver(zone) {
+      if (gameOver) return;
+      triggerGameOver();
+      const msg = document.getElementById('gameOverMessage');
+      if (msg) msg.textContent = `You got blown up by a mine in ${zone?.name || 'mine field'}.`;
+      addLog(`Player walked more than 50m inside mine field (${zone?.name || 'mine field'}) and was blown up.`, 'warn');
+      setStatus('Game over - mine');
+      setHint('Game over. You walked into a mine field. Press Restart to try again.');
     }
 
     async function restartGame() {
@@ -4068,6 +4097,7 @@
       pendingBatteryLoadDroneId = null;
       inventory = { drones: 0, jammers: 0, snatchers: 0, batteries: 0 };
       updateInventoryUi();
+      resetMineZoneTracking();
 
       // Clear all placed world objects (jammers/snatchers)
       try {
@@ -4709,7 +4739,13 @@
         // road backfill removed
         try { drawFog(); } catch (e) { console.warn(e); }
         try { drawRouteOverlay(); } catch (e) { console.warn(e); }
+        try { ensureZonePattern(); } catch (e) { console.warn(e); }
+        try { renderDangerZones(); } catch (e) { console.warn(e); }
+        // Mobile browsers sometimes need a resize nudge after layout settles.
+        setTimeout(() => { try { map.resize(); drawFog(); } catch {} }, 150);
+        setTimeout(() => { try { map.resize(); drawFog(); } catch {} }, 600);
       });
+      window.addEventListener('resize', () => { try { map?.resize?.(); } catch {} });
       map.on('move', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('resize', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('zoom', () => { drawFog(); updateNpcDialogBubble(); });
@@ -4733,6 +4769,8 @@
 
         const util = getSelectedUtilityDrone();
         if (util) {
+          const nfz = isPointInNoFlyZone(destLat, destLon);
+          if (nfz) { addLog(`Cannot fly drone into no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
           util.selected = false;
           renderUtilityDrones();
           try { flyUtilityDroneTo(util, destLat, destLon); } catch (err) { console.error(err); addLog(`Drone route failed: ${err.message}`, 'warn'); }
@@ -4756,6 +4794,8 @@
               }
               return;
             }
+            const nfz = isPointInNoFlyZone(destLat, destLon);
+            if (nfz) { addDroneLog(autonomousDrone.id, `Cannot place waypoint in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
             autonomousWaypoints.push([destLon, destLat]);
             renderAutonomousWaypointMarkers();
             drawRoute([[autonomousDrone.lon, autonomousDrone.lat], ...autonomousWaypoints]);
@@ -4767,6 +4807,8 @@
             return;
           }
 
+          const nfz = isPointInNoFlyZone(destLat, destLon);
+          if (nfz) { addDroneLog(autonomousDrone.id, `Cannot fly drone into no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
           autonomousDrone.selected = false;
           autonomousWaypointMode = false;
           autonomousWaypoints = [];
@@ -5095,6 +5137,8 @@
       if (width >= 3 || height >= 3) {
         if (wasGenerateMode) {
           applyGenerateBoxSelection(minX, minY, maxX, maxY);
+        } else if (window.__pendingZoneTool === 'no_fly_zone' || window.__pendingZoneTool === 'mine_zone') {
+          void createZoneFromBox(window.__pendingZoneTool, minX, minY, maxX, maxY);
         } else {
           if (map && typeof map.unproject === 'function') {
             const corners = [
@@ -5477,6 +5521,8 @@
     }
     function flyUtilityDroneTo(drone, destLat, destLon) {
       if (!drone) return;
+      const nfz = isPointInNoFlyZone(destLat, destLon);
+      if (nfz) { addLog(`Cannot fly drone into no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
       if (drone._anim) { cancelAnimationFrame(drone._anim); drone._anim = null; }
       const start=[drone.lon,drone.lat], end=[destLon,destLat];
       const totalDist = haversine(start[1],start[0],end[1],end[0]);
@@ -5530,6 +5576,8 @@
     }
     function spawnUtilityDrone(type) {
       if (!player) { addLog('No player location.', 'warn'); return; }
+      const nfz = isPointInNoFlyZone(player.lat, player.lon);
+      if (nfz) { addLog(`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
       const n = utilityDrones.filter(d => d.type === type).length + 1;
       const id = `${type}-drone-${n}-${String(playerSessionId || playerId || 'p').slice(-6)}`;
       const d = { id, type, lat: player.lat, lon: player.lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
@@ -5784,6 +5832,29 @@
       try { renderConsole(); } catch {}
     }
 
+    const saveMapBtn = document.getElementById('saveMapBtn');
+    if (saveMapBtn) saveMapBtn.addEventListener('click', async () => {
+      const name = prompt('Save map as (name):', `map-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}`);
+      if (name == null) return;
+      try {
+        saveMapBtn.disabled = true;
+        const res = await fetch('/api/save-map', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Save failed (${res.status})`);
+        addLog(`Map saved: ${data.name || name} (${data.file || ''})`, 'good');
+        setHint(`Map saved as "${data.name || name}".`);
+      } catch (err) {
+        console.error(err);
+        addLog(`Map save failed: ${err.message}`, 'warn');
+      } finally {
+        saveMapBtn.disabled = false;
+      }
+    });
+
     const resetMapBtn = document.getElementById('resetMapBtn');
     if (resetMapBtn) resetMapBtn.addEventListener('click', async () => {
       const ok = confirm('Reset map? This clears NPCs, revealed map, and placed map objects.');
@@ -5978,6 +6049,169 @@
         console.error(err);
         addLog(`Failed to spawn NPC: ${err.message}`, 'warn');
         setHint(`Failed to spawn NPC: ${err.message}`);
+      }
+    });
+
+    // --- No-fly / mine zones ---
+    window.__pendingZoneTool = '';
+    let noFlyZones = [];
+    let mineZones = [];
+    let mineZoneDistanceInsideM = 0;
+    let lastMineZonePos = null;
+
+    function zoneBounds(z) {
+      return [[z.west, z.south], [z.east, z.south], [z.east, z.north], [z.west, z.north], [z.west, z.south]];
+    }
+    function isPointInNoFlyZone(lat, lon) {
+      for (const z of noFlyZones || []) {
+        if (lon >= z.west && lon <= z.east && lat >= z.south && lat <= z.north) return z;
+      }
+      return null;
+    }
+    function isPointInMineZone(lat, lon) {
+      for (const z of mineZones || []) {
+        if (lon >= z.west && lon <= z.east && lat >= z.south && lat <= z.north) return z;
+      }
+      return null;
+    }
+    function ensureZonePattern() {
+      if (!map || map.hasImage('nfz-checker')) return;
+      const size = 16;
+      const c = document.createElement('canvas');
+      c.width = size; c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0,0,size,size);
+      ctx.strokeStyle = 'rgba(255,60,60,0.95)';
+      ctx.lineWidth = 2;
+      // checkered/grid red lines
+      ctx.beginPath();
+      ctx.moveTo(0, 0); ctx.lineTo(size, 0);
+      ctx.moveTo(0, 0); ctx.lineTo(0, size);
+      ctx.moveTo(size/2, 0); ctx.lineTo(size/2, size);
+      ctx.moveTo(0, size/2); ctx.lineTo(size, size/2);
+      ctx.stroke();
+      // diagonal cross for stronger "checkered" look
+      ctx.strokeStyle = 'rgba(255,60,60,0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0,0); ctx.lineTo(size,size);
+      ctx.moveTo(size,0); ctx.lineTo(0,size);
+      ctx.stroke();
+      const img = ctx.getImageData(0,0,size,size);
+      map.addImage('nfz-checker', img, { pixelRatio: 2 });
+    }
+
+    function ensureZonesLayer(sourceId, fillId, lineId, zones, opts = {}) {
+      if (!map) return;
+      const data = {
+        type: 'FeatureCollection',
+        features: (zones || []).map((z) => ({
+          type: 'Feature',
+          properties: { id: z.id, name: z.name || '' },
+          geometry: { type: 'Polygon', coordinates: [zoneBounds(z)] }
+        }))
+      };
+      if (!map.getSource(sourceId)) {
+        map.addSource(sourceId, { type:'geojson', data });
+        const fillPaint = opts.fillPattern
+          ? { 'fill-pattern': opts.fillPattern, 'fill-opacity': opts.fillOpacity ?? 0.55 }
+          : { 'fill-color': opts.fillColor || '#ff3b3b', 'fill-opacity': opts.fillOpacity ?? 0.22 };
+        map.addLayer({ id: fillId, type:'fill', source: sourceId, paint: fillPaint });
+        const linePaint = { 'line-color': opts.lineColor || '#ff4d4d', 'line-width':2, 'line-opacity':0.95 };
+        const lineLayout = {};
+        if (opts.lineDasharray) linePaint['line-dasharray'] = opts.lineDasharray;
+        map.addLayer({ id: lineId, type:'line', source: sourceId, paint: linePaint, layout: lineLayout });
+      } else {
+        map.getSource(sourceId).setData(data);
+      }
+    }
+    function renderNoFlyZones() {
+      try {
+        ensureZonePattern();
+        ensureZonesLayer('no-fly-zones','no-fly-zones-fill','no-fly-zones-line', noFlyZones, { fillPattern: 'nfz-checker', fillOpacity: 0.75, lineColor: '#ff3b3b' });
+      } catch (e) { console.warn(e); }
+    }
+    function renderMineZones() {
+      try {
+        ensureZonesLayer('mine-zones','mine-zones-fill','mine-zones-line', mineZones, { fillColor: '#d10000', fillOpacity: 0.18, lineColor: '#ff1a1a', lineDasharray: [2, 2] });
+      } catch (e) { console.warn(e); }
+    }
+    function renderDangerZones() { renderNoFlyZones(); renderMineZones(); }
+
+    async function createZoneFromBox(kind, minX, minY, maxX, maxY) {
+      if (!map) return;
+      const a = map.unproject([minX, minY]);
+      const b = map.unproject([maxX, maxY]);
+      const west = Math.min(a.lng, b.lng);
+      const east = Math.max(a.lng, b.lng);
+      const south = Math.min(a.lat, b.lat);
+      const north = Math.max(a.lat, b.lat);
+      const isMine = kind === 'mine_zone';
+      const endpoint = isMine ? '/api/map-objects/mine-zones' : '/api/map-objects/no-fly-zones';
+      const payload = { west, south, east, north, name: isMine ? 'Mine Field' : 'No Fly Zone', ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
+      try {
+        const res = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to create zone');
+        if (isMine) {
+          if (Array.isArray(data.zones)) { mineZones = data.zones; renderMineZones(); }
+          addLog('Mine field zone created.', 'warn');
+          setHint('Mine field created. Drones can fly over it, but players are blown up after walking 50m inside.');
+        } else {
+          if (Array.isArray(data.zones)) { noFlyZones = data.zones; renderNoFlyZones(); }
+          addLog('No-fly zone created.', 'warn');
+          setHint('No-fly zone created. Drones cannot fly into or spawn inside red zones.');
+        }
+      } catch (e) {
+        addLog(`Zone creation failed: ${e.message}`, 'warn');
+      } finally {
+        window.__pendingZoneTool = '';
+        const sel = document.getElementById('zoneToolSelect');
+        if (sel) sel.value = '';
+      }
+    }
+
+    async function createNoFlyZoneFromBox(minX, minY, maxX, maxY) {
+      return createZoneFromBox('no_fly_zone', minX, minY, maxX, maxY);
+    }
+
+    function resetMineZoneTracking() {
+      mineZoneDistanceInsideM = 0;
+      lastMineZonePos = null;
+    }
+
+    function checkMineZoneStep(lat, lon) {
+      if (!player || !Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+      const zone = isPointInMineZone(lat, lon);
+      if (!zone) {
+        // left mine zone; reset counter
+        mineZoneDistanceInsideM = 0;
+        lastMineZonePos = null;
+        return false;
+      }
+      if (lastMineZonePos && Number.isFinite(lastMineZonePos.lat) && Number.isFinite(lastMineZonePos.lon)) {
+        mineZoneDistanceInsideM += haversineMetersLocal(lastMineZonePos.lat, lastMineZonePos.lon, lat, lon);
+      }
+      lastMineZonePos = { lat, lon };
+      if (mineZoneDistanceInsideM > 50) {
+        triggerMineGameOver(zone);
+        return true;
+      }
+      return false;
+    }
+
+    const zoneToolSelect = document.getElementById('zoneToolSelect');
+    if (zoneToolSelect) zoneToolSelect.addEventListener('change', () => {
+      const v = String(zoneToolSelect.value || '');
+      window.__pendingZoneTool = v;
+      if (v === 'no_fly_zone') {
+        setSelectMode(true);
+        setHint('No-fly zone: draw a box on the map to create a red no-fly zone.');
+        addLog('No-fly zone mode: draw a box on the map.');
+      } else if (v === 'mine_zone') {
+        setSelectMode(true);
+        setHint('Mine zone: draw a box on the map to create a red mine field (players blow up after 50m inside).');
+        addLog('Mine zone mode: draw a box on the map.');
       }
     });
 
@@ -6386,10 +6620,14 @@
     }
 
     function makeOtherPlayerEl(p) {
+      const wrap = document.createElement('div');
+      wrap.style.width = '28px';
+      wrap.style.height = '28px';
       const el = document.createElement('div');
       el.className = 'player-marker';
       el.style.background = '#ff8a5a';
       el.style.borderColor = '#ffd0bf';
+      el.style.position = 'relative';
       const label = p.name || p.id || 'Other player';
       el.title = label;
       el.textContent = (p.playerNum ? String(p.playerNum) : 'P');
@@ -6398,7 +6636,8 @@
       tag.className = 'npc-hover-name';
       tag.textContent = label;
       el.appendChild(tag);
-      return el;
+      wrap.appendChild(el);
+      return wrap;
     }
 
     function renderOtherPlayers(players) {
@@ -6420,7 +6659,8 @@
           marker.setLngLat([Number(p.lon), Number(p.lat)]);
           const el = marker.getElement?.();
           if (el) {
-            el.title = label;
+            const inner = el.querySelector?.('.player-marker') || el;
+            inner.title = label;
             const tag = el.querySelector?.('.npc-hover-name');
             if (tag) tag.textContent = label;
           }
@@ -6498,6 +6738,9 @@
     }
 
     function makeRemoteDroneEl(d) {
+      const wrap = document.createElement('div');
+      wrap.style.width = '18px';
+      wrap.style.height = '18px';
       const el = document.createElement('div');
       el.className = 'drone-marker';
       el.style.width = '18px';
@@ -6506,6 +6749,7 @@
       el.style.background = '#4fa3ff';
       el.style.border = '2px solid #d7ecff';
       el.style.boxShadow = '0 0 0 2px rgba(79,163,255,.25)';
+      el.style.position = 'relative';
       const label = d.name || d.id || 'Drone';
       const owner = d.ownerName || d.ownerPlayerId || '';
       el.title = owner ? `${label} (owner: ${owner})` : label;
@@ -6513,7 +6757,8 @@
       tag.className = 'npc-hover-name';
       tag.textContent = owner ? `${label} (${owner})` : label;
       el.appendChild(tag);
-      return el;
+      wrap.appendChild(el);
+      return wrap;
     }
 
     function renderRemoteDrones(drones) {
@@ -6538,7 +6783,8 @@
           marker.setLngLat([Number(d.lon), Number(d.lat)]);
           const el = marker.getElement?.();
           if (el) {
-            el.title = owner ? `${label} (owner: ${owner})` : label;
+            const inner = el.querySelector?.('.drone-marker') || el;
+            inner.title = owner ? `${label} (owner: ${owner})` : label;
             const tag = el.querySelector?.('.npc-hover-name');
             if (tag) tag.textContent = owner ? `${label} (${owner})` : label;
           }
@@ -6592,6 +6838,35 @@
       if (tasks.length) await Promise.all(tasks);
     }
 
+    function mergeNpcsFromServer(serverNpcs) {
+      if (!Array.isArray(serverNpcs)) return;
+      const prevById = new Map((npcs || []).map(n => [n.id, n]));
+      const next = serverNpcs.map((n) => {
+        const prev = prevById.get(n.id);
+        const merged = { ...(prev || {}), ...(n || {}) };
+        if (prev && Number.isFinite(prev.renderLat)) merged.renderLat = prev.renderLat;
+        if (prev && Number.isFinite(prev.renderLon)) merged.renderLon = prev.renderLon;
+        if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) merged.batteryRemainingSec = prev.batteryRemainingSec;
+        if (prev && Number.isFinite(Number(prev.batteryMaxSec))) merged.batteryMaxSec = prev.batteryMaxSec;
+        if (prev && Number.isFinite(Number(prev.snatchedCount))) merged.snatchedCount = prev.snatchedCount;
+        if (isJammerNpc(merged) || isSnatcherNpc(merged)) {
+          if (!Number.isFinite(Number(merged.batteryMaxSec))) merged.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
+          if (!Number.isFinite(Number(merged.batteryRemainingSec))) merged.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+        }
+        return merged;
+      });
+      // only rerender if changed (simple length/id check)
+      const oldIds = (npcs||[]).map(n=>n.id).join('|');
+      const newIds = next.map(n=>n.id).join('|');
+      const changed = oldIds !== newIds || (npcs||[]).length !== next.length ||
+        next.some((n) => {
+          const p = prevById.get(n.id);
+          return !p || p.name !== n.name || p.lat !== n.lat || p.lon !== n.lon || p.mode !== n.mode || p.ownerName !== n.ownerName || p.ownerPlayerId !== n.ownerPlayerId;
+        });
+      npcs = next;
+      if (changed) { try { renderNpcs(); startNpcWander?.(); } catch {} }
+    }
+
     async function pollGameState() {
       try {
         const res = await fetch('/api/game-state', { cache: 'no-store' });
@@ -6599,6 +6874,9 @@
         const data = await res.json();
         renderOtherPlayers(data.players || []);
         renderRemoteDrones(data.drones || []);
+        if (Array.isArray(data.npcs)) mergeNpcsFromServer(data.npcs);
+        if (Array.isArray(data.noFlyZones)) { noFlyZones = data.noFlyZones; renderNoFlyZones(); }
+        if (Array.isArray(data.mineZones)) { mineZones = data.mineZones; renderMineZones(); }
       } catch {}
     }
 
@@ -6621,18 +6899,32 @@
       if (!p || p.id !== playerSessionId || !player) return;
       // server is authoritative for player movement/path
       const hadRoute = Array.isArray(player.routeCoords) && player.routeCoords.length >= 2;
+      const nextLat = Number(p.lat);
+      const nextLon = Number(p.lon);
+      const hasNextPos = Number.isFinite(nextLat) && Number.isFinite(nextLon);
+      const hasLocalPos = Number.isFinite(Number(player.lat)) && Number.isFinite(Number(player.lon));
+      const jumpM = (hasNextPos && hasLocalPos) ? haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) : 0;
+      // Prevent sudden jumps once spawned (e.g. stale restore/duplicate session). Allow initial placement.
+      if (hasNextPos && hasLocalPos && jumpM > 500 && !(Array.isArray(p.routeCoords) && p.routeCoords.length >= 2)) {
+        return;
+      }
       if (Array.isArray(p.routeCoords) && p.routeCoords.length >= 2) {
         player.routeCoords = p.routeCoords.map(c => [Number(c[0]), Number(c[1])]);
-        if (Number.isFinite(Number(p.lon)) && Number.isFinite(Number(p.lat))) {
-          player.lon = Number(p.lon); player.lat = Number(p.lat);
+        if (hasNextPos) {
+          // Allow normal movement updates; ignore absurd jumps.
+          if (!hasLocalPos || haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) <= 2000) {
+            player.lon = nextLon; player.lat = nextLat;
+          }
         }
         renderPlayer();
         updateRouteLine(player.routeCoords, `player:${playerId}`);
         setStatus('Moving…');
       } else {
         player.routeCoords = [];
-        if (Number.isFinite(Number(p.lon)) && Number.isFinite(Number(p.lat))) {
-          player.lon = Number(p.lon); player.lat = Number(p.lat);
+        if (hasNextPos) {
+          if (!hasLocalPos || haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) <= 500) {
+            player.lon = nextLon; player.lat = nextLat;
+          }
         }
         renderPlayer();
         clearRouteForOwnerKey(`player:${playerId}`);
@@ -6656,6 +6948,7 @@
         pickupBatteriesByProximity(25);
         loadBatteryIfClose();
         loadDroneBatteryIfClose();
+        if (checkMineZoneStep(player.lat, player.lon)) return;
       }
       drawFog();
       updateFlyDroneButton();
@@ -6701,6 +6994,8 @@
         const newId = String(msg.playerId || '').trim();
         const newName = String(msg.name || 'Player').trim() || 'Player';
         const newNum = Number(msg.playerNum);
+        const savedLat = Number(msg.lat);
+        const savedLon = Number(msg.lon);
         if (newId) {
           const oldId = playerId;
           playerId = newId;
@@ -6710,12 +7005,24 @@
           try { localStorage.setItem('smdr.player.id', playerId); } catch {}
           // migrate revealed map entity key if changed
           setActiveRevealedEntity(`player:${playerId}`);
-          // report current position to server
-          if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon)) {
+
+          const hasLocalPos = !!(player && Number.isFinite(player.lat) && Number.isFinite(player.lon));
+          const hasSavedPos = Number.isFinite(savedLat) && Number.isFinite(savedLon);
+          if (!hasLocalPos && hasSavedPos) {
+            // Restore last known location (persisted on server)
+            Promise.resolve(startAt(savedLat, savedLon)).then(() => {
+              addLog(`Restored ${playerDisplayName} to last known location.`, 'good');
+              wsSendMsg({ type: 'player.spawn', lat: savedLat, lon: savedLon, name: playerDisplayName });
+            }).catch((e) => {
+              console.warn('restore position failed', e);
+              wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
+            });
+          } else if (hasLocalPos) {
             wsSendMsg({ type: 'player.spawn', lat: player.lat, lon: player.lon, name: playerDisplayName });
           } else {
             wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
           }
+
           addLog(`Connected as ${playerDisplayName} (${playerId}).`, 'good');
           // refresh revealed map from server for this identity
           void loadRevealedMap(`player:${playerId}`);
@@ -6731,11 +7038,9 @@
         if (me) applyServerPlayerRoute(me);
         renderOtherPlayers(players);
         applyServerDroneState(drones);
-        // also keep NPCs in sync if server sent them
-        if (Array.isArray(msg.npcs)) {
-          // lightweight sync: update names/owner display by refreshing local cache when changed
-          // (NPC full refresh is handled elsewhere; avoid disruptive re-render here)
-        }
+        if (Array.isArray(msg.npcs)) mergeNpcsFromServer(msg.npcs);
+        if (Array.isArray(msg.noFlyZones)) { noFlyZones = msg.noFlyZones; renderNoFlyZones(); }
+        if (Array.isArray(msg.mineZones)) { mineZones = msg.mineZones; renderMineZones(); }
         return;
       }
       if (msg.type === 'player_arrived') {
@@ -6798,7 +7103,11 @@
       smdrWs.addEventListener('open', () => {
         smdrWsReady = true;
         addLog('Multiplayer connected (WebSocket).', 'good');
-        // if we already know our id from a previous session, server will assign a new one; that's fine.
+        // Resume previous identity/location if available
+        const savedId = (() => { try { return localStorage.getItem('smdr.player.id') || ''; } catch { return ''; } })();
+        if (savedId) {
+          wsSendMsg({ type: 'player.resume', playerId: savedId, name: playerDisplayName || undefined });
+        }
       });
       smdrWs.addEventListener('message', (ev) => {
         try { handleWsMessage(JSON.parse(String(ev.data || ''))); } catch {}
