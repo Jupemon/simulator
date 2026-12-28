@@ -18,6 +18,9 @@ const config = {
   assetsDir: process.env.SIMULATOR_ASSETS_PATH || '/opt/simulator/assets',
   osrmUpstream: (process.env.OSRM_UPSTREAM || 'https://routing.openstreetmap.de').replace(/\/$/, ''),
   osrmUrl: '/api/osrm/routed-foot/route/v1/driving',
+  osrmLocalUrl: (process.env.OSRM_LOCAL_URL || 'http://127.0.0.1:5000').replace(/\/$/, ''),
+  osrmLocalProxyBase: '/api/osrm-local',
+  osrmMapsDir: process.env.OSRM_MAPS_DIR || '/opt/simulator/geofabrik_maps',
   overpassUpstream: (process.env.OVERPASS_UPSTREAM || 'https://overpass-api.de').replace(/\/$/, ''),
   sslKeyPath: process.env.SSL_KEY_PATH || '',
   sslCertPath: process.env.SSL_CERT_PATH || '',
@@ -723,6 +726,202 @@ function pointInNoFlyZone(lat, lon) {
   return null;
 }
 
+function _metersToLatDeg(m) { return m / 111320; }
+function _metersToLonDeg(m, lat) { return m / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180))); }
+function _inflateZoneRect(z, marginM = 25) {
+  const latPad = _metersToLatDeg(marginM);
+  const lonPad = _metersToLonDeg(marginM, (Number(z.south) + Number(z.north)) / 2);
+  return { west: z.west - lonPad, east: z.east + lonPad, south: z.south - latPad, north: z.north + latPad };
+}
+function _pointInRect(lat, lon, r) {
+  return lon >= r.west && lon <= r.east && lat >= r.south && lat <= r.north;
+}
+function _orient(ax, ay, bx, by, cx, cy) {
+  const v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (Math.abs(v) < 1e-12) return 0;
+  return v > 0 ? 1 : -1;
+}
+function _onSegment(ax, ay, bx, by, cx, cy) {
+  return Math.min(ax, cx) <= bx + 1e-12 && bx <= Math.max(ax, cx) + 1e-12 && Math.min(ay, cy) <= by + 1e-12 && by <= Math.max(ay, cy) + 1e-12;
+}
+function _segmentsIntersect(aLat, aLon, bLat, bLon, cLat, cLon, dLat, dLon) {
+  // x=lon, y=lat
+  const o1 = _orient(aLon, aLat, bLon, bLat, cLon, cLat);
+  const o2 = _orient(aLon, aLat, bLon, bLat, dLon, dLat);
+  const o3 = _orient(cLon, cLat, dLon, dLat, aLon, aLat);
+  const o4 = _orient(cLon, cLat, dLon, dLat, bLon, bLat);
+  if (o1 !== o2 && o3 !== o4) return true;
+  if (o1 === 0 && _onSegment(aLon, aLat, cLon, cLat, bLon, bLat)) return true;
+  if (o2 === 0 && _onSegment(aLon, aLat, dLon, dLat, bLon, bLat)) return true;
+  if (o3 === 0 && _onSegment(cLon, cLat, aLon, aLat, dLon, dLat)) return true;
+  if (o4 === 0 && _onSegment(cLon, cLat, bLon, bLat, dLon, dLat)) return true;
+  return false;
+}
+function _segmentIntersectsRect(aLat, aLon, bLat, bLon, r) {
+  if (_pointInRect(aLat, aLon, r) || _pointInRect(bLat, bLon, r)) return true;
+  // rect edges
+  const corners = [
+    [r.south, r.west],
+    [r.north, r.west],
+    [r.north, r.east],
+    [r.south, r.east],
+  ];
+  for (let i = 0; i < corners.length; i++) {
+    const c1 = corners[i];
+    const c2 = corners[(i + 1) % corners.length];
+    if (_segmentsIntersect(aLat, aLon, bLat, bLon, c1[0], c1[1], c2[0], c2[1])) return true;
+  }
+  // Also handle case where segment passes through without touching edges in numeric edge cases: sample midpoint
+  const midLat = (aLat + bLat) / 2;
+  const midLon = (aLon + bLon) / 2;
+  if (_pointInRect(midLat, midLon, r)) return true;
+  return false;
+}
+function _segmentHitsAnyNoFlyZone(aLat, aLon, bLat, bLon, zones, marginM = 25) {
+  for (const z of zones) {
+    if (_segmentIntersectsRect(aLat, aLon, bLat, bLon, _inflateZoneRect(z, marginM))) return z;
+  }
+  return null;
+}
+function _nudgePointOutsideNoFlyZones(lat, lon, zones, marginM = 25) {
+  let outLat = lat, outLon = lon;
+  for (let iter = 0; iter < 10; iter++) {
+    let moved = false;
+    for (const z of zones) {
+      const r = _inflateZoneRect(z, marginM);
+      if (!_pointInRect(outLat, outLon, r)) continue;
+      const dWest = Math.abs(outLon - r.west);
+      const dEast = Math.abs(r.east - outLon);
+      const dSouth = Math.abs(outLat - r.south);
+      const dNorth = Math.abs(r.north - outLat);
+      const minD = Math.min(dWest, dEast, dSouth, dNorth);
+      const epsLat = _metersToLatDeg(1.5);
+      const epsLon = _metersToLonDeg(1.5, outLat);
+      if (minD === dWest) outLon = r.west - epsLon;
+      else if (minD === dEast) outLon = r.east + epsLon;
+      else if (minD === dSouth) outLat = r.south - epsLat;
+      else outLat = r.north + epsLat;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return [outLat, outLon];
+}
+
+function _routeAroundNoFlyZones(startLat, startLon, endLat, endLon, zones, marginM = 25) {
+  // If start/end are inside inflated no-fly margin, nudge them just outside so routing can escape.
+  const [sLat0, sLon0] = _nudgePointOutsideNoFlyZones(startLat, startLon, zones, marginM);
+  const [eLat0, eLon0] = _nudgePointOutsideNoFlyZones(endLat, endLon, zones, marginM);
+  const sLat = sLat0, sLon = sLon0, eLat = eLat0, eLon = eLon0;
+
+  // Fast path: direct route is clear.
+  if (!_segmentHitsAnyNoFlyZone(sLat, sLon, eLat, eLon, zones, marginM)) {
+    const out = [[startLat, startLon]];
+    if (Math.abs(sLat-startLat)>1e-9 || Math.abs(sLon-startLon)>1e-9) out.push([sLat,sLon]);
+    if (Math.abs(eLat-sLat)>1e-9 || Math.abs(eLon-sLon)>1e-9) out.push([eLat,eLon]);
+    if (Math.abs(endLat-eLat)>1e-9 || Math.abs(endLon-eLon)>1e-9) out.push([endLat,endLon]);
+    return out.length>=2 ? out : [[startLat,startLon],[endLat,endLon]];
+  }
+
+  // Visibility-graph routing around rectangular no-fly zones.
+  // Nodes: start/end + inflated-rectangle corners/midpoints for each zone.
+  const nodes = [];
+  function addNode(lat, lon, allowInside = false) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return -1;
+    // Skip nodes inside any collision-inflated zone (except explicit start/end).
+    if (!allowInside) {
+      for (const z of zones) {
+        if (_pointInRect(lat, lon, _inflateZoneRect(z, marginM))) return -1;
+      }
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      if (haversineMeters(nodes[i][0], nodes[i][1], lat, lon) < 1) return i;
+    }
+    nodes.push([lat, lon]);
+    return nodes.length - 1;
+  }
+
+  const startIdx = addNode(sLat, sLon, true);
+  const endIdx = addNode(eLat, eLon, true);
+  if (startIdx < 0 || endIdx < 0) return [[startLat, startLon], [endLat, endLon]];
+
+  for (const z of zones) {
+    const r = _inflateZoneRect(z, marginM + 12);
+    const cand = [
+      [r.north, r.west], [r.north, r.east], [r.south, r.east], [r.south, r.west],
+      [r.north, (r.west + r.east) / 2], [r.south, (r.west + r.east) / 2],
+      [(r.north + r.south) / 2, r.west], [(r.north + r.south) / 2, r.east],
+    ];
+    for (const [lat, lon] of cand) addNode(lat, lon);
+  }
+
+  // Build visibility edges.
+  const adj = Array.from({ length: nodes.length }, () => []);
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j];
+      if (_segmentHitsAnyNoFlyZone(a[0], a[1], b[0], b[1], zones, marginM)) continue;
+      const d = haversineMeters(a[0], a[1], b[0], b[1]);
+      adj[i].push([j, d]);
+      adj[j].push([i, d]);
+    }
+  }
+
+  // Dijkstra.
+  const dist = Array(nodes.length).fill(Infinity);
+  const prev = Array(nodes.length).fill(-1);
+  const used = Array(nodes.length).fill(false);
+  dist[startIdx] = 0;
+  for (let it = 0; it < nodes.length; it++) {
+    let u = -1;
+    let best = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      if (!used[i] && dist[i] < best) { best = dist[i]; u = i; }
+    }
+    if (u === -1 || best === Infinity) break;
+    if (u === endIdx) break;
+    used[u] = true;
+    for (const [v, w] of adj[u]) {
+      const nd = dist[u] + w;
+      if (nd < dist[v]) { dist[v] = nd; prev[v] = u; }
+    }
+  }
+
+  if (!Number.isFinite(dist[endIdx])) return [[startLat, startLon], [endLat, endLon]];
+  const pathPts = [];
+  let cur = endIdx;
+  while (cur !== -1) { pathPts.push(nodes[cur]); cur = prev[cur]; }
+  pathPts.reverse();
+  if (!pathPts.length) return [[startLat, startLon], [endLat, endLon]];
+  // Ensure exact endpoints
+  pathPts[0] = [sLat, sLon];
+  pathPts[pathPts.length - 1] = [eLat, eLon];
+  // Include original endpoints if we nudged them
+  const out = [];
+  out.push([startLat,startLon]);
+  for (const p of pathPts) {
+    const last = out[out.length-1];
+    if (!last || Math.abs(last[0]-p[0])>1e-9 || Math.abs(last[1]-p[1])>1e-9) out.push(p);
+  }
+  const last = out[out.length-1];
+  if (!last || Math.abs(last[0]-endLat)>1e-9 || Math.abs(last[1]-endLon)>1e-9) out.push([endLat,endLon]);
+  return out;
+}
+
+function routeDroneAroundNoFlyZones(startLat, startLon, endLat, endLon) {
+  const zones = Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [];
+  if (!zones.length) return [[startLon, startLat], [endLon, endLat]];
+  const latLngPath = _routeAroundNoFlyZones(startLat, startLon, endLat, endLon, zones, 25);
+  // simplify consecutive duplicates
+  const out = [];
+  for (const [lat, lon] of latLngPath) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev[0] - lon) < 1e-9 && Math.abs(prev[1] - lat) < 1e-9) continue;
+    out.push([lon, lat]);
+  }
+  return out.length >= 2 ? out : [[startLon, startLat], [endLon, endLat]];
+}
+
 function normalizeMineZone(input) {
   if (!input || typeof input !== 'object') return null;
   const west = Number(input.west);
@@ -883,6 +1082,16 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
   const dLon = toRad(lon2 - lon1);
   const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
   return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function hasValidGeoPosition(lat, lon) {
+  const la = Number(lat);
+  const lo = Number(lon);
+  return Number.isFinite(la) && Number.isFinite(lo) && !(la === 0 && lo === 0);
+}
+
+function hasValidPlayerPosition(p) {
+  return !!p && hasValidGeoPosition(p.lat, p.lon);
 }
 
 async function postJson(url, payload) {
@@ -1390,6 +1599,55 @@ async function getTerrainGeneratorStatus(timeoutMs = 2000) {
   }
 }
 
+const KNOWN_REGION_BBOXES = {
+  finland: { minLat: 59.45, minLon: 19.08, maxLat: 70.09, maxLon: 31.59 },
+};
+
+function inferRegionIdFromPbf(filename) {
+  // finland-261227.osm.pbf -> finland
+  const base = filename.replace(/\.osm\.pbf$/i, '');
+  // drop trailing date/version-like suffix (e.g. -261227, -latest, -20240101)
+  const m = base.match(/^(.*?)(?:-\d{6,8}|-latest)?$/i);
+  return (m && m[1] ? m[1] : base).toLowerCase();
+}
+
+function listLocalOsrmRegions() {
+  const dir = config.osrmMapsDir;
+  if (!dir || !existsSync(dir)) return [];
+  try {
+    const files = readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.osm.pbf')).sort();
+    const byId = new Map();
+    for (const pbf of files) {
+      const id = inferRegionIdFromPbf(pbf);
+      if (!byId.has(id)) {
+        const bbox = KNOWN_REGION_BBOXES[id] || null;
+        byId.set(id, { id, name: id.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), pbfFiles: [], bbox });
+      }
+      byId.get(id).pbfFiles.push(pbf);
+    }
+    return Array.from(byId.values());
+  } catch {
+    return [];
+  }
+}
+
+async function getLocalOsrmStatus(timeoutMs = 2000) {
+  const regions = listLocalOsrmRegions();
+  const url = config.osrmLocalUrl;
+  // OSRM-routed doesn't have a dedicated /health endpoint; a cheap route query proves it's up.
+  // Use Oulu coords (inside the Finland dataset) as probe.
+  const probe = `${url}/route/v1/driving/24.941,60.173;24.942,60.174?overview=false`;
+  try {
+    const resp = await fetch(probe, { signal: AbortSignal.timeout(timeoutMs), headers: { 'accept': 'application/json' } });
+    let body = null;
+    try { body = await resp.json(); } catch {}
+    const running = resp.ok && body && typeof body.code === 'string';
+    return { running: Boolean(running), url, proxyBase: config.osrmLocalProxyBase, regions, status: resp.status, code: body?.code || null };
+  } catch (error) {
+    return { running: false, url, proxyBase: config.osrmLocalProxyBase, regions, error: error?.name === 'TimeoutError' ? 'timeout' : (error?.message || String(error)) };
+  }
+}
+
 function long2tile(lon, zoom) { return Math.floor((lon + 180) / 360 * Math.pow(2, zoom)); }
 function lat2tile(lat, zoom) { return Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, zoom)); }
 function tile2long(x, z) { return x / Math.pow(2, z) * 360 - 180; }
@@ -1589,24 +1847,34 @@ function parseWsFrames(buffer, onMessage) {
 }
 
 async function fetchOsrmRoute(startLat, startLon, endLat, endLon) {
-  // Try OSRM upstream directly. Profile: routed-foot/driving (as used by proxy)
+  // Prefer local OSRM container (same network/host) when available; fall back to public upstream.
   const start = `${startLon},${startLat}`;
   const end = `${endLon},${endLat}`;
-  const base = config.osrmUpstream.replace(/\/$/, '');
-  // osrmUpstream is like https://routing.openstreetmap.de ; our app uses /routed-foot/route/v1/driving
-  const url = `${base}/routed-foot/route/v1/driving/${start};${end}?overview=full&geometries=geojson`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 10000);
-  try {
-    const res = await fetch(url, { signal: controller.signal, headers: { 'accept': 'application/json' } });
-    if (!res.ok) throw new Error(`OSRM ${res.status}`);
-    const data = await res.json();
-    const coords = data?.routes?.[0]?.geometry?.coordinates;
-    if (!Array.isArray(coords) || coords.length < 2) throw new Error('No route');
-    return coords.map((c) => [Number(c[0]), Number(c[1])]); // [lon,lat]
-  } finally {
-    clearTimeout(timer);
+  // Public upstream (routing.openstreetmap.de) uses /routed-foot/... prefix; local osrm-routed does not.
+  const localPath = `/route/v1/driving/${start};${end}?overview=full&geometries=geojson`;
+  const publicPath = `/routed-foot/route/v1/driving/${start};${end}?overview=full&geometries=geojson`;
+
+  async function tryFetch(base, path, timeoutMs, label) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs);
+    try {
+      const res = await fetch(`${base}${path}`, { signal: controller.signal, headers: { 'accept': 'application/json' } });
+      if (!res.ok) throw new Error(`${label} ${res.status}`);
+      const data = await res.json();
+      const coords = data?.routes?.[0]?.geometry?.coordinates;
+      if (!Array.isArray(coords) || coords.length < 2) throw new Error(`${label}: no route`);
+      return coords.map((c) => [Number(c[0]), Number(c[1])]); // [lon,lat]
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  if (config.osrmLocalUrl) {
+    try { return await tryFetch(config.osrmLocalUrl, localPath, 4000, 'Local OSRM'); } catch (e) {
+      // fall through to public upstream
+    }
+  }
+  return await tryFetch(config.osrmUpstream, publicPath, 10000, 'OSRM');
 }
 
 function ensurePlayer(playerId) {
@@ -1657,7 +1925,7 @@ function ensureDrone(id, ownerPlayerId, ownerName) {
 
 async function startPlayerMove(playerId, destLat, destLon) {
   const p = ensurePlayer(playerId);
-  if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) throw new Error('Player position not set');
+  if (!hasValidPlayerPosition(p)) throw new Error('Player position not set');
   if (!Number.isFinite(destLat) || !Number.isFinite(destLon)) throw new Error('Invalid destination');
   if (haversineMeters(p.lat, p.lon, destLat, destLon) > 5000) throw new Error('Destination too far (max 5 km).');
   let coords;
@@ -1680,22 +1948,52 @@ async function startPlayerMove(playerId, destLat, destLon) {
 
 async function startDroneMove(droneId, destLat, destLon, speedMps, meta = {}) {
   const d = ensureDrone(droneId, meta.ownerPlayerId, meta.ownerName);
-  if (Number.isFinite(meta.lat) && Number.isFinite(meta.lon)) { d.lat = meta.lat; d.lon = meta.lon; }
+  if (hasValidGeoPosition(meta.lat, meta.lon)) { d.lat = Number(meta.lat); d.lon = Number(meta.lon); }
   if (meta.name) d.name = String(meta.name).slice(0, 60);
   if (meta.kind) d.kind = String(meta.kind).slice(0, 40);
   if (meta.ownerPlayerId) d.ownerPlayerId = String(meta.ownerPlayerId).slice(0, 80);
   if (meta.ownerName) d.ownerName = String(meta.ownerName).slice(0, 60);
   if (Number.isFinite(speedMps) && speedMps > 0) d.speedMps = speedMps;
-  if (!Number.isFinite(d.lat) || !Number.isFinite(d.lon)) throw new Error('Drone position not set');
+  if (!hasValidGeoPosition(d.lat, d.lon)) throw new Error('Drone position not set');
   if (haversineMeters(d.lat, d.lon, destLat, destLon) > 5000) throw new Error('Destination too far (max 5 km).');
-  const nfzDest = pointInNoFlyZone(destLat, destLon);
-  if (nfzDest) throw new Error(`Destination is inside no-fly zone${nfzDest.name ? ` (${nfzDest.name})` : ''}.`);
-  // Drones fly straight line (not road/pathfinding).
-  const coords = [[d.lon, d.lat], [destLon, destLat]];
+  const zones = Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [];
+  const isDronecar = String(d.kind || meta.kind || '').toLowerCase() === 'dronecar' || String(d.id || '').startsWith('dronecar-');
+  let safeDestLat = destLat;
+  let safeDestLon = destLon;
+  let coords;
+  if (isDronecar) {
+    // Dronecar moves like player (road/path routing) but faster (10x player speed).
+    d.speedMps = 200;
+    try {
+      coords = await fetchOsrmRoute(d.lat, d.lon, destLat, destLon);
+    } catch (e) {
+      coords = [[d.lon, d.lat], [destLon, destLat]];
+    }
+    coords[0] = [d.lon, d.lat];
+    coords[coords.length - 1] = [destLon, destLat];
+  } else {
+    // If destination is inside (or too close to) a no-fly zone, snap to closest safe point.
+    if (pointInNoFlyZone(destLat, destLon) || _segmentHitsAnyNoFlyZone(destLat, destLon, destLat, destLon, zones, 25)) {
+      [safeDestLat, safeDestLon] = _nudgePointOutsideNoFlyZones(destLat, destLon, zones, 25);
+    }
+    // Drones fly straight line but must not cross no-fly zones.
+    coords = routeDroneAroundNoFlyZones(d.lat, d.lon, safeDestLat, safeDestLon);
+    // Ensure exact destination and reject if no safe route could be found.
+    if (coords.length >= 2) {
+      for (let i = 0; i < coords.length - 1; i++) {
+        const a = coords[i], b = coords[i + 1];
+        if (_segmentHitsAnyNoFlyZone(a[1], a[0], b[1], b[0], zones, 25)) {
+          throw new Error('No safe drone route found around no-fly zone(s).');
+        }
+      }
+      coords[coords.length - 1] = [safeDestLon, safeDestLat];
+    }
+  }
   d.routeCoords = coords;
-  d.target = { lat: destLat, lon: destLon };
-  d.moving = true;
+  d.target = { lat: isDronecar ? destLat : safeDestLat, lon: isDronecar ? destLon : safeDestLon };
+  d.moving = Array.isArray(coords) && coords.length >= 2;
   d.updatedAt = Date.now();
+  console.log('[smdr-drone] move start', { droneId: d.id, from: { lat: d.lat, lon: d.lon }, to: d.target, requested: { lat: destLat, lon: destLon }, routePts: d.routeCoords.length, speedMps: d.speedMps, moving: d.moving, zones: zones.length, kind: d.kind });
   wsBroadcast({ type: 'drone_route', droneId: d.id, routeCoords: d.routeCoords, target: d.target, ownerPlayerId: d.ownerPlayerId });
   wsBroadcastState();
   return d;
@@ -1717,7 +2015,7 @@ function tickMovement(dtSec) {
   // players
   for (const p of serverGameState.players.values()) {
     const coords = Array.isArray(p.routeCoords) ? p.routeCoords : [];
-    if (coords.length < 2 || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    if (coords.length < 2 || !hasValidPlayerPosition(p)) continue;
     let remaining = (Number(p.speedMps) || 20) * dtSec;
     // advance along polyline from current position
     // rebuild coords so first is current pos
@@ -1788,9 +2086,11 @@ function tickMovement(dtSec) {
     d.updatedAt = Date.now();
     if (newCoords.length < 2) {
       if (d.target) { d.lon = d.target.lon; d.lat = d.target.lat; }
+      const arrivedTarget = d.target ? { ...d.target } : null;
       d.routeCoords = [];
       d.target = null;
       d.moving = false;
+      console.log('[smdr-drone] arrived', { droneId: d.id, lat: d.lat, lon: d.lon, target: arrivedTarget, reason: 'route_exhausted' });
       wsBroadcast({ type: 'drone_arrived', droneId: d.id, lat: d.lat, lon: d.lon, ownerPlayerId: d.ownerPlayerId });
     } else {
       d.routeCoords = newCoords;
@@ -1900,15 +2200,24 @@ function setupWebSocketServer(httpServer) {
               helloSent = true;
               try { clearTimeout(helloTimer); } catch {}
               const cur = ensurePlayer(client.playerId);
-              wsSend(ws, { type: 'hello', playerId: cur.id, playerNum: cur.playerNum, name: cur.name, lat: cur.lat, lon: cur.lon });
+              const hasSavedPos = hasValidPlayerPosition(cur);
+              wsSend(ws, {
+                type: 'hello',
+                playerId: cur.id,
+                playerNum: cur.playerNum,
+                name: cur.name,
+                lat: hasSavedPos ? cur.lat : null,
+                lon: hasSavedPos ? cur.lon : null,
+              });
               return;
             } else if (data.type === 'player.spawn') {
               const p = ensurePlayer(client.playerId);
               if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
                 const nlat = Number(data.lat); const nlon = Number(data.lon);
-                const hasPos = Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+                const hasPos = hasValidPlayerPosition(p);
                 const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
                 // Prevent accidental teleports/jumps once spawned; allow initial placement only.
+                // Also allow correcting a bogus/stale (0,0) placeholder position.
                 if (!hasPos || dist <= 300) {
                   p.lat = nlat; p.lon = nlon;
                 }
@@ -1923,7 +2232,7 @@ function setupWebSocketServer(httpServer) {
               const fromLat = Number(data.fromLat);
               const fromLon = Number(data.fromLon);
               if (Number.isFinite(fromLat) && Number.isFinite(fromLon)) {
-                if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon) || haversineMeters(p.lat, p.lon, fromLat, fromLon) < 500) {
+                if (!hasValidPlayerPosition(p) || haversineMeters(p.lat, p.lon, fromLat, fromLon) < 500) {
                   p.lat = fromLat; p.lon = fromLon;
                 }
               }
@@ -1938,9 +2247,10 @@ function setupWebSocketServer(httpServer) {
               const p = ensurePlayer(client.playerId);
               if ((!p.routeCoords || p.routeCoords.length < 2) && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
                 const nlat = Number(data.lat); const nlon = Number(data.lon);
-                const hasPos = Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+                const hasPos = hasValidPlayerPosition(p);
                 const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
                 // Once spawned, do not allow jumps to a far-away position.
+                // Also allow correcting a bogus/stale (0,0) placeholder position.
                 if (!hasPos || dist <= 300) {
                   p.lat = nlat; p.lon = nlon;
                   p.updatedAt = Date.now();
@@ -1957,7 +2267,12 @@ function setupWebSocketServer(httpServer) {
                 if (nfz) { wsSend(ws, { type:'error', message:`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.` }); return; }
               }
               const d = ensureDrone(id, client.playerId, ensurePlayer(client.playerId).name);
-              if (Number.isFinite(lat) && Number.isFinite(lon)) { d.lat = lat; d.lon = lon; }
+              // Don't overwrite server-authoritative in-flight position with periodic client snapshots.
+              if (d.moving) {
+                console.log('[smdr-drone] register ignored position (moving)', { droneId: id, by: client.playerId });
+              } else if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                d.lat = lat; d.lon = lon;
+              }
               if (data.kind) d.kind = String(data.kind).slice(0,40);
               if (data.name) d.name = String(data.name).slice(0,60);
               d.ownerPlayerId = client.playerId;
@@ -1979,6 +2294,7 @@ function setupWebSocketServer(httpServer) {
             } else if (data.type === 'drone.stop') {
               const id = String(data.droneId || '').trim().slice(0, 120);
               if (!id) return;
+              console.log('[smdr-drone] stop requested', { droneId: id, by: client.playerId });
               stopDroneMove(id);
             } else if (data.type === 'drone.remove') {
               const id = String(data.droneId || '').trim().slice(0, 120);
@@ -2025,6 +2341,42 @@ const { server, protocol } = await createWebServer({
     }
     if (url.pathname.startsWith('/maker/')) {
       return serveStatic({ url: url.pathname.slice('/maker'.length) || '/', headers: req.headers }, res, makerPublicDir);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/osrm-local/status') {
+      const status = await getLocalOsrmStatus();
+      return sendJson(res, 200, status);
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/api/osrm-local/')) {
+      try {
+        let upstreamPath = url.pathname.slice('/api/osrm-local'.length) || '/';
+        // Public upstream uses /routed-foot/route/v1/driving/...; local osrm-routed expects /route/v1/driving/...
+        upstreamPath = upstreamPath.replace(/^\/routed-foot\//, '/');
+        const upstreamUrl = `${config.osrmLocalUrl}${upstreamPath}${url.search || ''}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => { try { controller.abort(); } catch {} }, 10000);
+        let upstream;
+        try {
+          upstream = await fetch(upstreamUrl, {
+            method: 'GET',
+            headers: { 'accept': 'application/json, text/plain, */*' },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        const body = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          'content-type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        });
+        res.end(body);
+      } catch (e) {
+        return sendJson(res, 502, { error: `Local OSRM proxy failed: ${e?.message || e}` });
+      }
+      return;
     }
 
     if (req.method === 'GET' && url.pathname.startsWith('/api/osrm/')) {
@@ -2199,11 +2551,15 @@ const { server, protocol } = await createWebServer({
         const lat = Number(payload.lat);
         const lon = Number(payload.lon);
         if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'id, lat, lon required' });
+        const prev = serverGameState.players.get(id) || ensurePlayer(id);
+        const moving = Array.isArray(prev.routeCoords) && prev.routeCoords.length >= 2;
         serverGameState.players.set(id, {
+          ...prev,
           id,
-          name: String(payload.name || 'Player').trim().slice(0, 40) || 'Player',
-          lat, lon,
-          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : null,
+          name: String(payload.name || prev.name || 'Player').trim().slice(0, 40) || 'Player',
+          lat: moving ? prev.lat : lat,
+          lon: moving ? prev.lon : lon,
+          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : (Number.isFinite(Number(prev.heading)) ? Number(prev.heading) : null),
           updatedAt: Date.now(),
         });
         return sendJson(res, 200, { ok: true });
@@ -2216,15 +2572,27 @@ const { server, protocol } = await createWebServer({
         const lat = Number(payload.lat);
         const lon = Number(payload.lon);
         if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'id, lat, lon required' });
-        serverGameState.drones.set(id, {
+        const prev = serverGameState.drones.get(id) || {};
+        const next = {
+          ...prev,
           id,
-          kind: String(payload.kind || 'drone').slice(0, 40),
-          name: String(payload.name || payload.id || 'Drone').slice(0, 60),
-          lat, lon,
-          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : null,
-          ownerPlayerId: String(payload.ownerPlayerId || '').slice(0, 80) || null,
+          kind: String(payload.kind || prev.kind || 'drone').slice(0, 40),
+          name: String(payload.name || prev.name || payload.id || 'Drone').slice(0, 60),
+          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : (Number.isFinite(Number(prev.heading)) ? Number(prev.heading) : null),
+          ownerPlayerId: String(payload.ownerPlayerId || prev.ownerPlayerId || '').slice(0, 80) || null,
+          ownerName: String(payload.ownerName || prev.ownerName || '').slice(0, 60) || null,
           updatedAt: Date.now(),
-        });
+        };
+        // Don't overwrite server-authoritative in-flight position/route.
+        if (!prev.moving) {
+          next.lat = lat;
+          next.lon = lon;
+        } else {
+          next.lat = Number.isFinite(Number(prev.lat)) ? Number(prev.lat) : lat;
+          next.lon = Number.isFinite(Number(prev.lon)) ? Number(prev.lon) : lon;
+          console.log('[smdr-drone] http state ignored position (moving)', { droneId: id });
+        }
+        serverGameState.drones.set(id, next);
         return sendJson(res, 200, { ok: true });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }

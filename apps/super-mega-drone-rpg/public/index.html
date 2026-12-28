@@ -618,9 +618,9 @@
         return { lat: nearest.lat, lon: nearest.lon };
       }
 
-      // 2) Fall back to OSRM nearest/v1 API
+      // 2) Fall back to OSRM nearest/v1 API (prefer local container when it covers this point)
       try {
-        const base = osrmUrl.replace(/\/$/, '');
+        const base = getOsrmUrlForCoords([{ lat, lon }]).replace(/\/$/, '');
         let url;
         if (base.includes('/route/v1/')) {
           url = base.replace('/route/v1/', '/nearest/v1/') + `/${lon},${lat}?number=1`;
@@ -647,7 +647,7 @@
         try {
           const start = `${player.lon},${player.lat}`;
           const end = `${pos.lon},${pos.lat}`;
-          const base = osrmUrl.replace(/\/$/, '');
+          const base = getOsrmUrlForCoords([{ lat: player.lat, lon: player.lon }, { lat: pos.lat, lon: pos.lon }]).replace(/\/$/, '');
           const url = base.includes('/route/v1/')
             ? `${base}/${start};${end}?overview=false&geometries=geojson`
             : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
@@ -2496,7 +2496,57 @@
     let selectionStart = null;
     let selectionEnd = null;
     let suppressNextMapClick = false;
-    let osrmUrl = '/api/osrm/routed-foot/route/v1/driving';
+    let osrmPublicUrl = '/api/osrm/routed-foot/route/v1/driving';
+    let osrmUrl = osrmPublicUrl; // backward-compat alias; prefer getOsrmUrlForCoords(...)
+    let osrmLocalState = { running: false, regions: [], proxyBase: '/api/osrm-local', checkedAt: 0 };
+
+    function pointInBbox(lat, lon, bbox) {
+      if (!bbox) return false;
+      return lat >= bbox.minLat && lat <= bbox.maxLat && lon >= bbox.minLon && lon <= bbox.maxLon;
+    }
+
+    function localOsrmCoversPoint(lat, lon) {
+      if (!osrmLocalState.running) return false;
+      const regions = Array.isArray(osrmLocalState.regions) ? osrmLocalState.regions : [];
+      // If regions expose bboxes, require a bbox match. If none have bboxes, treat "running" as usable.
+      const withBbox = regions.filter((r) => r && r.bbox);
+      if (withBbox.length > 0) return withBbox.some((r) => pointInBbox(lat, lon, r.bbox));
+      return true;
+    }
+
+    function localOsrmCoversCoords(coords) {
+      if (!Array.isArray(coords) || coords.length === 0) return osrmLocalState.running;
+      return coords.every((c) => c && localOsrmCoversPoint(Number(c.lat), Number(c.lon)));
+    }
+
+    function getOsrmUrlForCoords(coords) {
+      const list = Array.isArray(coords) ? coords : [coords];
+      const useLocal = osrmLocalState.running && localOsrmCoversCoords(list.filter(Boolean));
+      const baseProxy = useLocal ? (osrmLocalState.proxyBase || '/api/osrm-local') : (osrmPublicUrl || '/api/osrm');
+      // Normalize to a full route base like ".../routed-foot/route/v1/driving"
+      if (baseProxy.endsWith('/routed-foot/route/v1/driving')) return baseProxy;
+      return `${baseProxy.replace(/\/$/, '')}/routed-foot/route/v1/driving`;
+    }
+
+    async function refreshLocalOsrmStatus() {
+      try {
+        const res = await fetchWithTimeout('/api/osrm-local/status', {}, 4000);
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        const data = await res.json();
+        osrmLocalState = {
+          running: Boolean(data?.running),
+          regions: Array.isArray(data?.regions) ? data.regions : [],
+          proxyBase: data?.proxyBase || '/api/osrm-local',
+          checkedAt: Date.now(),
+          error: data?.error || null,
+        };
+        console.log('[osrm] local status', osrmLocalState);
+      } catch (e) {
+        osrmLocalState = { running: false, regions: osrmLocalState.regions || [], proxyBase: osrmLocalState.proxyBase || '/api/osrm-local', checkedAt: Date.now(), error: e?.message || String(e) };
+        console.warn('[osrm] local status check failed', e);
+      }
+      return osrmLocalState;
+    }
     let currentRouteCoords = []; // [ [lon,lat], ... ] remaining route in screen-projected coords source
     function pointInRing(lon, lat, ring) {
       // ray casting
@@ -4455,10 +4505,10 @@
         if (path) return true;
       }
 
-      // 2) Fall back to OSRM route/v1 API
+      // 2) Fall back to OSRM route/v1 API (local container preferred when it covers both points)
       const start = `${player.lon},${player.lat}`;
       const end = `${destLon},${destLat}`;
-      const base = osrmUrl.replace(/\/$/, '');
+      const base = getOsrmUrlForCoords([{ lat: player.lat, lon: player.lon }, { lat: destLat, lon: destLon }]).replace(/\/$/, '');
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=false&geometries=geojson`
         : `${base}/route/v1/foot/${start};${end}?overview=false&geojson`;
@@ -4516,7 +4566,7 @@
       // Fallback (offline/no WS): local route calculation + local animation
       const start = `${player.lon},${player.lat}`;
       const end = `${destLon},${destLat}`;
-      const base = osrmUrl.replace(/\/$/, '');
+      const base = getOsrmUrlForCoords([{ lat: player.lat, lon: player.lon }, { lat: destLat, lon: destLon }]).replace(/\/$/, '');
       const url = base.includes('/route/v1/')
         ? `${base}/${start};${end}?overview=full&geometries=geojson`
         : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
@@ -5712,7 +5762,7 @@
           try {
             const start = `${s.lon},${s.lat}`;
             const end = `${probeSnapped.lon},${probeSnapped.lat}`;
-            const base = osrmUrl.replace(/\/$/, '');
+            const base = getOsrmUrlForCoords([{ lat: s.lat, lon: s.lon }, { lat: probeSnapped.lat, lon: probeSnapped.lon }]).replace(/\/$/, '');
             const url = base.includes('/route/v1/')
               ? `${base}/${start};${end}?overview=false&geometries=geojson`
               : `${base}/route/v1/foot/${start};${end}?overview=false&geometries=geojson`;
@@ -7429,8 +7479,14 @@
     async function boot() {
       try {
         const cfg = await fetch('/api/config').then(r => r.json());
-        if (cfg && cfg.osrmUrl) osrmUrl = cfg.osrmUrl;
+        if (cfg && cfg.osrmUrl) {
+          osrmPublicUrl = cfg.osrmUrl;
+          osrmUrl = cfg.osrmUrl;
+        }
       } catch {}
+      // Check local OSRM container (same network) and save its available PBF regions.
+      // Routing/nearest calls prefer local when it covers the requested coordinates.
+      try { await refreshLocalOsrmStatus(); } catch {}
       await loadWorldFootprints();
       startRadarAnimation();
       const escortStarted = await startEscortGameMode();

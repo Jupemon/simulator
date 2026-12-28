@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-27T09:26:49.613Z",
+  "zones": [
+    {
+      "id": "nfz_my5laby5_sky5h5",
+      "name": "No Fly Zone",
+      "west": 25.48535483857924,
+      "south": 65.0200076813882,
+      "east": 25.488514928048914,
+      "north": 65.02060327879059,
+      "ownerPlayerId": "player-36",
+      "ownerName": "player-36",
+      "createdAt": "2026-12-27T08:31:34.397Z"
+    },
+    {
+      "id": "nfz_my5lb8ta_qr4s6a",
+      "name": "No Fly Zone",
+      "west": 25.481818214140787,
+      "south": 65.01962808911509,
+      "east": 25.48405917640963,
+      "north": 65.02144962239697,
+      "ownerPlayerId": "player-36",
+      "ownerName": "player-36",
+      "createdAt": "2026-12-27T08:32:16.990Z"
+    },
+    {
+      "id": "nfz_my5n9dzh_rx8ws8",
+      "name": "No Fly Zone",
+      "west": 25.484898796490626,
+      "south": 65.020631159169,
+      "east": 25.487948411800915,
+      "north": 65.02146444651066,
+      "ownerPlayerId": "player-43",
+      "ownerName": "player-43",
+      "createdAt": "2026-12-27T09:26:49.613Z"
+    }
+  ]
+}

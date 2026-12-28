@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-25T10:29:57.192Z",
-  "nextPlayerNum": 14,
+  "updatedAt": "2026-12-28T16:15:34.076Z",
+  "nextPlayerNum": 51,
   "players": [
     {
-      "id": "player-13",
-      "playerNum": 13,
-      "name": "Player 13",
-      "lat": 0,
-      "lon": 0,
+      "id": "player-50",
+      "playerNum": 50,
+      "name": "player-50",
+      "lat": 60.170054,
+      "lon": 24.938466,
       "heading": 0,
-      "updatedAt": 1798194473002
+      "updatedAt": 1798474533326
     }
   ]
 }

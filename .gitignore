@@ -11,3 +11,4 @@ last_sim_run_logs/
 /ros2_ws/log/
 /revealed_map/*
 !/revealed_map/.gitkeep
+/geofabrik_maps

@@ -214,6 +214,14 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
 
+  osrm:
+    image: osrm/osrm-backend:latest
+    command: osrm-routed --algorithm mld /data/${OSRM_MAP_NAME:-finland-261227}.osrm
+    network_mode: host
+    volumes:
+      - ./geofabrik_maps:/data:ro
+    restart: unless-stopped
+
   super-mega-drone-rpg:
     build:
       context: .
@@ -223,6 +231,9 @@ services:
       - PORT=${SMDR_PORT:-8091}
       - SIMULATOR_ASSETS_PATH=/opt/simulator/assets
       - OSRM_URL=${OSRM_URL:-https://routing.openstreetmap.de/routed-foot/route/v1/driving}
+      - OSRM_UPSTREAM=${OSRM_UPSTREAM:-https://routing.openstreetmap.de}
+      - OSRM_LOCAL_URL=${OSRM_LOCAL_URL:-http://127.0.0.1:5000}
+      - OSRM_MAPS_DIR=/opt/simulator/geofabrik_maps
       - SSL_KEY_PATH=${SSL_KEY_PATH:-}
       - SSL_CERT_PATH=${SSL_CERT_PATH:-}
       - LAST_SIM_RUN_LOG_DIR=/var/log/last_sim_run_logs
@@ -252,6 +263,7 @@ services:
       - ./snapshots:/opt/simulator/snapshots:rw
       - ./revealed_map:/opt/simulator/revealed_map:rw
       - ./map_objects:/opt/simulator/map_objects:rw
+      - ./geofabrik_maps:/opt/simulator/geofabrik_maps:ro
       - ./logs:/var/log/oulu-simulation
       - /var/run/docker.sock:/var/run/docker.sock
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
