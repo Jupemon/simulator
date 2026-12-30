@@ -181,6 +181,7 @@
             <option value="">Select zone…</option>
             <option value="no_fly_zone">No fly zone</option>
             <option value="mine_zone">Mine zone</option>
+            <option value="objective_zone">Objective zone</option>
           </select>
         </label>
         <button id="cancelSpawnBtn" type="button" style="display:none;">Cancel placement</button>
@@ -319,7 +320,14 @@
       <h2>Where are you?</h2>
       <p>Super Mega Drone RPG can center the map on your real location, or you can enter coordinates manually. The location is used only to place the player icon at start.</p>
       <div class="row">
-        <button id="modalGeoBtn" type="button">Share my location</button>
+        <button id="modalGeoBtn" type="button">Start at my location</button>
+      </div>
+      <div class="row" id="restoreLocationRow" style="display:none;">
+        <button id="modalRestoreLocationBtn" type="button">Continue previous location</button>
+      </div>
+      <div class="row">
+        <button id="modalSpawnOuluBtn" type="button">Spawn in Oulu</button>
+        <button id="modalSpawnHelsinkiBtn" type="button">Spawn in Helsinki</button>
       </div>
       <div class="row">
         <label>Latitude <input id="modalLat" type="number" step="any" placeholder="65.0121" /></label>
@@ -3195,21 +3203,44 @@
       const routeEntries = (typeof getAllRouteEntries === 'function') ? getAllRouteEntries() : [];
       for (const e of routeEntries) {
         const coords = Array.isArray(e.coords) ? e.coords : [];
-        if (coords.length < 2) continue;
-        routeCtx.save();
-        routeCtx.strokeStyle = e.color || '#52d17c';
-        routeCtx.lineWidth = 4;
-        routeCtx.globalAlpha = 0.9;
-        routeCtx.setLineDash([]);
-        routeCtx.beginPath();
-        for (let i = 0; i < coords.length; i++) {
-          const c = coords[i];
-          if (!Array.isArray(c) || c.length < 2) continue;
-          const p = map.project([c[0], c[1]]);
-          if (i === 0) routeCtx.moveTo(p.x, p.y); else routeCtx.lineTo(p.x, p.y);
+        const last = coords[coords.length - 1];
+        const target = (e.target && hasValidGeoPosition(e.target.lat, e.target.lon))
+          ? [Number(e.target.lon), Number(e.target.lat)]
+          : null;
+
+        // Solid route line
+        if (coords.length >= 2 && !e.dashedOnly) {
+          routeCtx.save();
+          routeCtx.strokeStyle = e.color || '#52d17c';
+          routeCtx.lineWidth = 4;
+          routeCtx.globalAlpha = 0.9;
+          routeCtx.setLineDash([]);
+          routeCtx.beginPath();
+          for (let i = 0; i < coords.length; i++) {
+            const c = coords[i];
+            if (!Array.isArray(c) || c.length < 2) continue;
+            const p = map.project([c[0], c[1]]);
+            if (i === 0) routeCtx.moveTo(p.x, p.y); else routeCtx.lineTo(p.x, p.y);
+          }
+          routeCtx.stroke();
+          routeCtx.restore();
         }
-        routeCtx.stroke();
-        routeCtx.restore();
+
+        // Dashed tail to clicked destination when route ends at nearest routable point.
+        if (target && Array.isArray(last) && last.length >= 2 && !sameRouteCoord(last, target)) {
+          const p1 = map.project([last[0], last[1]]);
+          const p2 = map.project([target[0], target[1]]);
+          routeCtx.save();
+          routeCtx.strokeStyle = e.color || '#52d17c';
+          routeCtx.lineWidth = 3;
+          routeCtx.globalAlpha = 0.85;
+          routeCtx.setLineDash([8, 6]);
+          routeCtx.beginPath();
+          routeCtx.moveTo(p1.x, p1.y);
+          routeCtx.lineTo(p2.x, p2.y);
+          routeCtx.stroke();
+          routeCtx.restore();
+        }
       }
 
       // Jammer NPC radius (visible effectiveness range) - only while battery active
@@ -3666,6 +3697,11 @@
 
     function updatePlayerMarker() {
       if (!player || !map) return;
+      if (!hasValidGeoPosition(player.lat, player.lon)) {
+        if (player.marker) { try { player.marker.remove(); } catch {} player.marker = null; }
+        updateLoadBatteriesButton();
+        return;
+      }
       if (!player.marker) {
         const el = makePlayerElement();
         player.marker = new maplibregl.Marker({ element: el, anchor: 'center' })
@@ -3681,9 +3717,22 @@
         el.style.zIndex = '1000';
       }
       updateLoadBatteriesButton();
+      updateObjectiveCaptureBadge();
     }
 
     function renderPlayer() { updatePlayerMarker(); }
+
+    function hasValidGeoPosition(lat, lon) {
+      if (lat === null || lat === undefined || lon === null || lon === undefined) return false;
+      if (typeof lat === 'string' && lat.trim() === '') return false;
+      if (typeof lon === 'string' && lon.trim() === '') return false;
+      const la = Number(lat);
+      const lo = Number(lon);
+      if (!Number.isFinite(la) || !Number.isFinite(lo)) return false;
+      if (la < -90 || la > 90 || lo < -180 || lo > 180) return false;
+      if (la === 0 && lo === 0) return false;
+      return true;
+    }
 
     function haversineMetersLocal(lat1, lon1, lat2, lon2) {
       const R = 6371000;
@@ -4436,12 +4485,27 @@
       }
     }
 
+    function sameRouteCoord(a, b) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length < 2 || b.length < 2) return false;
+      return Math.abs(Number(a[0]) - Number(b[0])) < 0.00001 && Math.abs(Number(a[1]) - Number(b[1])) < 0.00001;
+    }
+
     function getAllRouteEntries() {
       const entries = [];
-      if (player && Array.isArray(player.routeCoords) && player.routeCoords.length >= 2) entries.push({ ownerKey: `player:${playerId}`, coords: player.routeCoords, color: '#52d17c' });
-      if (autonomousDrone && Array.isArray(autonomousDrone.routeCoords) && autonomousDrone.routeCoords.length >= 2) entries.push({ ownerKey: `drone:${autonomousDrone.id}`, coords: autonomousDrone.routeCoords, color: '#ffb347' });
-      for (const d of utilityDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `utility:${d.id}`, coords: d.routeCoords, color: '#7fd8ff' });
-      for (const d of escortAttackDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `escort:${d.id}`, coords: d.routeCoords, color: '#ff7b7b' });
+      if (player && hasValidGeoPosition(player.lat, player.lon)) {
+        if (Array.isArray(player.routeCoords) && player.routeCoords.length >= 2) {
+          entries.push({ ownerKey: `player:${playerId}`, coords: player.routeCoords, color: '#52d17c', target: player.target || null });
+        } else if (player.target && hasValidGeoPosition(player.target.lat, player.target.lon)
+          && haversineMetersLocal(player.lat, player.lon, Number(player.target.lat), Number(player.target.lon)) > 15) {
+          // Arrival-at-nearest-routable-point case: keep dashed tail to unreachable clicked target.
+          entries.push({ ownerKey: `player:${playerId}`, coords: [[Number(player.lon), Number(player.lat)]], color: '#52d17c', target: player.target, dashedOnly: true });
+        }
+      } else if (player && Array.isArray(player.routeCoords) && player.routeCoords.length >= 2) {
+        entries.push({ ownerKey: `player:${playerId}`, coords: player.routeCoords, color: '#52d17c', target: player.target || null });
+      }
+      if (autonomousDrone && Array.isArray(autonomousDrone.routeCoords) && autonomousDrone.routeCoords.length >= 2) entries.push({ ownerKey: `drone:${autonomousDrone.id}`, coords: autonomousDrone.routeCoords, color: '#ffb347', target: autonomousDrone.target || null });
+      for (const d of utilityDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `utility:${d.id}`, coords: d.routeCoords, color: '#7fd8ff', target: d.target || null });
+      for (const d of escortAttackDrones) if (Array.isArray(d.routeCoords) && d.routeCoords.length >= 2) entries.push({ ownerKey: `escort:${d.id}`, coords: d.routeCoords, color: '#ff7b7b', target: d.target || null });
       return entries;
     }
 
@@ -4453,7 +4517,10 @@
       const seen = new Set();
       for (const e of entries) {
         seen.add(e.ownerKey);
-        const dest = e.coords[e.coords.length - 1];
+        const last = e.coords[e.coords.length - 1];
+        const dest = (e.target && hasValidGeoPosition(e.target.lat, e.target.lon))
+          ? [Number(e.target.lon), Number(e.target.lat)]
+          : last;
         if (!Array.isArray(dest) || dest.length < 2) continue;
         const existing = routeDestinationMarkers.get(e.ownerKey);
         if (existing) {
@@ -4754,6 +4821,10 @@
     }
 
     function ensureMap(centerLat, centerLon) {
+      if (!hasValidGeoPosition(centerLat, centerLon)) {
+        console.warn('[smdr] ensureMap skipped: invalid center coordinates', centerLat, centerLon);
+        return;
+      }
       if (map) {
         map.jumpTo({ center: [centerLon, centerLat], zoom: 16 });
         renderStoryNpcs();
@@ -5187,7 +5258,7 @@
       if (width >= 3 || height >= 3) {
         if (wasGenerateMode) {
           applyGenerateBoxSelection(minX, minY, maxX, maxY);
-        } else if (window.__pendingZoneTool === 'no_fly_zone' || window.__pendingZoneTool === 'mine_zone') {
+        } else if (window.__pendingZoneTool === 'no_fly_zone' || window.__pendingZoneTool === 'mine_zone' || window.__pendingZoneTool === 'objective_zone') {
           void createZoneFromBox(window.__pendingZoneTool, minX, minY, maxX, maxY);
         } else {
           if (map && typeof map.unproject === 'function') {
@@ -5800,23 +5871,46 @@
       if (lonInputEl) lonInputEl.value = spawnPos.lon.toFixed(6);
       addLog(`Player spawned at ${spawnPos.lat.toFixed(5)}, ${spawnPos.lon.toFixed(5)}.`, 'good');
       addLog('Map initialized. Fog of war active.');
+      // Explicit spawn from start screen should override stale server-side position.
+      const spawnMsg = { type: 'player.spawn', lat: spawnPos.lat, lon: spawnPos.lon, name: playerDisplayName || 'Player', reset: true };
+      wsSendMsg(spawnMsg);
+      setTimeout(() => { try { wsSendMsg(spawnMsg); } catch {} }, 1000);
     }
+
+    let knownBrowserLocation = null; // { lat, lon }
+    let pendingRestoreLocation = null; // { lat, lon, name }
 
     async function useBrowserLocation() {
       setModalError('');
-      setStatus('Requesting location…');
+      if (knownBrowserLocation && hasValidGeoPosition(knownBrowserLocation.lat, knownBrowserLocation.lon)) {
+        setStatus('Starting at your location…');
+        try {
+          await startAt(knownBrowserLocation.lat, knownBrowserLocation.lon);
+        } catch (e) {
+          setModalError(e.message);
+          setStatus('Could not start at your location');
+        }
+        return;
+      }
+
       if (!navigator.geolocation) {
         const msg = 'Geolocation is not available in this browser.';
         setModalError(msg);
         setStatus(msg);
         return;
       }
-      const onPos = async (pos) => {
-        try {
-          await startAt(pos.coords.latitude, pos.coords.longitude);
-        } catch (e) {
-          setModalError(e.message);
-        }
+
+      setStatus('Requesting location…');
+      const onPos = (pos) => {
+        knownBrowserLocation = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        const latInput = document.getElementById('modalLat');
+        const lonInput = document.getElementById('modalLon');
+        if (latInput) latInput.value = Number(knownBrowserLocation.lat).toFixed(6);
+        if (lonInput) lonInput.value = Number(knownBrowserLocation.lon).toFixed(6);
+        const geoBtn = document.getElementById('modalGeoBtn');
+        if (geoBtn) geoBtn.textContent = 'Start at my location (location ready)';
+        setStatus('Location found. Click "Start at my location" to start.');
+        setModalError('');
       };
       navigator.geolocation.getCurrentPosition(onPos, () => {
         // Fallback: low accuracy / cached fix can succeed when high-accuracy GPS times out.
@@ -6106,6 +6200,7 @@
     window.__pendingZoneTool = '';
     let noFlyZones = [];
     let mineZones = [];
+    let objectiveZones = [];
     let mineZoneDistanceInsideM = 0;
     let lastMineZonePos = null;
 
@@ -6120,6 +6215,12 @@
     }
     function isPointInMineZone(lat, lon) {
       for (const z of mineZones || []) {
+        if (lon >= z.west && lon <= z.east && lat >= z.south && lat <= z.north) return z;
+      }
+      return null;
+    }
+    function isPointInObjectiveZone(lat, lon) {
+      for (const z of objectiveZones || []) {
         if (lon >= z.west && lon <= z.east && lat >= z.south && lat <= z.north) return z;
       }
       return null;
@@ -6186,7 +6287,101 @@
         ensureZonesLayer('mine-zones','mine-zones-fill','mine-zones-line', mineZones, { fillColor: '#d10000', fillOpacity: 0.18, lineColor: '#ff1a1a', lineDasharray: [2, 2] });
       } catch (e) { console.warn(e); }
     }
-    function renderDangerZones() { renderNoFlyZones(); renderMineZones(); }
+    const completedObjectiveZones = new Set();
+    const objectiveZoneCheckmarks = new Map(); // zoneId -> marker
+    function renderObjectiveZoneCheckmarks() {
+      if (!map) return;
+      const seen = new Set();
+      for (const z of (objectiveZones || [])) {
+        if (!completedObjectiveZones.has(z.id)) continue;
+        seen.add(z.id);
+        const center = [(Number(z.west) + Number(z.east)) / 2, (Number(z.south) + Number(z.north)) / 2];
+        let m = objectiveZoneCheckmarks.get(z.id);
+        if (!m) {
+          const el = document.createElement('div');
+          el.textContent = '✓';
+          el.title = z.name || 'Objective complete';
+          el.style.cssText = 'width:28px;height:28px;border-radius:50%;background:rgba(30,120,60,.92);border:2px solid #9dffbf;color:#eafff1;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;box-shadow:0 0 10px rgba(80,255,140,.45);z-index:8;';
+          m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(center).addTo(map);
+          objectiveZoneCheckmarks.set(z.id, m);
+        } else {
+          try { m.setLngLat(center); } catch {}
+        }
+      }
+      for (const [id, m] of Array.from(objectiveZoneCheckmarks.entries())) {
+        if (seen.has(id)) continue;
+        try { m.remove(); } catch {}
+        objectiveZoneCheckmarks.delete(id);
+      }
+    }
+    function renderObjectiveZones() {
+      try {
+        ensureZonesLayer('objective-zones','objective-zones-fill','objective-zones-line', objectiveZones, { fillColor: '#2fd06a', fillOpacity: 0.16, lineColor: '#7dffad', lineDasharray: [4, 2] });
+      } catch (e) { console.warn(e); }
+      renderObjectiveZoneCheckmarks();
+    }
+
+    let objectiveCapture = { zoneId: null, startMs: 0, progress: 0 };
+    let objectiveCaptureBadge = null;
+
+    function ensureObjectiveCaptureBadge() {
+      if (objectiveCaptureBadge || !map) return objectiveCaptureBadge;
+      const el = document.createElement('div');
+      el.style.cssText = 'display:inline-block;width:auto;max-width:80px;padding:2px 8px;border-radius:10px;background:rgba(20,30,20,.92);border:1px solid #7dffad;color:#dfffe8;font-size:12px;font-weight:800;line-height:1.2;white-space:nowrap;pointer-events:none;z-index:2000;text-align:center;';
+      el.textContent = '0%';
+      objectiveCaptureBadge = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -24] }).setLngLat([0, 0]);
+      return objectiveCaptureBadge;
+    }
+
+    function updateObjectiveCaptureBadge() {
+      if (!map || !player || !hasValidGeoPosition(player.lat, player.lon)) {
+        if (objectiveCaptureBadge && objectiveCaptureBadge._added) { try { objectiveCaptureBadge.remove(); } catch {} objectiveCaptureBadge._added = false; }
+        return;
+      }
+      const badge = ensureObjectiveCaptureBadge();
+      if (!badge) return;
+      const el = badge.getElement();
+      if (objectiveCapture.zoneId && objectiveCapture.progress < 100) {
+        el.textContent = `${Math.floor(objectiveCapture.progress)}%`;
+        badge.setLngLat([player.lon, player.lat]);
+        if (!badge._added) { badge.addTo(map); badge._added = true; }
+      } else {
+        if (badge._added) { try { badge.remove(); } catch {} badge._added = false; }
+      }
+    }
+
+    function tickObjectiveCapture() {
+      if (!player || !hasValidGeoPosition(player.lat, player.lon)) {
+        if (objectiveCapture.zoneId) objectiveCapture = { zoneId: null, startMs: 0, progress: 0 };
+        updateObjectiveCaptureBadge();
+        return;
+      }
+      const zone = isPointInObjectiveZone(player.lat, player.lon);
+      if (!zone || completedObjectiveZones.has(zone.id)) {
+        if (objectiveCapture.zoneId && objectiveCapture.progress < 100) {
+          objectiveCapture = { zoneId: null, startMs: 0, progress: 0 };
+        } else if (!zone) {
+          objectiveCapture = { zoneId: null, startMs: 0, progress: 0 };
+        }
+        updateObjectiveCaptureBadge();
+        return;
+      }
+      if (objectiveCapture.zoneId !== zone.id || !objectiveCapture.startMs) {
+        objectiveCapture = { zoneId: zone.id, startMs: Date.now(), progress: 0 };
+      }
+      const elapsed = Date.now() - objectiveCapture.startMs;
+      objectiveCapture.progress = Math.max(0, Math.min(100, (elapsed / 10000) * 100));
+      updateObjectiveCaptureBadge();
+      if (objectiveCapture.progress >= 100) {
+        completedObjectiveZones.add(zone.id);
+        addLog(`Objective zone captured${zone.name ? ` (${zone.name})` : ''}.`, 'good');
+        setHint('Objective zone captured.');
+        renderObjectiveZoneCheckmarks();
+        objectiveCapture = { zoneId: null, startMs: 0, progress: 100 };
+        updateObjectiveCaptureBadge();
+      }
+    }
+    function renderDangerZones() { renderNoFlyZones(); renderMineZones(); renderObjectiveZones(); }
 
     async function createZoneFromBox(kind, minX, minY, maxX, maxY) {
       if (!map) return;
@@ -6197,8 +6392,16 @@
       const south = Math.min(a.lat, b.lat);
       const north = Math.max(a.lat, b.lat);
       const isMine = kind === 'mine_zone';
-      const endpoint = isMine ? '/api/map-objects/mine-zones' : '/api/map-objects/no-fly-zones';
-      const payload = { west, south, east, north, name: isMine ? 'Mine Field' : 'No Fly Zone', ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
+      const isObjective = kind === 'objective_zone';
+      const endpoint = isMine ? '/api/map-objects/mine-zones'
+        : isObjective ? '/api/map-objects/objective-zones'
+        : '/api/map-objects/no-fly-zones';
+      const payload = {
+        west, south, east, north,
+        name: isMine ? 'Mine Field' : isObjective ? 'Objective Zone' : 'No Fly Zone',
+        ownerPlayerId: playerSessionId,
+        ownerName: playerDisplayName
+      };
       try {
         const res = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
         const data = await res.json().catch(() => ({}));
@@ -6207,6 +6410,10 @@
           if (Array.isArray(data.zones)) { mineZones = data.zones; renderMineZones(); }
           addLog('Mine field zone created.', 'warn');
           setHint('Mine field created. Drones can fly over it, but players are blown up after walking 50m inside.');
+        } else if (isObjective) {
+          if (Array.isArray(data.zones)) { objectiveZones = data.zones; renderObjectiveZones(); }
+          addLog('Objective zone created.', 'good');
+          setHint('Objective zone created. Enter it to start capture progress.');
         } else {
           if (Array.isArray(data.zones)) { noFlyZones = data.zones; renderNoFlyZones(); }
           addLog('No-fly zone created.', 'warn');
@@ -6262,6 +6469,10 @@
         setSelectMode(true);
         setHint('Mine zone: draw a box on the map to create a red mine field (players blow up after 50m inside).');
         addLog('Mine zone mode: draw a box on the map.');
+      } else if (v === 'objective_zone') {
+        setSelectMode(true);
+        setHint('Objective zone: draw a box on the map to create an objective zone.');
+        addLog('Objective zone mode: draw a box on the map.');
       }
     });
 
@@ -6472,6 +6683,48 @@
     if (geoBtn) geoBtn.addEventListener('click', useBrowserLocation);
     const modalCoordsBtn = document.getElementById('modalCoordsBtn');
     if (modalCoordsBtn) modalCoordsBtn.addEventListener('click', () => useManualCoordinates(document.getElementById('modalLat').value, document.getElementById('modalLon').value));
+
+    const modalSpawnOuluBtn = document.getElementById('modalSpawnOuluBtn');
+    if (modalSpawnOuluBtn) modalSpawnOuluBtn.addEventListener('click', async () => {
+      setModalError('');
+      try { await startAt(65.0121, 25.4651); } catch (e) { setModalError(e.message); }
+    });
+    const modalSpawnHelsinkiBtn = document.getElementById('modalSpawnHelsinkiBtn');
+    if (modalSpawnHelsinkiBtn) modalSpawnHelsinkiBtn.addEventListener('click', async () => {
+      setModalError('');
+      try { await startAt(60.1699, 24.9384); } catch (e) { setModalError(e.message); }
+    });
+
+    function showPendingRestoreLocationOption(loc) {
+      pendingRestoreLocation = (loc && hasValidGeoPosition(loc.lat, loc.lon))
+        ? { lat: Number(loc.lat), lon: Number(loc.lon), name: loc.name || '' }
+        : null;
+      const row = document.getElementById('restoreLocationRow');
+      const btn = document.getElementById('modalRestoreLocationBtn');
+      if (!row || !btn) return;
+      if (pendingRestoreLocation) {
+        btn.textContent = `Continue previous location (${pendingRestoreLocation.lat.toFixed(5)}, ${pendingRestoreLocation.lon.toFixed(5)})`;
+        row.style.display = 'flex';
+      } else {
+        row.style.display = 'none';
+      }
+    }
+    const modalRestoreLocationBtn = document.getElementById('modalRestoreLocationBtn');
+    if (modalRestoreLocationBtn) modalRestoreLocationBtn.addEventListener('click', async () => {
+      setModalError('');
+      if (!pendingRestoreLocation || !hasValidGeoPosition(pendingRestoreLocation.lat, pendingRestoreLocation.lon)) {
+        setModalError('No previous location available.');
+        return;
+      }
+      try {
+        await startAt(pendingRestoreLocation.lat, pendingRestoreLocation.lon);
+        addLog(`Restored ${playerDisplayName} to last known location.`, 'good');
+        wsSendMsg({ type: 'player.spawn', lat: pendingRestoreLocation.lat, lon: pendingRestoreLocation.lon, name: playerDisplayName });
+      } catch (e) {
+        console.warn('restore position failed', e);
+        setModalError(e.message || 'Failed to restore previous location.');
+      }
+    });
     const useCoordsBtn = document.getElementById('useCoordsBtn');
     if (useCoordsBtn) useCoordsBtn.addEventListener('click', () => useManualCoordinates(document.getElementById('latInput').value, document.getElementById('lonInput').value));
 
@@ -6695,7 +6948,7 @@
       const seen = new Set();
       for (const p of (players || [])) {
         if (!p || p.id === playerSessionId) continue;
-        if (!Number.isFinite(Number(p.lat)) || !Number.isFinite(Number(p.lon))) continue;
+        if (!hasValidGeoPosition(p.lat, p.lon)) continue;
         seen.add(p.id);
         let marker = otherPlayerMarkers.get(p.id);
         const label = p.name || p.id || 'Other player';
@@ -6817,7 +7070,7 @@
       for (const d of (drones || [])) {
         if (!d || !d.id) continue;
         if (d.ownerPlayerId === playerSessionId) continue;
-        if (!Number.isFinite(Number(d.lat)) || !Number.isFinite(Number(d.lon))) continue;
+        if (!hasValidGeoPosition(d.lat, d.lon)) continue;
         if (autonomousDrone && d.id === autonomousDrone.id) continue;
         if (utilityDrones.some(u => u.id === d.id)) continue;
         seen.add(d.id);
@@ -6850,16 +7103,6 @@
       for (const [id] of Array.from(remoteDroneRouteLines.entries())) {
         if (!seen.has(id)) clearRemoteDroneRoute(id);
       }
-    }
-
-    async function postPlayerGameState() {
-      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return;
-      try {
-        await fetch('/api/game-state/player', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: playerSessionId, name: playerDisplayName || 'Player', lat: player.lat, lon: player.lon, heading: null })
-        });
-      } catch {}
     }
 
     async function postDroneGameState() {
@@ -6927,6 +7170,7 @@
         if (Array.isArray(data.npcs)) mergeNpcsFromServer(data.npcs);
         if (Array.isArray(data.noFlyZones)) { noFlyZones = data.noFlyZones; renderNoFlyZones(); }
         if (Array.isArray(data.mineZones)) { mineZones = data.mineZones; renderMineZones(); }
+        if (Array.isArray(data.objectiveZones)) { objectiveZones = data.objectiveZones; renderObjectiveZones(); }
       } catch {}
     }
 
@@ -6949,17 +7193,21 @@
       if (!p || p.id !== playerSessionId || !player) return;
       // server is authoritative for player movement/path
       const hadRoute = Array.isArray(player.routeCoords) && player.routeCoords.length >= 2;
-      const nextLat = Number(p.lat);
-      const nextLon = Number(p.lon);
-      const hasNextPos = Number.isFinite(nextLat) && Number.isFinite(nextLon);
-      const hasLocalPos = Number.isFinite(Number(player.lat)) && Number.isFinite(Number(player.lon));
+      const hasNextPos = hasValidGeoPosition(p.lat, p.lon);
+      const nextLat = hasNextPos ? Number(p.lat) : null;
+      const nextLon = hasNextPos ? Number(p.lon) : null;
+      const hasLocalPos = hasValidGeoPosition(player.lat, player.lon);
       const jumpM = (hasNextPos && hasLocalPos) ? haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) : 0;
       // Prevent sudden jumps once spawned (e.g. stale restore/duplicate session). Allow initial placement.
       if (hasNextPos && hasLocalPos && jumpM > 500 && !(Array.isArray(p.routeCoords) && p.routeCoords.length >= 2)) {
         return;
       }
+      const nextTarget = (p.target && hasValidGeoPosition(p.target.lat, p.target.lon))
+        ? { lat: Number(p.target.lat), lon: Number(p.target.lon) }
+        : null;
       if (Array.isArray(p.routeCoords) && p.routeCoords.length >= 2) {
         player.routeCoords = p.routeCoords.map(c => [Number(c[0]), Number(c[1])]);
+        player.target = nextTarget;
         if (hasNextPos) {
           // Allow normal movement updates; ignore absurd jumps.
           if (!hasLocalPos || haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) <= 2000) {
@@ -6971,6 +7219,7 @@
         setStatus('Moving…');
       } else {
         player.routeCoords = [];
+        player.target = nextTarget;
         if (hasNextPos) {
           if (!hasLocalPos || haversineMetersLocal(player.lat, player.lon, nextLat, nextLon) <= 500) {
             player.lon = nextLon; player.lat = nextLat;
@@ -6991,7 +7240,7 @@
         }
       }
       // local side effects during movement
-      if (Number.isFinite(player.lat) && Number.isFinite(player.lon)) {
+      if (hasValidGeoPosition(player.lat, player.lon)) {
         maybeAddExploredPointForEntity(`player:${playerId}`, player.lat, player.lon);
         maybeAddTrailPoint(player.lat, player.lon);
         checkQuestNpcProximity();
@@ -7010,13 +7259,13 @@
       for (const d of lastServerDrones) {
         if (!d || !d.id) continue;
         if (autonomousDrone && d.id === autonomousDrone.id) {
-          if (Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lon))) {
+          if (hasValidGeoPosition(d.lat, d.lon)) {
             autonomousDrone.lat = Number(d.lat); autonomousDrone.lon = Number(d.lon);
           }
           autonomousDrone.routeCoords = Array.isArray(d.routeCoords) ? d.routeCoords.map(c => [Number(c[0]), Number(c[1])]) : [];
           autonomousDrone.moving = !!(autonomousDrone.routeCoords && autonomousDrone.routeCoords.length >= 2);
           autonomousDrone.target = d.target || null;
-          if (autonomousDrone.marker) autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
+          if (autonomousDrone.marker && hasValidGeoPosition(autonomousDrone.lat, autonomousDrone.lon)) autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
           if (autonomousDrone.routeCoords.length >= 2) {
             setRouteCoordsForOwnerKey(`drone:${autonomousDrone.id}`, autonomousDrone.routeCoords);
           } else {
@@ -7026,10 +7275,10 @@
         // Utility drones owned by us
         const util = utilityDrones.find(u => u.id === d.id);
         if (util) {
-          if (Number.isFinite(Number(d.lat)) && Number.isFinite(Number(d.lon))) { util.lat = Number(d.lat); util.lon = Number(d.lon); }
+          if (hasValidGeoPosition(d.lat, d.lon)) { util.lat = Number(d.lat); util.lon = Number(d.lon); }
           util.routeCoords = Array.isArray(d.routeCoords) ? d.routeCoords.map(c => [Number(c[0]), Number(c[1])]) : [];
           util.moving = !!(util.routeCoords && util.routeCoords.length >= 2);
-          if (util.marker) util.marker.setLngLat([util.lon, util.lat]);
+          if (util.marker && hasValidGeoPosition(util.lat, util.lon)) util.marker.setLngLat([util.lon, util.lat]);
           if (util.routeCoords.length >= 2) setRouteCoordsForOwnerKey(`utility:${util.id}`, util.routeCoords);
           else clearRouteForOwnerKey(`utility:${util.id}`);
         }
@@ -7044,8 +7293,9 @@
         const newId = String(msg.playerId || '').trim();
         const newName = String(msg.name || 'Player').trim() || 'Player';
         const newNum = Number(msg.playerNum);
-        const savedLat = Number(msg.lat);
-        const savedLon = Number(msg.lon);
+        const hasSavedPos = hasValidGeoPosition(msg.lat, msg.lon);
+        const savedLat = hasSavedPos ? Number(msg.lat) : null;
+        const savedLon = hasSavedPos ? Number(msg.lon) : null;
         if (newId) {
           const oldId = playerId;
           playerId = newId;
@@ -7056,19 +7306,18 @@
           // migrate revealed map entity key if changed
           setActiveRevealedEntity(`player:${playerId}`);
 
-          const hasLocalPos = !!(player && Number.isFinite(player.lat) && Number.isFinite(player.lon));
-          const hasSavedPos = Number.isFinite(savedLat) && Number.isFinite(savedLon);
+          const hasLocalPos = !!(player && hasValidGeoPosition(player.lat, player.lon));
           if (!hasLocalPos && hasSavedPos) {
-            // Restore last known location (persisted on server)
-            Promise.resolve(startAt(savedLat, savedLon)).then(() => {
-              addLog(`Restored ${playerDisplayName} to last known location.`, 'good');
-              wsSendMsg({ type: 'player.spawn', lat: savedLat, lon: savedLon, name: playerDisplayName });
-            }).catch((e) => {
-              console.warn('restore position failed', e);
-              wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
-            });
+            // Offer restore instead of auto-closing the start modal (user may want Oulu/Helsinki/manual start).
+            if (typeof showPendingRestoreLocationOption === 'function') {
+              showPendingRestoreLocationOption({ lat: savedLat, lon: savedLon, name: newName });
+            } else {
+              pendingRestoreLocation = { lat: savedLat, lon: savedLon, name: newName };
+            }
+            wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
+            addLog(`Previous location available (${savedLat.toFixed(5)}, ${savedLon.toFixed(5)}). Click "Continue previous location" to restore.`, 'good');
           } else if (hasLocalPos) {
-            wsSendMsg({ type: 'player.spawn', lat: player.lat, lon: player.lon, name: playerDisplayName });
+            wsSendMsg({ type: 'player.spawn', lat: player.lat, lon: player.lon, name: playerDisplayName, reset: true });
           } else {
             wsSendMsg({ type: 'player.spawn', name: playerDisplayName });
           }
@@ -7091,18 +7340,31 @@
         if (Array.isArray(msg.npcs)) mergeNpcsFromServer(msg.npcs);
         if (Array.isArray(msg.noFlyZones)) { noFlyZones = msg.noFlyZones; renderNoFlyZones(); }
         if (Array.isArray(msg.mineZones)) { mineZones = msg.mineZones; renderMineZones(); }
+        if (Array.isArray(msg.objectiveZones)) { objectiveZones = msg.objectiveZones; renderObjectiveZones(); }
         return;
       }
       if (msg.type === 'player_arrived') {
         if (msg.playerId === playerSessionId) {
-          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) {
+          if (hasValidGeoPosition(msg.lat, msg.lon)) {
             player.lat = Number(msg.lat); player.lon = Number(msg.lon); renderPlayer();
           }
           player.routeCoords = [];
-          clearRouteForOwnerKey(`player:${playerId}`);
+          const t = msg.target;
+          // Keep unreachable clicked target visible as dashed tail/marker after arrival.
+          if (t && hasValidGeoPosition(t.lat, t.lon) && hasValidGeoPosition(player?.lat, player?.lon)
+            && haversineMetersLocal(player.lat, player.lon, Number(t.lat), Number(t.lon)) > 15) {
+            player.target = { lat: Number(t.lat), lon: Number(t.lon) };
+          } else {
+            player.target = null;
+          }
+          refreshRouteDisplay();
           setStatus('Arrived');
           setHint('Destination reached. Select the player and click another destination to move again.');
-          addPlayerLog(`Player arrived at ${Number(player?.lat).toFixed(5)}, ${Number(player?.lon).toFixed(5)}.`, 'good');
+          if (hasValidGeoPosition(player?.lat, player?.lon)) {
+            addPlayerLog(`Player arrived at ${Number(player.lat).toFixed(5)}, ${Number(player.lon).toFixed(5)}.`, 'good');
+          } else {
+            addPlayerLog('Player arrived.', 'good');
+          }
           drawFog();
         }
         return;
@@ -7112,18 +7374,22 @@
           autonomousDrone.moving = false;
           autonomousDrone.routeCoords = [];
           clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
-          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) {
+          if (hasValidGeoPosition(msg.lat, msg.lon)) {
             autonomousDrone.lat = Number(msg.lat); autonomousDrone.lon = Number(msg.lon);
             if (autonomousDrone.marker) autonomousDrone.marker.setLngLat([autonomousDrone.lon, autonomousDrone.lat]);
           }
-          addDroneLog(autonomousDrone.id, `Drone arrived at ${Number(autonomousDrone.lat).toFixed(5)}, ${Number(autonomousDrone.lon).toFixed(5)}.`, 'good');
+          if (hasValidGeoPosition(autonomousDrone.lat, autonomousDrone.lon)) {
+            addDroneLog(autonomousDrone.id, `Drone arrived at ${Number(autonomousDrone.lat).toFixed(5)}, ${Number(autonomousDrone.lon).toFixed(5)}.`, 'good');
+          } else {
+            addDroneLog(autonomousDrone.id, 'Drone arrived.', 'good');
+          }
         }
         const util = utilityDrones.find(u => u.id === msg.droneId);
         if (util) {
           util.moving = false;
           util.routeCoords = [];
           clearRouteForOwnerKey(`utility:${util.id}`);
-          if (Number.isFinite(Number(msg.lat)) && Number.isFinite(Number(msg.lon))) { util.lat = Number(msg.lat); util.lon = Number(msg.lon); if (util.marker) util.marker.setLngLat([util.lon, util.lat]); }
+          if (hasValidGeoPosition(msg.lat, msg.lon)) { util.lat = Number(msg.lat); util.lon = Number(msg.lon); if (util.marker) util.marker.setLngLat([util.lon, util.lat]); }
           addLog(`Drone ${util.id} arrived.`, 'good');
         }
         refreshRouteDisplay();
@@ -7131,6 +7397,10 @@
       }
       if (msg.type === 'map_reset') {
         void resetMapLocalState().then(() => {
+          completedObjectiveZones.clear();
+          objectiveCapture = { zoneId: null, startMs: 0, progress: 0 };
+          try { renderObjectiveZoneCheckmarks(); } catch {}
+          try { updateObjectiveCaptureBadge(); } catch {}
           addLog('Map was reset.', 'warn');
           setHint('Map reset: NPCs, revealed map, and placed objects cleared.');
         });
@@ -7184,7 +7454,7 @@
       setInterval(() => { void pollGameState(); }, 3000);
       setInterval(() => {
         // keep server informed of our position if not moving (spawn/teleport cases)
-        if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon) && !(Array.isArray(player.routeCoords) && player.routeCoords.length >= 2)) {
+        if (player && hasValidGeoPosition(player.lat, player.lon) && !(Array.isArray(player.routeCoords) && player.routeCoords.length >= 2)) {
           wsSendMsg({ type:'player.position', lat: player.lat, lon: player.lon, name: playerDisplayName });
         }
         void postDroneGameState();
@@ -7504,6 +7774,8 @@
         addLog('Escort session active. No NPCs will be spawned.');
       }
     }
+
+    setInterval(() => { try { tickObjectiveCapture(); } catch (e) { console.warn(e); } }, 200);
 
     boot();
   </script>

@@ -617,15 +617,18 @@ function loadPlayersState() {
 function savePlayersState() {
   try {
     mkdirSync(config.mapObjectsDir, { recursive: true });
-    const players = Array.from(serverGameState.players.values()).map((p) => ({
-      id: p.id,
-      playerNum: p.playerNum,
-      name: p.name,
-      lat: Number.isFinite(Number(p.lat)) ? Number(p.lat) : null,
-      lon: Number.isFinite(Number(p.lon)) ? Number(p.lon) : null,
-      heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
-      updatedAt: p.updatedAt || Date.now(),
-    }));
+    const players = Array.from(serverGameState.players.values()).map((p) => {
+      const hasPos = hasValidGeoPosition(p.lat, p.lon);
+      return {
+        id: p.id,
+        playerNum: p.playerNum,
+        name: p.name,
+        lat: hasPos ? Number(p.lat) : null,
+        lon: hasPos ? Number(p.lon) : null,
+        heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
+        updatedAt: p.updatedAt || Date.now(),
+      };
+    });
     const file = playersStateFile();
     const tmp = file + '.tmp';
     writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), nextPlayerNum, players }, null, 2));
@@ -645,6 +648,7 @@ const serverGameState = {
   players: new Map(), // id -> {id, name, lat, lon, heading, updatedAt}
   noFlyZones: loadNoFlyZones(),
   mineZones: loadMineZones(),
+  objectiveZones: loadObjectiveZones(),
 };
 
 // Restore persisted players (offline until they reconnect)
@@ -653,12 +657,14 @@ for (const p of (_loadedPlayersState.players || [])) {
   const id = String(p.id).slice(0, 80);
   const playerNum = Number.isFinite(Number(p.playerNum)) ? Number(p.playerNum) : null;
   if (playerNum != null) nextPlayerNum = Math.max(nextPlayerNum, playerNum + 1);
+  const lat = hasValidGeoPosition(p.lat, p.lon) ? Number(p.lat) : null;
+  const lon = hasValidGeoPosition(p.lat, p.lon) ? Number(p.lon) : null;
   serverGameState.players.set(id, {
     id,
     playerNum: playerNum ?? nextPlayerNum++,
     name: String(p.name || (playerNum ? `Player ${playerNum}` : 'Player')).slice(0, 40),
-    lat: Number.isFinite(Number(p.lat)) ? Number(p.lat) : null,
-    lon: Number.isFinite(Number(p.lon)) ? Number(p.lon) : null,
+    lat,
+    lon,
     heading: Number.isFinite(Number(p.heading)) ? Number(p.heading) : null,
     routeCoords: [],
     target: null,
@@ -969,13 +975,45 @@ function persistMineZones() {
   saveMineZones(serverGameState.mineZones || []);
 }
 
+function normalizeObjectiveZone(input) {
+  if (!input || typeof input !== 'object') return null;
+  const west = Number(input.west);
+  const south = Number(input.south);
+  const east = Number(input.east);
+  const north = Number(input.north);
+  if (![west,south,east,north].every(Number.isFinite)) return null;
+  if (east <= west || north <= south) return null;
+  if (Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) return null;
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id.slice(0, 80) : `obj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,8)}`,
+    name: String(input.name || 'Objective Zone').slice(0, 60),
+    west, south, east, north,
+    ownerPlayerId: typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0,80) : null,
+    ownerName: typeof input.ownerName === 'string' ? input.ownerName.slice(0,60) : null,
+    createdAt: input.createdAt || new Date().toISOString(),
+  };
+}
+function objectiveZonesFile() { return path.join(config.mapObjectsDir, 'objective_zones.json'); }
+function loadObjectiveZones() {
+  try {
+    const file = objectiveZonesFile();
+    if (!existsSync(file)) return [];
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(data.zones) ? data.zones.map(normalizeObjectiveZone).filter(Boolean) : [];
+  } catch { return []; }
+}
+function saveObjectiveZones(zones) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = objectiveZonesFile();
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), zones }, null, 2));
+  renameSync(tmp, file);
+}
+function persistObjectiveZones() { saveObjectiveZones(serverGameState.objectiveZones || []); }
+
 function pruneGameState() {
   const now = Date.now();
-  const connectedIds = new Set(Array.from(wsClients).map((c) => c.playerId).filter(Boolean));
-  for (const [id, p] of serverGameState.players) {
-    if (connectedIds.has(id)) continue;
-    if (!p?.updatedAt || (now - p.updatedAt) > 15000) serverGameState.players.delete(id);
-  }
+  // Players are persisted to disk and may reconnect later; do not prune them from memory.
   for (const [id, d] of serverGameState.drones) {
     if (!d?.updatedAt || (now - d.updatedAt) > 15000) serverGameState.drones.delete(id);
   }
@@ -986,9 +1024,13 @@ function gameStateSnapshot() {
   return {
     npcs: serverGameState.npcs,
     drones: Array.from(serverGameState.drones.values()),
-    players: Array.from(serverGameState.players.values()),
+    players: Array.from(serverGameState.players.values()).map((p) => {
+      const hasPos = hasValidPlayerPosition(p);
+      return { ...p, lat: hasPos ? Number(p.lat) : null, lon: hasPos ? Number(p.lon) : null };
+    }),
     noFlyZones: Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [],
     mineZones: Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [],
+    objectiveZones: Array.isArray(serverGameState.objectiveZones) ? serverGameState.objectiveZones : [],
     ts: Date.now(),
   };
 }
@@ -1085,9 +1127,15 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 }
 
 function hasValidGeoPosition(lat, lon) {
+  if (lat === null || lat === undefined || lon === null || lon === undefined) return false;
+  if (typeof lat === 'string' && lat.trim() === '') return false;
+  if (typeof lon === 'string' && lon.trim() === '') return false;
   const la = Number(lat);
   const lo = Number(lon);
-  return Number.isFinite(la) && Number.isFinite(lo) && !(la === 0 && lo === 0);
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) return false;
+  if (la < -90 || la > 90 || lo < -180 || lo > 180) return false;
+  if (la === 0 && lo === 0) return false;
+  return true;
 }
 
 function hasValidPlayerPosition(p) {
@@ -1877,6 +1925,36 @@ async function fetchOsrmRoute(startLat, startLon, endLat, endLon) {
   return await tryFetch(config.osrmUpstream, publicPath, 10000, 'OSRM');
 }
 
+async function fetchOsrmNearest(lat, lon) {
+  const point = `${lon},${lat}`;
+  const localPath = `/nearest/v1/driving/${point}?number=1`;
+  const publicPath = `/routed-foot/nearest/v1/driving/${point}?number=1`;
+
+  async function tryFetch(base, path, timeoutMs, label) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs);
+    try {
+      const res = await fetch(`${base}${path}`, { signal: controller.signal, headers: { 'accept': 'application/json' } });
+      if (!res.ok) throw new Error(`${label} ${res.status}`);
+      const data = await res.json();
+      const loc = data?.waypoints?.[0]?.location;
+      if (!Array.isArray(loc) || loc.length < 2) throw new Error(`${label}: no nearest point`);
+      const nlon = Number(loc[0]); const nlat = Number(loc[1]);
+      if (!hasValidGeoPosition(nlat, nlon)) throw new Error(`${label}: invalid nearest point`);
+      return { lat: nlat, lon: nlon };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (config.osrmLocalUrl) {
+    try { return await tryFetch(config.osrmLocalUrl, localPath, 3000, 'Local OSRM nearest'); } catch (e) {
+      // fall through to public upstream
+    }
+  }
+  return await tryFetch(config.osrmUpstream, publicPath, 8000, 'OSRM nearest');
+}
+
 function ensurePlayer(playerId) {
   let p = serverGameState.players.get(playerId);
   if (!p) {
@@ -1926,20 +2004,44 @@ function ensureDrone(id, ownerPlayerId, ownerName) {
 async function startPlayerMove(playerId, destLat, destLon) {
   const p = ensurePlayer(playerId);
   if (!hasValidPlayerPosition(p)) throw new Error('Player position not set');
-  if (!Number.isFinite(destLat) || !Number.isFinite(destLon)) throw new Error('Invalid destination');
+  if (!hasValidGeoPosition(destLat, destLon)) throw new Error('Invalid destination');
   if (haversineMeters(p.lat, p.lon, destLat, destLon) > 5000) throw new Error('Destination too far (max 5 km).');
   let coords;
+  let routedDestLat = destLat;
+  let routedDestLon = destLon;
   try {
     coords = await fetchOsrmRoute(p.lat, p.lon, destLat, destLon);
+    // If routing ends far from the requested point (unroutable target like lake/building),
+    // keep the requested point as display target and end movement at the routable route end.
+    const last = coords[coords.length - 1];
+    if (Array.isArray(last) && last.length >= 2) {
+      const endLon = Number(last[0]);
+      const endLat = Number(last[1]);
+      if (Number.isFinite(endLat) && Number.isFinite(endLon) && haversineMeters(endLat, endLon, destLat, destLon) > 15) {
+        routedDestLat = endLat;
+        routedDestLon = endLon;
+      }
+    }
   } catch (e) {
-    // fallback to straight line
-    coords = [[p.lon, p.lat], [destLon, destLat]];
+    // If destination is not routable (e.g. lake/building interior), route to nearest routable point
+    // and keep the original clicked destination as the target (frontend draws a dashed tail).
+    try {
+      const snapped = await fetchOsrmNearest(destLat, destLon);
+      coords = await fetchOsrmRoute(p.lat, p.lon, snapped.lat, snapped.lon);
+      routedDestLat = snapped.lat;
+      routedDestLon = snapped.lon;
+    } catch (e2) {
+      // fallback to straight line
+      coords = [[p.lon, p.lat], [destLon, destLat]];
+      routedDestLat = destLat;
+      routedDestLon = destLon;
+    }
   }
   // ensure starts at current pos
   coords[0] = [p.lon, p.lat];
-  coords[coords.length - 1] = [destLon, destLat];
+  coords[coords.length - 1] = [routedDestLon, routedDestLat];
   p.routeCoords = coords;
-  p.target = { lat: destLat, lon: destLon };
+  p.target = { lat: destLat, lon: destLon }; // original clicked destination
   p.updatedAt = Date.now();
   wsBroadcast({ type: 'player_route', playerId: p.id, routeCoords: p.routeCoords, target: p.target });
   wsBroadcastState();
@@ -2046,11 +2148,18 @@ function tickMovement(dtSec) {
     p.lon = curLon; p.lat = curLat;
     p.updatedAt = Date.now();
     if (newCoords.length < 2) {
-      // arrived
-      if (p.target) { p.lon = p.target.lon; p.lat = p.target.lat; }
+      // arrived at route end (routable point; target may be an unroutable clicked point)
+      const arrivedTarget = p.target ? { ...p.target } : null;
       p.routeCoords = [];
-      p.target = null;
-      wsBroadcast({ type: 'player_arrived', playerId: p.id, lat: p.lat, lon: p.lon });
+      // Keep unreachable clicked target for dashed-tail display (do not snap player position to it).
+      if (arrivedTarget && hasValidGeoPosition(arrivedTarget.lat, arrivedTarget.lon)
+        && hasValidGeoPosition(p.lat, p.lon)
+        && haversineMeters(p.lat, p.lon, Number(arrivedTarget.lat), Number(arrivedTarget.lon)) > 15) {
+        p.target = { lat: Number(arrivedTarget.lat), lon: Number(arrivedTarget.lon) };
+      } else {
+        p.target = null;
+      }
+      wsBroadcast({ type: 'player_arrived', playerId: p.id, lat: p.lat, lon: p.lon, target: p.target });
     } else {
       p.routeCoords = newCoords;
     }
@@ -2085,7 +2194,6 @@ function tickMovement(dtSec) {
     d.lon = curLon; d.lat = curLat;
     d.updatedAt = Date.now();
     if (newCoords.length < 2) {
-      if (d.target) { d.lon = d.target.lon; d.lat = d.target.lat; }
       const arrivedTarget = d.target ? { ...d.target } : null;
       d.routeCoords = [];
       d.target = null;
@@ -2146,7 +2254,8 @@ function setupWebSocketServer(httpServer) {
         if (helloSent) return;
         helloSent = true;
         const p = serverGameState.players.get(client.playerId) || assigned;
-        wsSend(ws, { type: 'hello', playerId: p.id, playerNum: p.playerNum, name: p.name, lat: p.lat, lon: p.lon });
+        const hasSavedPos = hasValidPlayerPosition(p);
+        wsSend(ws, { type: 'hello', playerId: p.id, playerNum: p.playerNum, name: p.name, lat: hasSavedPos ? p.lat : null, lon: hasSavedPos ? p.lon : null });
         wsBroadcastState();
       };
       // Give client a moment to send player.resume before sending default hello.
@@ -2190,7 +2299,8 @@ function setupWebSocketServer(httpServer) {
                   if (data.name) existing.name = String(data.name).slice(0, 40);
                   helloSent = true;
                   try { clearTimeout(helloTimer); } catch {}
-                  wsSend(ws, { type: 'hello', playerId: existing.id, playerNum: existing.playerNum, name: existing.name, lat: existing.lat, lon: existing.lon });
+                  const hasSavedPos = hasValidPlayerPosition(existing);
+                  wsSend(ws, { type: 'hello', playerId: existing.id, playerNum: existing.playerNum, name: existing.name, lat: hasSavedPos ? existing.lat : null, lon: hasSavedPos ? existing.lon : null });
                   savePlayersState();
                   wsBroadcastState();
                   return;
@@ -2212,14 +2322,17 @@ function setupWebSocketServer(httpServer) {
               return;
             } else if (data.type === 'player.spawn') {
               const p = ensurePlayer(client.playerId);
-              if (Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
+              if (hasValidGeoPosition(data.lat, data.lon)) {
                 const nlat = Number(data.lat); const nlon = Number(data.lon);
                 const hasPos = hasValidPlayerPosition(p);
                 const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
                 // Prevent accidental teleports/jumps once spawned; allow initial placement only.
-                // Also allow correcting a bogus/stale (0,0) placeholder position.
-                if (!hasPos || dist <= 300) {
+                // Explicit start-screen spawn can reset stale saved position.
+                const allowReset = data.reset === true;
+                if (!hasPos || dist <= 300 || allowReset) {
                   p.lat = nlat; p.lon = nlon;
+                  p.target = null;
+                  p.routeCoords = [];
                 }
               }
               if (data.name) p.name = String(data.name).slice(0, 40);
@@ -2229,13 +2342,14 @@ function setupWebSocketServer(httpServer) {
             } else if (data.type === 'player.move') {
               const p = ensurePlayer(client.playerId);
               // allow client to report current position as starting point (server-authoritative for path/progress)
-              const fromLat = Number(data.fromLat);
-              const fromLon = Number(data.fromLon);
-              if (Number.isFinite(fromLat) && Number.isFinite(fromLon)) {
+              if (hasValidGeoPosition(data.fromLat, data.fromLon)) {
+                const fromLat = Number(data.fromLat);
+                const fromLon = Number(data.fromLon);
                 if (!hasValidPlayerPosition(p) || haversineMeters(p.lat, p.lon, fromLat, fromLon) < 500) {
                   p.lat = fromLat; p.lon = fromLon;
                 }
               }
+              if (!hasValidGeoPosition(data.lat, data.lon)) throw new Error('Invalid destination');
               await startPlayerMove(client.playerId, Number(data.lat), Number(data.lon));
             } else if (data.type === 'player.stop') {
               const p = ensurePlayer(client.playerId);
@@ -2245,12 +2359,12 @@ function setupWebSocketServer(httpServer) {
             } else if (data.type === 'player.position') {
               // lightweight position sync (e.g. initial placement / teleport) - only when not moving
               const p = ensurePlayer(client.playerId);
-              if ((!p.routeCoords || p.routeCoords.length < 2) && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lon))) {
+              if ((!p.routeCoords || p.routeCoords.length < 2) && hasValidGeoPosition(data.lat, data.lon)) {
                 const nlat = Number(data.lat); const nlon = Number(data.lon);
                 const hasPos = hasValidPlayerPosition(p);
                 const dist = hasPos ? haversineMeters(p.lat, p.lon, nlat, nlon) : 0;
                 // Once spawned, do not allow jumps to a far-away position.
-                // Also allow correcting a bogus/stale (0,0) placeholder position.
+                // Never accept invalid/null/(0,0) coordinates.
                 if (!hasPos || dist <= 300) {
                   p.lat = nlat; p.lon = nlon;
                   p.updatedAt = Date.now();
@@ -2544,27 +2658,6 @@ const { server, protocol } = await createWebServer({
     if (req.method === 'GET' && url.pathname === '/api/game-state') {
       return sendJson(res, 200, gameStateSnapshot());
     }
-    if (req.method === 'POST' && url.pathname === '/api/game-state/player') {
-      try {
-        const payload = await readJsonBody(req);
-        const id = String(payload.id || '').trim().slice(0, 80);
-        const lat = Number(payload.lat);
-        const lon = Number(payload.lon);
-        if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'id, lat, lon required' });
-        const prev = serverGameState.players.get(id) || ensurePlayer(id);
-        const moving = Array.isArray(prev.routeCoords) && prev.routeCoords.length >= 2;
-        serverGameState.players.set(id, {
-          ...prev,
-          id,
-          name: String(payload.name || prev.name || 'Player').trim().slice(0, 40) || 'Player',
-          lat: moving ? prev.lat : lat,
-          lon: moving ? prev.lon : lon,
-          heading: Number.isFinite(Number(payload.heading)) ? Number(payload.heading) : (Number.isFinite(Number(prev.heading)) ? Number(prev.heading) : null),
-          updatedAt: Date.now(),
-        });
-        return sendJson(res, 200, { ok: true });
-      } catch (e) { return sendJson(res, 500, { error: e.message }); }
-    }
     if (req.method === 'POST' && url.pathname === '/api/game-state/drone') {
       try {
         const payload = await readJsonBody(req);
@@ -2727,6 +2820,37 @@ const { server, protocol } = await createWebServer({
         return sendJson(res, 500, { error: error.message });
       }
     }
+    if (req.method === 'GET' && url.pathname === '/api/map-objects/objective-zones') {
+      return sendJson(res, 200, { version: 1, zones: serverGameState.objectiveZones || [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map-objects/objective-zones') {
+      try {
+        const payload = await readJsonBody(req);
+        const zone = normalizeObjectiveZone(payload);
+        if (!zone) return sendJson(res, 400, { error: 'Invalid objective zone (west,south,east,north required)' });
+        serverGameState.objectiveZones = Array.isArray(serverGameState.objectiveZones) ? serverGameState.objectiveZones : [];
+        serverGameState.objectiveZones.push(zone);
+        persistObjectiveZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zone, zones: serverGameState.objectiveZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/objective-zones/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const before = (serverGameState.objectiveZones || []).length;
+        serverGameState.objectiveZones = (serverGameState.objectiveZones || []).filter(z => z.id !== id);
+        if (serverGameState.objectiveZones.length === before) return sendJson(res, 404, { error: 'Objective zone not found' });
+        persistObjectiveZones();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, zones: serverGameState.objectiveZones });
+      } catch (error) {
+        return sendJson(res, 500, { error: error.message });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/save-map') {
       try {
         const payload = await readJsonBody(req).catch(() => ({}));
@@ -2743,6 +2867,7 @@ const { server, protocol } = await createWebServer({
           npcs: Array.isArray(serverGameState.npcs) ? serverGameState.npcs : [],
           noFlyZones: Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [],
           mineZones: Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [],
+          objectiveZones: Array.isArray(serverGameState.objectiveZones) ? serverGameState.objectiveZones : [],
         };
         const tmp = file + '.tmp';
         writeFileSync(tmp, JSON.stringify(data, null, 2));
@@ -2769,6 +2894,7 @@ const { server, protocol } = await createWebServer({
         serverGameState.npcs = [];
         serverGameState.noFlyZones = [];
         serverGameState.mineZones = [];
+        serverGameState.objectiveZones = [];
         wsBroadcast({ type: 'map_reset', ts: Date.now() });
         wsBroadcastState();
         let details = {};

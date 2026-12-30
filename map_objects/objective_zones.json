@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-30T12:00:37.538Z",
+  "zones": [
+    {
+      "id": "obj_mya2btr6_v19r76",
+      "name": "Objective Zone",
+      "west": 24.934191881398817,
+      "south": 60.16599408618396,
+      "east": 24.934765055690434,
+      "north": 60.166207280147546,
+      "ownerPlayerId": "player-51",
+      "ownerName": "Player",
+      "createdAt": "2026-12-30T11:39:42.306Z"
+    },
+    {
+      "id": "obj_mya32q9n_4tb6en",
+      "name": "Objective Zone",
+      "west": 25.467576350181844,
+      "south": 65.01222300042016,
+      "east": 25.46834260793605,
+      "north": 65.0125736583424,
+      "ownerPlayerId": "player-51",
+      "ownerName": "Player",
+      "createdAt": "2026-12-30T12:00:37.538Z"
+    }
+  ]
+}

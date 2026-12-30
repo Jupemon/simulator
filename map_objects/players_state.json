@@ -1,16 +1,25 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-28T16:15:34.076Z",
-  "nextPlayerNum": 51,
+  "updatedAt": "2026-12-30T12:28:42.779Z",
+  "nextPlayerNum": 91,
   "players": [
     {
-      "id": "player-50",
-      "playerNum": 50,
-      "name": "player-50",
-      "lat": 60.170054,
-      "lon": 24.938466,
+      "id": "player-51",
+      "playerNum": 51,
+      "name": "Player",
+      "lat": 65.01791379485502,
+      "lon": 25.458699753946377,
       "heading": 0,
-      "updatedAt": 1798474533326
+      "updatedAt": 1798633720810
+    },
+    {
+      "id": "player-74",
+      "playerNum": 74,
+      "name": "Player 74",
+      "lat": null,
+      "lon": null,
+      "heading": 0,
+      "updatedAt": 1798625505581
     }
   ]
 }
