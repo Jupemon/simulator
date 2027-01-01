@@ -25,16 +25,18 @@ const revealedCleared = clearDirJson(revealedDir);
 // Clear placed map objects (NPCs / objects) by resetting known files
 const npcFile = path.join(objectsDir, 'npcs.json');
 writeFileSync(npcFile, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), npcs: [] }, null, 2));
+const objectsFile = path.join(objectsDir, 'objects.json');
+writeFileSync(objectsFile, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), objects: [] }, null, 2));
 
 // Also remove other object json files that represent placed objects (if any), but keep non-json/system files.
 let objectFilesCleared = 0;
 for (const name of readdirSync(objectsDir)) {
   const full = path.join(objectsDir, name);
   if (!name.toLowerCase().endsWith('.json')) continue;
-  if (name === 'npcs.json') continue;
+  if (name === 'npcs.json' || name === 'objects.json') continue;
   // player_trail.json is a trace; clear it too as part of map reset
   rmSync(full, { force: true });
   objectFilesCleared++;
 }
 
-console.log(JSON.stringify({ ok: true, revealedCleared, objectFilesCleared, npcsReset: true, revealedDir, objectsDir }));
+console.log(JSON.stringify({ ok: true, revealedCleared, objectFilesCleared, npcsReset: true, objectsReset: true, revealedDir, objectsDir }));

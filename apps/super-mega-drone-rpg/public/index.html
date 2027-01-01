@@ -147,8 +147,14 @@
             <option value="">Select world…</option>
           </select>
         </label>
+        <label>Spawn owner
+          <select id="spawnOwnerSelect" style="min-width:170px;">
+            <option value="">Select owner…</option>
+            <option value="NPC">NPC</option>
+          </select>
+        </label>
         <label>Object Spawner
-          <select id="spawnNpcSelect" style="min-width:160px;">
+          <select id="spawnNpcSelect" style="min-width:160px;" disabled>
             <option value="">Select object…</option>
             <option value="jammer">Jammer</option>
             <option value="snatcher">Snatcher</option>
@@ -158,7 +164,7 @@
           </select>
         </label>
         <label>NPC spawner
-          <select id="npcSpawnerSelect" style="min-width:170px;">
+          <select id="npcSpawnerSelect" style="min-width:170px;" disabled>
             <option value="">Select NPC…</option>
             <option value="npc_stand">NPC (stand)</option>
             <option value="npc_wander">NPC (wander)</option>
@@ -167,12 +173,16 @@
             <option value="yellow_guide">Yellow guide</option>
             <option value="man_in_suit">Man in a suit</option>
             <option value="guesser">Guesser</option>
+            <option value="grunt">Grunt</option>
+            <option value="follower">Follower</option>
           </select>
         </label>
         <label>Drone spawner
-          <select id="droneSpawnerSelect" style="min-width:160px;">
+          <select id="droneSpawnerSelect" style="min-width:160px;" disabled>
             <option value="">Select drone…</option>
             <option value="drone">Drone</option>
+            <option value="bomber">Bomber</option>
+            <option value="flashbang">Flashbang</option>
             <option value="tracker">Tracker drone</option>
           </select>
         </label>
@@ -200,6 +210,9 @@
           <button id="generateMapBtn" class="overlay-ui" type="button" style="top:96px;left:12px;background:rgba(20,30,60,.92);border-color:#5b7fd6;color:#dbe8ff;font-weight:700;z-index:12;padding:10px 12px;border-radius:10px;">Generate map</button>
 
           <button id="flyDroneBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:52px;background:rgba(20,60,40,.95);border-color:#52d17c;color:#d8ffe6;font-weight:800;z-index:12;max-width:240px;">Fly drone</button>
+          <button id="launchBomberBtn" class="overlay-ui" type="button" style="display:none;top:86px;right:210px;background:rgba(90,45,20,.95);border-color:#ffb36a;color:#ffe7c8;font-weight:800;z-index:12;max-width:240px;">Launch Bomber</button>
+          <button id="explodeBomberBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:210px;background:rgba(120,20,20,.96);border-color:#ff7b7b;color:#ffe1e1;font-weight:900;z-index:12;max-width:240px;">Explode</button>
+          <button id="flashbangBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:210px;background:rgba(70,70,120,.96);border-color:#b8c8ff;color:#eef3ff;font-weight:900;z-index:12;max-width:240px;">Flashbang</button>
           <button id="loadBatteriesBtn" class="overlay-ui" type="button" style="display:none;top:132px;right:52px;background:rgba(20,50,60,.95);border-color:#6bc7d6;color:#d8f8ff;font-weight:800;z-index:12;max-width:240px;">Load batteries</button>
           <button id="stopSimBtn" class="overlay-ui" type="button" style="display:none;top:178px;right:52px;background:rgba(90,30,30,.95);border-color:#d66;color:#ffe0e0;font-weight:800;z-index:12;max-width:240px;">Stop simulation</button>
           <button id="autoWaypointBtn" class="overlay-ui" type="button" style="display:none;top:224px;right:52px;background:rgba(70,30,30,.95);border-color:#ff7b7b;color:#ffe1e1;font-weight:800;z-index:12;max-width:240px;">Create waypoints</button>
@@ -207,6 +220,7 @@
           <div id="npcDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;"></div>
           <div id="playerDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#4fc3f7;"></div>
           <div id="droneDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#ffd166;color:#fff6d6;"></div>
+          <div id="followerDialogBubble" class="npc-dialog-bubble" style="left:0;top:0;z-index:21;border-color:#7dffad;color:#eafff1;"></div>
           <div id="videoPanel" class="video-panel">
             <div class="head"><span>Drone camera</span><span id="videoStatus">offline</span></div>
             <img id="videoFeed" alt="Drone video feed" />
@@ -355,6 +369,9 @@
     const selectModeBtn = document.getElementById('selectModeBtn');
     const generateMapBtn = document.getElementById('generateMapBtn');
     const flyDroneBtn = document.getElementById('flyDroneBtn');
+    const launchBomberBtn = document.getElementById('launchBomberBtn');
+    const explodeBomberBtn = document.getElementById('explodeBomberBtn');
+    const flashbangBtn = document.getElementById('flashbangBtn');
     const stopSimBtn = document.getElementById('stopSimBtn');
     let loadBatteriesMode = false;
     const loadBatteriesBtn = document.getElementById('loadBatteriesBtn');
@@ -408,21 +425,26 @@
     let moveAnimation = null;
     let worldFootprints = [];
     let npcs = [];
+    let mapObjects = [];
     let npcMarkers = new Map();
+    function getAllMapEntities() { return [...(Array.isArray(mapObjects) ? mapObjects : []), ...(Array.isArray(npcs) ? npcs : [])]; }
+    function isObjectModeValue(mode) { return mode === 'jammer' || mode === 'snatcher' || mode === 'radar' || mode === 'charging_station' || mode === 'drainer'; }
     let npcWanderTimer = null;
     let selectMode = false;
     let generateMapMode = false;
-    let pendingNpcSpawnType = '';
+    let pendingSpawn = null; // { kind: 'object'|'npc'|'drone', type: string }
     let pendingNpcPreviewMarker = null;
     function clearNpcSpawnPreview() {
       try { pendingNpcPreviewMarker?.remove?.(); } catch {}
       pendingNpcPreviewMarker = null;
     }
-    function makeNpcSpawnPreviewEl(type) {
+    function makeNpcSpawnPreviewEl(spawn) {
+      const type = typeof spawn === 'string' ? spawn : spawn?.type;
+      const kind = typeof spawn === 'string' ? 'object' : (spawn?.kind || 'object');
       const el = document.createElement('div');
-      el.style.width = '28px';
-      el.style.height = '28px';
-      el.style.borderRadius = '50%';
+      el.style.width = '30px';
+      el.style.height = '30px';
+      el.style.borderRadius = kind === 'drone' ? '8px' : '50%';
       el.style.display = 'flex';
       el.style.alignItems = 'center';
       el.style.justifyContent = 'center';
@@ -430,16 +452,30 @@
       el.style.opacity = '0.5';
       el.style.pointerEvents = 'none';
       el.style.border = '2px solid #fff';
-      if (type === 'jammer') { el.style.background = '#6a2a7a'; el.textContent = '📡'; }
-      else if (type === 'snatcher') { el.style.background = '#7a2a2a'; el.textContent = '🪝'; }
-      else if (type === 'radar') { el.style.background = '#1f6a3a'; el.textContent = '📶'; }
-      else { el.style.background = '#2f6b56'; el.textContent = '☺'; }
+      el.style.boxShadow = '0 0 0 2px rgba(0,0,0,.2)';
+      const set = (bg, txt) => { el.style.background = bg; el.textContent = txt; };
+      if (type === 'jammer') set('#6a2a7a', '📡');
+      else if (type === 'snatcher') set('#7a2a2a', '🪝');
+      else if (type === 'radar') set('#1f6a3a', '📶');
+      else if (type === 'charging_station') set('#1f5f7a', '🔋');
+      else if (type === 'drainer') set('#7a5a1f', '⚡');
+      else if (type === 'npc_stand') set('#2f6b56', '🧍');
+      else if (type === 'npc_wander') set('#2f6b56', '🚶');
+      else if (type === 'starter') set('#355d8a', 'G');
+      else if (type === 'traveller') set('#7a4b2a', 'T');
+      else if (type === 'yellow_guide') set('#8a7a2a', 'Y');
+      else if (type === 'man_in_suit') set('#444', 'M');
+      else if (type === 'guesser') set('#6a4a8a', '?');
+      else if (type === 'drone') set('#2a5f8a', '🚁');
+      else if (type === 'bomber') set('#8a4a1a', '💣');
+      else if (type === 'tracker') set('#4a6a2a', '🛰');
+      else set('#2f6b56', '•');
       return el;
     }
     function updateNpcSpawnPreview(lat, lon) {
-      if (!pendingNpcSpawnType || !map) { clearNpcSpawnPreview(); return; }
+      if (!pendingSpawn || !map) { clearNpcSpawnPreview(); return; }
       if (!pendingNpcPreviewMarker) {
-        pendingNpcPreviewMarker = new maplibregl.Marker({ element: makeNpcSpawnPreviewEl(pendingNpcSpawnType), anchor: 'center' })
+        pendingNpcPreviewMarker = new maplibregl.Marker({ element: makeNpcSpawnPreviewEl(pendingSpawn), anchor: 'center' })
           .setLngLat([lon, lat]).addTo(map);
       } else {
         pendingNpcPreviewMarker.setLngLat([lon, lat]);
@@ -463,13 +499,34 @@
     let revealedSaveTimer = null;
     const revealedMapsByEntity = new Map(); // entityId -> {points,cells,unsaved}
     let activeRevealedEntityId = `player:${playerId}`;
-    function currentRevealedEntityId() {
-      if (player?.selected) return `player:${playerId}`;
-      if (autonomousDrone?.selected) return `drone:${autonomousDrone.id}`;
+    function getSelectedGruntNpc() {
+      return (npcs || []).find(n => n && n.selected && n.mode === 'grunt') || null;
+    }
+    function isNpcOwnerId(id) { return String(id || '') === 'NPC'; }
+    function revealedEntityIdForOwner(ownerId) {
+      const id = String(ownerId || '');
+      if (!id || isNpcOwnerId(id)) return 'npc-group';
+      return `player:${id}`;
+    }
+    function revealedEntityIdForDrone(drone) {
+      if (!drone) return revealedEntityIdForOwner(playerSessionId || playerId);
+      return revealedEntityIdForOwner(drone.ownerPlayerId || playerSessionId || playerId);
+    }
+    function selectedOwnedEntity() {
+      if (player?.selected) return { ownerPlayerId: playerId };
+      if (autonomousDrone?.selected) return autonomousDrone;
       const util = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
-      if (util) return `drone:${util.id}`;
-      if (droneConsoleSelected && droneSim?.droneId) return `drone:${droneSim.droneId}`;
-      return activeRevealedEntityId || `player:${playerId}`;
+      if (util) return util;
+      const grunt = getSelectedGruntNpc();
+      if (grunt) return grunt;
+      if (droneConsoleSelected && droneSim) return { ownerPlayerId: droneSim.ownerPlayerId || playerId };
+      return null;
+    }
+    function currentRevealedEntityId() {
+      const sel = selectedOwnedEntity();
+      if (sel) return revealedEntityIdForOwner(sel.ownerPlayerId || playerId);
+      // Nothing selected -> show your own revealed map by default
+      return `player:${playerId}`;
     }
     function getRevealedStore(entityId) {
       const id = String(entityId || `player:${playerId}`);
@@ -484,6 +541,27 @@
       exploredCells = store.cells;
       unsavedExploredPoints = store.unsaved;
     }
+
+    function isPointInRevealedStore(entityId, lat, lon) {
+      const store = getRevealedStore(entityId);
+      if (!store || !store.cells) return false;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * Math.cos((Number(lat) || 0) * Math.PI / 180) || 1;
+      const rM = (typeof EXPLORED_RADIUS_M === 'number' ? EXPLORED_RADIUS_M : 120);
+      const stepLat = EXPLORE_SAMPLE_M / mPerDegLat;
+      const stepLon = EXPLORE_SAMPLE_M / mPerDegLon;
+      const latR = rM / mPerDegLat;
+      const lonR = rM / mPerDegLon;
+      for (let la = lat - latR; la <= lat + latR + (stepLat * 0.5); la += stepLat) {
+        for (let lo = lon - lonR; lo <= lon + lonR + (stepLon * 0.5); lo += stepLon) {
+          if (haversineMetersLocal(lat, lon, la, lo) > rM) continue;
+          if (store.cells.has(exploredCellKey(la, lo))) return true;
+        }
+      }
+      return false;
+    }
+
 
     // Player trail (saved to file; only shown in special conditions)
     const playerTrail = []; // {lat, lon, t}
@@ -1073,6 +1151,34 @@
       bubble.style.top = `${p.y - 24}px`;
     }
 
+    let followerBubbleTimer = null;
+    let followerBubbleNpcId = null;
+    function showFollowerBubble(npc, text) {
+      const bubble = document.getElementById('followerDialogBubble');
+      if (!bubble || !map || !npc || !String(text || '').trim()) return;
+      followerBubbleNpcId = npc.id;
+      bubble.textContent = String(text).slice(0, 240);
+      bubble.style.display = 'block';
+      const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+      const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+      const p = map.project([lon, lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+      if (followerBubbleTimer) clearTimeout(followerBubbleTimer);
+      followerBubbleTimer = setTimeout(() => { bubble.style.display = 'none'; followerBubbleTimer = null; followerBubbleNpcId = null; }, 3000);
+    }
+    function updateFollowerBubblePosition() {
+      const bubble = document.getElementById('followerDialogBubble');
+      if (!bubble || bubble.style.display === 'none' || !map || !followerBubbleNpcId) return;
+      const npc = getAllMapEntities().find(n => n && n.id === followerBubbleNpcId);
+      if (!npc) { bubble.style.display = 'none'; return; }
+      const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+      const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+      const p = map.project([lon, lat]);
+      bubble.style.left = `${p.x}px`;
+      bubble.style.top = `${p.y - 24}px`;
+    }
+
     let droneBubbleTimer = null;
     function getSelectedDroneForBubble() {
       if (autonomousDrone?.selected) return { lat: autonomousDrone.lat, lon: autonomousDrone.lon };
@@ -1110,6 +1216,7 @@
     function updateNpcDialogBubble() {
       updatePlayerBubblePosition();
       updateDroneBubblePosition();
+      try { updateFollowerBubblePosition(); } catch {}
       const bubble = npcDialogBubble();
       if (!bubble) return;
       const npc = getActiveDialogNpc();
@@ -1257,8 +1364,92 @@
       addLog(`${npc.name}: ${lines[npc.dialogIndex]}`);
     }
 
+    const FOLLOWER_INTERACT_M = 25;
+    const followerTrail = []; // [{lat,lon}]
+    function recordFollowerTrail(lat, lon) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const last = followerTrail[followerTrail.length - 1];
+      if (last && haversineMetersLocal(last.lat, last.lon, lat, lon) < 1.5) return;
+      followerTrail.push({ lat, lon });
+      if (followerTrail.length > 2000) followerTrail.shift();
+    }
+    function getFollowerTargetPoint(minDistM = 8) {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return null;
+      // Find a point on player's recent path that is at least minDistM behind player.
+      for (let i = followerTrail.length - 1; i >= 0; i--) {
+        const p = followerTrail[i];
+        const d = haversineMetersLocal(player.lat, player.lon, p.lat, p.lon);
+        if (d >= minDistM) return p;
+      }
+      return followerTrail.length ? { ...followerTrail[0] } : { lat: player.lat, lon: player.lon };
+    }
+    function checkGruntTouch() {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon) || gameOver) return;
+      for (const npc of (getAllMapEntities() || [])) {
+        if (!npc || (npc.mode !== 'grunt' && npc.type !== 'grunt')) continue;
+        const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
+        const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        if (haversineMetersLocal(player.lat, player.lon, lat, lon) <= 8) {
+          addLog(`${npc.name || 'Grunt'} caught the player.`, 'warn');
+          triggerGameOver('You were beaten unconscious.');
+          return;
+        }
+      }
+    }
+
+    function updateFollowerInteractions() {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return;
+      try { checkGruntTouch(); } catch {}
+      recordFollowerTrail(player.lat, player.lon);
+      const followers = (getAllMapEntities() || []).filter(n => n && (n.mode === 'follower' || n.type === 'follower'));
+      let changed = false;
+      for (const npc of followers) {
+        const lat = Number.isFinite(npc.renderLat) ? Number(npc.renderLat) : Number(npc.lat);
+        const lon = Number.isFinite(npc.renderLon) ? Number(npc.renderLon) : Number(npc.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const d = haversineMetersLocal(player.lat, player.lon, lat, lon);
+        const inRange = d <= FOLLOWER_INTERACT_M;
+        if (npc._inRange !== inRange) { npc._inRange = inRange; changed = true; }
+
+        if (npc._following) {
+          const target = getFollowerTargetPoint(8);
+          if (target) {
+            // Move toward target along player's path history (no own pathfinding), but keep slight distance.
+            const td = haversineMetersLocal(lat, lon, target.lat, target.lon);
+            if (td > 1) {
+              // Snap/follow smoothly; speed similar to player movement updates.
+              const step = Math.min(td, Math.max(1, td * 0.35));
+              const t = step / td;
+              const nlat = lat + (target.lat - lat) * t;
+              const nlon = lon + (target.lon - lon) * t;
+              // keep from overlapping player
+              const pd = haversineMetersLocal(player.lat, player.lon, nlat, nlon);
+              if (pd >= 6 || pd > d) {
+                npc.renderLat = nlat; npc.renderLon = nlon;
+                npc.lat = nlat; npc.lon = nlon;
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+      if (changed) { try { renderNpcs(); } catch {} try { updateFollowerBubblePosition(); } catch {} }
+    }
+
+    function getNearbyFollowers(rangeM = FOLLOWER_INTERACT_M) {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return [];
+      return (getAllMapEntities() || []).filter(n => {
+        if (!n || (n.mode !== 'follower' && n.type !== 'follower')) return false;
+        const lat = Number.isFinite(n.renderLat) ? Number(n.renderLat) : Number(n.lat);
+        const lon = Number.isFinite(n.renderLon) ? Number(n.renderLon) : Number(n.lon);
+        return Number.isFinite(lat) && Number.isFinite(lon) && haversineMetersLocal(player.lat, player.lon, lat, lon) <= rangeM;
+      });
+    }
+
     function checkQuestNpcProximity() {
       if (!player) return;
+      try { updateFollowerInteractions(); } catch {}
       const active = getActiveDialogNpc();
       if (active && active.dialogActive) {
         const d = haversineMetersLocal(player.lat, player.lon, active.lat, active.lon);
@@ -1414,7 +1605,7 @@
 
     function loadBatteryIfClose() {
       if (!pendingBatteryLoadNpcId || !player) return false;
-      const npc = npcs.find(n => n.id === pendingBatteryLoadNpcId && (isJammerNpc(n) || isSnatcherNpc(n)));
+      const npc = getAllMapEntities().find(n => n.id === pendingBatteryLoadNpcId && (isJammerNpc(n) || isSnatcherNpc(n)));
       if (!npc) { pendingBatteryLoadNpcId = null; return false; }
       const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
       if (d > 30) return false;
@@ -1460,15 +1651,17 @@
 
     async function pickupJammerIfClose() {
       if (!pendingJammerPickupId || !player) return false;
-      const npc = npcs.find(n => n.id === pendingJammerPickupId && (isJammerNpc(n) || isSnatcherNpc(n)));
+      const npc = getAllMapEntities().find(n => n.id === pendingJammerPickupId && (isJammerNpc(n) || isSnatcherNpc(n)));
       if (!npc) { pendingJammerPickupId = null; return false; }
       const d = haversineMetersLocal(player.lat, player.lon, npc.lat, npc.lon);
       if (d > 30) return false;
       pendingJammerPickupId = null;
       try {
-        await fetch(`/api/map-objects/npcs/${encodeURIComponent(npc.id)}`, { method: 'DELETE' });
+        const endpoint = isObjectModeValue(npc.mode || npc.type) ? '/api/map-objects/objects' : '/api/map-objects/npcs';
+        await fetch(`${endpoint}/${encodeURIComponent(npc.id)}`, { method: 'DELETE' });
       } catch {}
-      npcs = npcs.filter(n => n.id !== npc.id);
+      if (isObjectModeValue(npc.mode || npc.type)) mapObjects = (mapObjects || []).filter(n => n.id !== npc.id);
+      else npcs = (npcs || []).filter(n => n.id !== npc.id);
       renderNpcs();
       if (isSnatcherNpc(npc)) {
         const captured = Number(npc.snatchedCount) || 0;
@@ -1487,6 +1680,199 @@
       return true;
     }
 
+    function addExplosionMarker(lat, lon, radiusM = 50) {
+      if (!map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const id = `explosion-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
+      const src = id + '-src';
+      const steps = 48;
+      const coords = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = (Math.PI * 2 * i) / steps;
+        const p = offsetLatLon(lat, lon, Math.cos(a) * radiusM, Math.sin(a) * radiusM);
+        coords.push([p.lon, p.lat]);
+      }
+      try {
+        map.addSource(src, { type: 'geojson', data: { type: 'Feature', geometry: { type: 'Polygon', coordinates: [coords] } } });
+        map.addLayer({ id: id + '-fill', type: 'fill', source: src, paint: { 'fill-color': '#ff6a2a', 'fill-opacity': 0.28 } });
+        map.addLayer({ id: id + '-line', type: 'line', source: src, paint: { 'line-color': '#ffb36a', 'line-width': 2, 'line-opacity': 0.9 } });
+        setTimeout(() => {
+          try { if (map.getLayer(id + '-line')) map.removeLayer(id + '-line'); } catch {}
+          try { if (map.getLayer(id + '-fill')) map.removeLayer(id + '-fill'); } catch {}
+          try { if (map.getSource(src)) map.removeSource(src); } catch {}
+        }, 3000);
+      } catch (e) { console.warn('explosion marker failed', e); }
+    }
+
+    function despawnNpcByExplosion(npc, reason = 'blown up') {
+      if (!npc) return;
+      const name = npc.name || npc.type || npc.mode || 'Object';
+      try {
+        const m = npcMarkers.get(npc.id);
+        if (m) { try { m.remove(); } catch {} npcMarkers.delete(npc.id); }
+      } catch {}
+      const isObj = isObjectModeValue(npc.mode || npc.type);
+      if (isObj) mapObjects = (mapObjects || []).filter(n => n && n.id !== npc.id);
+      else npcs = (npcs || []).filter(n => n && n.id !== npc.id);
+      try { renderNpcs(); } catch {}
+      // Best-effort server delete
+      try {
+        const endpoint = isObj ? '/api/map-objects/objects' : '/api/map-objects/npcs';
+        fetch(`${endpoint}/${encodeURIComponent(npc.id)}`, { method: 'DELETE' }).catch(() => {});
+      } catch {}
+      addLog(`${name} was blown up`, 'warn');
+    }
+
+    function despawnStoryNpcByExplosion(npc) {
+      if (!npc) return;
+      const name = npc.name || npc.id || 'NPC';
+      try { npc.spawned = false; npc.dialogActive = false; } catch {}
+      try { removeStoryNpcMarker?.(npc.id); } catch {}
+      // remove from storyNpcs list if present
+      try {
+        const idx = storyNpcs.findIndex(n => n && n.id === npc.id);
+        if (idx >= 0) storyNpcs.splice(idx, 1);
+      } catch {}
+      try { renderStoryNpcs?.(); } catch {}
+      try { renderQuestLog?.(); } catch {}
+      addLog(`${name} was blown up`, 'warn');
+    }
+
+    function explodeAt(lat, lon, radiusM = 50, sourceLabel = 'Explosion') {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      addExplosionMarker(lat, lon, radiusM);
+      addLog(`${sourceLabel} exploded.`, 'warn');
+
+      // NPC/object entities (server map objects + grunt/stand/wander)
+      const hitNpcs = (npcs || []).filter(n => {
+        const la = Number.isFinite(n?.renderLat) ? Number(n.renderLat) : Number(n?.lat);
+        const lo = Number.isFinite(n?.renderLon) ? Number(n.renderLon) : Number(n?.lon);
+        return Number.isFinite(la) && Number.isFinite(lo) && haversineMetersLocal(lat, lon, la, lo) <= radiusM;
+      });
+      for (const npc of hitNpcs) despawnNpcByExplosion(npc);
+
+      // Story NPCs
+      const hitStory = (typeof storyNpcs !== 'undefined' ? storyNpcs : []).filter(n => {
+        const la = Number(n?.lat), lo = Number(n?.lon);
+        return n?.spawned !== false && Number.isFinite(la) && Number.isFinite(lo) && haversineMetersLocal(lat, lon, la, lo) <= radiusM;
+      });
+      for (const npc of hitStory) despawnStoryNpcByExplosion(npc);
+
+      // Utility/tracker drones
+      if (Array.isArray(utilityDrones)) {
+        const hitUtils = utilityDrones.filter(d => Number.isFinite(d?.lat) && Number.isFinite(d?.lon) && haversineMetersLocal(lat, lon, d.lat, d.lon) <= radiusM);
+        for (const d of hitUtils) {
+          try { if (d.marker) d.marker.remove(); } catch {}
+          try { clearRouteForOwnerKey?.(`utility:${d.id}`); } catch {}
+          utilityDrones = utilityDrones.filter(x => x.id !== d.id);
+          addLog(`${d.name || d.id || 'Drone'} was blown up`, 'warn');
+        }
+        try { renderUtilityDrones?.(); } catch {}
+      }
+
+      // Hostile drones
+      if (Array.isArray(hostileDrones)) {
+        const hitHostile = hostileDrones.filter(d => Number.isFinite(d?.lat) && Number.isFinite(d?.lon) && haversineMetersLocal(lat, lon, d.lat, d.lon) <= radiusM);
+        if (hitHostile.length) {
+          for (const d of hitHostile) {
+            try { d.marker?.remove?.(); } catch {}
+            addLog(`${d.name || d.id || 'Hostile drone'} was blown up`, 'warn');
+          }
+          hostileDrones = hostileDrones.filter(d => !hitHostile.includes(d));
+        }
+      }
+
+      // Escort attacker drones
+      if (Array.isArray(escortAttackDrones)) {
+        const hitEscort = escortAttackDrones.filter(d => Number.isFinite(d?.lat) && Number.isFinite(d?.lon) && haversineMetersLocal(lat, lon, d.lat, d.lon) <= radiusM);
+        if (hitEscort.length) {
+          for (const d of hitEscort) {
+            try { d.marker?.remove?.(); } catch {}
+            addLog(`${d.id || 'Escort drone'} was blown up`, 'warn');
+          }
+          escortAttackDrones = escortAttackDrones.filter(d => !hitEscort.includes(d));
+          try { renderEscortAttackDrones?.(); } catch {}
+        }
+      }
+
+      // Other autonomous-like drones? (only one autonomousDrone exists)
+      // Player
+      if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon) && haversineMetersLocal(lat, lon, player.lat, player.lon) <= radiusM) {
+        addLog('Player was blown up', 'warn');
+        triggerGameOver('You were blown up in an explosion.');
+      }
+    }
+
+    function explodeBomberDrone() {
+      if (!autonomousDrone || !autonomousDrone.isBomber) {
+        addLog('No bomber drone selected.', 'warn');
+        return;
+      }
+      const lat = Number(autonomousDrone.lat);
+      const lon = Number(autonomousDrone.lon);
+      const id = autonomousDrone.id || 'Bomber';
+      // Despawn the bomber first so it doesn't get listed oddly.
+      try { removeAutonomousDroneSilently(`${id} exploded.`); } catch {
+        try { removeAutonomousDrone(false); } catch {}
+      }
+      explodeAt(lat, lon, 50, id);
+      try { updateExplodeBomberButton(); } catch {}
+      try { updateFlashbangButton(); } catch {}
+    }
+
+    function flashbangDrone() {
+      if (!autonomousDrone || !autonomousDrone.isFlashbang) {
+        addLog('No flashbang drone selected.', 'warn');
+        return;
+      }
+      const lat = Number(autonomousDrone.lat);
+      const lon = Number(autonomousDrone.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const radiusM = 50;
+      addExplosionMarker(lat, lon, radiusM);
+      const now = Date.now();
+      let hit = 0;
+      for (const npc of (npcs || [])) {
+        if (!npc || (npc.mode !== 'grunt' && npc.type !== 'grunt')) continue;
+        const la = Number.isFinite(npc.renderLat) ? Number(npc.renderLat) : Number(npc.lat);
+        const lo = Number.isFinite(npc.renderLon) ? Number(npc.renderLon) : Number(npc.lon);
+        if (!Number.isFinite(la) || !Number.isFinite(lo)) continue;
+        if (haversineMetersLocal(lat, lon, la, lo) <= radiusM) {
+          npc._blindedUntil = now + 10000;
+          npc._chasing = false;
+          npc._lastMoveAt = now;
+          hit++;
+          addLog('Grunt is blinded', 'warn');
+        }
+      }
+      if (hit === 0) {
+        addDroneLog(autonomousDrone.id || 'Flashbang', 'Flashbang detonated. No grunts were blinded.', 'warn');
+      } else {
+        addDroneLog(autonomousDrone.id || 'Flashbang', `Flashbang detonated. Blinded ${hit} grunt(s) for 10 seconds.`, 'good');
+      }
+      try { renderNpcs(); } catch {}
+    }
+
+    function updateExplodeBomberButton() {
+      if (!explodeBomberBtn) return;
+      const show = !!(autonomousDrone && autonomousDrone.selected && autonomousDrone.isBomber);
+      explodeBomberBtn.style.display = show ? 'block' : 'none';
+    }
+
+    function updateFlashbangButton() {
+      if (!flashbangBtn) return;
+      const show = !!(autonomousDrone && autonomousDrone.selected && autonomousDrone.isFlashbang);
+      flashbangBtn.style.display = show ? 'block' : 'none';
+    }
+
+    function updateLaunchBomberButton() {
+      if (!launchBomberBtn) return;
+      const world = (typeof getCurrentWorldForPlayer === 'function') ? getCurrentWorldForPlayer() : null;
+      const inZone = !!world;
+      const show = !isEscortMode() && !!(player && player.selected && !inZone && !autonomousDrone);
+      launchBomberBtn.style.display = show ? 'block' : 'none';
+      launchBomberBtn.disabled = !show;
+    }
+
     function removeAutonomousDrone(pickedUp = false) {
       if (!autonomousDrone) return;
       stopAutonomousDroneBatteryTimer();
@@ -1501,6 +1887,9 @@
       autonomousWaypoints = [];
       clearAutonomousWaypointMarkers();
       updateFlyDroneButton();
+      try { updateExplodeBomberButton(); } catch {}
+      try { updateFlashbangButton(); } catch {}
+      try { updateLaunchBomberButton(); } catch {}
       renderConsole();
       if (pickedUp) {
         inventory.drones = (inventory.drones || 0) + 1;
@@ -1527,7 +1916,7 @@
     const CHARGING_STATION_RANGE_M = 25;
     const CHARGING_RATE_PER_SEC = 2;
     function getChargingStations() {
-      return npcs.filter(n => n && (n.mode === 'charging_station' || n.type === 'charging_station') && Number.isFinite(Number(n.lat)) && Number.isFinite(Number(n.lon)));
+      return (mapObjects || []).filter(n => n && (n.mode === 'charging_station' || n.type === 'charging_station') && Number.isFinite(Number(n.lat)) && Number.isFinite(Number(n.lon)));
     }
     function isNearChargingStation(lat, lon, rangeM = CHARGING_STATION_RANGE_M) {
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
@@ -1538,7 +1927,7 @@
     }
     function isNearDrainer(lat, lon, rangeM = JAMMER_WARN_M) {
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
-      for (const npc of npcs) {
+      for (const npc of (mapObjects || [])) {
         if (!(npc.mode === 'drainer' || npc.type === 'drainer')) continue;
         const nlat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
         const nlon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
@@ -1669,6 +2058,9 @@
       autonomousWaypoints = [];
       clearAutonomousWaypointMarkers();
       updateFlyDroneButton();
+      try { updateExplodeBomberButton(); } catch {}
+      try { updateFlashbangButton(); } catch {}
+      try { updateLaunchBomberButton(); } catch {}
       renderConsole();
       if (reason) addLog(reason, 'warn');
     }
@@ -1771,6 +2163,7 @@
 
     function makeAutonomousDroneElement() {
       // Use icon as marker root (stable anchor). Labels are absolute children.
+      const isBomber = !!autonomousDrone?.isBomber;
       const el = document.createElement('div');
       el.className = 'auto-drone-icon';
       el.style.width = '28px';
@@ -1780,13 +2173,15 @@
       el.style.alignItems = 'center';
       el.style.justifyContent = 'center';
       el.style.fontSize = '14px';
-      el.style.background = '#7a1f1f';
-      el.style.border = '2px solid #ff9b9b';
-      el.style.boxShadow = '0 0 0 2px rgba(255,90,90,.18)';
+      el.style.background = isBomber ? '#7a3a12' : '#7a1f1f';
+      el.style.border = isBomber ? '2px solid #ffcc88' : '2px solid #ff9b9b';
+      el.style.boxShadow = isBomber ? '0 0 0 2px rgba(255,170,80,.2)' : '0 0 0 2px rgba(255,90,90,.18)';
       el.style.cursor = 'pointer';
       el.style.pointerEvents = 'auto';
-      el.title = 'Autonomous drone (click to select, or click while player selected to pick up)';
-      el.textContent = '🚁';
+      el.title = isBomber
+        ? 'Bomber drone (click to select, or click while player selected to pick up)'
+        : 'Autonomous drone (click to select, or click while player selected to pick up)';
+      el.textContent = isBomber ? '💣' : '🚁';
 
       const state = document.createElement('div');
       state.className = 'auto-drone-state';
@@ -1919,9 +2314,17 @@
       if (el) {
         const icon = el.classList?.contains('auto-drone-icon') ? el : el.querySelector('.auto-drone-icon');
         if (icon) {
-          icon.style.background = autonomousDrone.selected ? '#ffd166' : '#7a1f1f';
-          icon.style.border = autonomousDrone.selected ? '2px solid #fff2b8' : '2px solid #ff9b9b';
-          icon.style.boxShadow = autonomousDrone.selected ? '0 0 0 3px rgba(255,209,102,.45)' : '0 0 0 2px rgba(255,90,90,.18)';
+          const isBomber = !!autonomousDrone.isBomber;
+          const isFlashbang = !!autonomousDrone.isFlashbang;
+          icon.textContent = isBomber ? '💣' : '🚁';
+          icon.style.background = autonomousDrone.selected ? '#ffd166' : (isBomber ? '#7a3a12' : '#7a1f1f');
+          icon.style.border = autonomousDrone.selected ? '2px solid #fff2b8' : (isBomber ? '2px solid #ffcc88' : '2px solid #ff9b9b');
+          icon.style.boxShadow = autonomousDrone.selected ? '0 0 0 3px rgba(255,209,102,.45)' : (isBomber ? '0 0 0 2px rgba(255,170,80,.2)' : '0 0 0 2px rgba(255,90,90,.18)');
+          icon.title = isBomber
+            ? 'Bomber drone (click to select, or click while player selected to pick up)'
+            : (isFlashbang
+              ? 'Flashbang drone (click to select, or click while player selected to pick up)'
+              : 'Autonomous drone (click to select, or click while player selected to pick up)');
         }
         const state = el.querySelector('.auto-drone-state');
         if (state) {
@@ -1951,6 +2354,8 @@
         }
       }
       updateDroneBubblePosition();
+      try { updateExplodeBomberButton(); } catch {}
+      try { updateFlashbangButton(); } catch {}
     }
 
     let autonomousDroneBatteryTimer = null;
@@ -1963,6 +2368,8 @@
       btn.textContent = autonomousWaypointMode ? `Finish waypoints (${autonomousWaypoints.length}/5)` : 'Create waypoints';
       btn.style.background = autonomousWaypointMode ? 'rgba(120,50,20,.95)' : 'rgba(70,30,30,.95)';
       btn.style.borderColor = autonomousWaypointMode ? '#ffbf7b' : '#ff7b7b';
+      try { updateExplodeBomberButton(); } catch {}
+      try { updateFlashbangButton(); } catch {}
     }
 
     function clearAutonomousWaypointMarkers() {
@@ -2175,12 +2582,21 @@
       renderConsole();
     }
 
-    function spawnAutonomousDroneAt(lat, lon) {
+    function spawnAutonomousDroneAt(lat, lon, opts = {}) {
       const nfz = isPointInNoFlyZone(lat, lon);
       if (nfz) { addLog(`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
       if (!map) return;
+      const isBomber = !!opts.isBomber;
+      const isFlashbang = !!opts.isFlashbang;
+      const owner = opts.owner || ((typeof getSelectedSpawnOwner === 'function') ? getSelectedSpawnOwner() : null) || { id: playerId, name: playerDisplayName, kind: 'player' };
+      const ownerId = String(owner.id || playerId);
+      const ownerName = owner.name || playerDisplayName || 'Player';
+      const id = isBomber ? `bomber-drone-${ownerId}` : (isFlashbang ? `flashbang-drone-${ownerId}` : `auto-drone-${ownerId}`);
       autonomousDrone = {
-        id: `auto-drone-${playerSessionId}`,
+        id,
+        kind: isBomber ? 'bomber' : (isFlashbang ? 'flashbang' : 'drone'),
+        isBomber,
+        isFlashbang,
         lat, lon,
         launchLat: lat,
         launchLon: lon,
@@ -2192,7 +2608,9 @@
         moving: false,
         marker: null,
         selected: true,
-        ownerPlayerId: playerId,
+        ownerPlayerId: ownerId,
+        ownerName,
+        ownerKind: owner.kind || (ownerId === 'NPC' ? 'npc' : 'player'),
       };
       if (player) {
         player.selected = false;
@@ -2207,11 +2625,16 @@
       showRouteForSelectedEntity();
       startAutonomousDroneBatteryTimer();
       updateFlyDroneButton();
-      addDroneLog(autonomousDrone.id, `Autonomous drone spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
+      const droneLabel = isBomber ? 'Bomber' : (isFlashbang ? 'Flashbang drone' : 'Autonomous drone');
+      addDroneLog(autonomousDrone.id, `${droneLabel} spawned at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`, 'good');
       addDroneLog(autonomousDrone.id, 'Battery: 2:00. Click on the map to set a destination (straight-line flight).');
-      setHint('Autonomous drone selected. Click anywhere on the map to set a destination.');
+      setHint(isBomber
+        ? 'Bomber selected. Click map to move it, or press Explode.'
+        : (isFlashbang ? 'Flashbang drone selected. Click map to move it, or press Flashbang.' : 'Autonomous drone selected. Click anywhere on the map to set a destination.'));
       if (checkAutonomousDroneJammerProximity()) return;
       renderAutonomousDrone();
+      try { updateExplodeBomberButton?.(); } catch {}
+      try { updateFlashbangButton?.(); } catch {}
     }
 
     function routeAutonomousDroneTo(destLat, destLon) {
@@ -2250,7 +2673,7 @@
         autonomousDrone.moving = false;
         renderAutonomousDrone();
         if (!autonomousDrone.takeover) {
-          maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
+          maybeAddExploredPointForEntity(revealedEntityIdForDrone(autonomousDrone), autonomousDrone.lat, autonomousDrone.lon);
         }
         if (!(opts.onArrive && !opts.isReturn && !opts.isTakeover)) {
           clearRouteForOwnerKey(`drone:${autonomousDrone.id}`);
@@ -2298,7 +2721,7 @@
         if (autonomousDrone.takeover && !opts.isTakeover) return;
         renderAutonomousDrone();
         if (!autonomousDrone.takeover) {
-          maybeAddExploredPointForEntity(`drone:${autonomousDrone.id}`, autonomousDrone.lat, autonomousDrone.lon);
+          maybeAddExploredPointForEntity(revealedEntityIdForDrone(autonomousDrone), autonomousDrone.lat, autonomousDrone.lon);
         }
         // keep route line from current position to destination (and remaining waypoint tail, if any)
         const tail = Array.isArray(opts.routeTail) ? opts.routeTail : [];
@@ -2612,6 +3035,7 @@
     }
 
     function updateFlyDroneButton() {
+      try { updateLaunchBomberButton(); } catch {}
       if (isEscortMode()) {
         const show = escortMode === 'attacker' && !!player && player.selected && escortAttackDrones.length < 4 && !gameOver;
         flyDroneBtn.style.display = show ? 'block' : 'none';
@@ -3513,10 +3937,12 @@
       if (player?.selected) visionActors.push({ lat: player.lat, lon: player.lon });
       else {
         const util = (typeof getSelectedUtilityDrone === 'function') ? getSelectedUtilityDrone() : null;
+        const grunt = (typeof getSelectedGruntNpc === 'function') ? getSelectedGruntNpc() : null;
         if (util) visionActors.push({ lat: util.lat, lon: util.lon });
         else if (autonomousDrone?.selected) visionActors.push({ lat: autonomousDrone.lat, lon: autonomousDrone.lon });
+        else if (grunt) visionActors.push({ lat: Number.isFinite(grunt.renderLat) ? grunt.renderLat : grunt.lat, lon: Number.isFinite(grunt.renderLon) ? grunt.renderLon : grunt.lon });
         else if (droneConsoleSelected && droneSim?.droneId && Number.isFinite(droneSim.lat) && Number.isFinite(droneSim.lon)) visionActors.push({ lat: droneSim.lat, lon: droneSim.lon });
-        else if (player) visionActors.push({ lat: player.lat, lon: player.lon });
+        else if (player) visionActors.push({ lat: player.lat, lon: player.lon }); // nothing selected => own player view
       }
       for (const a of visionActors) {
         if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
@@ -3697,6 +4123,7 @@
 
     function updatePlayerMarker() {
       if (!player || !map) return;
+      try { if (Number.isFinite(player.lat) && Number.isFinite(player.lon)) recordFollowerTrail(player.lat, player.lon); } catch {}
       if (!hasValidGeoPosition(player.lat, player.lon)) {
         if (player.marker) { try { player.marker.remove(); } catch {} player.marker = null; }
         updateLoadBatteriesButton();
@@ -3756,6 +4183,8 @@
       const isRadar = npc.mode === 'radar' || npc.type === 'radar';
       const isChargingStation = npc.mode === 'charging_station' || npc.type === 'charging_station';
       const isDrainer = npc.mode === 'drainer' || npc.type === 'drainer';
+      const isGrunt = npc.mode === 'grunt' || npc.type === 'grunt';
+      const isFollower = npc.mode === 'follower' || npc.type === 'follower';
 
       if (isChargingStation) {
         const el = document.createElement('div');
@@ -3800,6 +4229,40 @@
         el.style.color = '#fff';
         el.style.fontSize = '14px';
         el.style.pointerEvents = 'auto';
+        return el;
+      }
+
+      if (isGrunt) {
+        const el = document.createElement('div');
+        el.className = 'npc-marker grunt';
+        el.textContent = '⚔';
+        el.title = npc.name || 'Grunt';
+        el.style.width = '26px';
+        el.style.height = '26px';
+        el.style.background = npc._chasing ? '#b83a2a' : '#7a2f1f';
+        el.style.borderColor = npc.selected ? '#fff36a' : '#ffb0a0';
+        el.style.color = '#fff';
+        el.style.fontSize = '14px';
+        el.style.pointerEvents = 'auto';
+        el.style.cursor = 'pointer';
+        el.style.boxShadow = npc.selected ? '0 0 0 3px rgba(255,243,106,.35)' : '0 0 0 2px rgba(255,120,90,.15)';
+        return el;
+      }
+
+      if (isFollower) {
+        const el = document.createElement('div');
+        el.className = 'npc-marker follower';
+        el.textContent = '🙂';
+        el.title = npc.name || 'Follower';
+        el.style.width = '26px';
+        el.style.height = '26px';
+        el.style.background = npc._inRange ? '#3ecf72' : '#2f7a4a';
+        el.style.borderColor = npc._inRange ? '#c9ffd8' : '#9ad8b1';
+        el.style.color = '#fff';
+        el.style.fontSize = '14px';
+        el.style.pointerEvents = 'auto';
+        el.style.cursor = 'default';
+        el.style.boxShadow = npc._inRange ? '0 0 0 3px rgba(80,255,140,.25)' : '0 0 0 2px rgba(80,255,140,.10)';
         return el;
       }
 
@@ -3872,12 +4335,32 @@
     function renderNpcs() {
       if (!map) return;
       const seen = new Set();
-      for (const npc of npcs) {
+      for (const npc of getAllMapEntities()) {
         if (!Number.isFinite(npc.lat) || !Number.isFinite(npc.lon)) continue;
         const lon = Number.isFinite(npc.renderLon) ? npc.renderLon : npc.lon;
         const lat = Number.isFinite(npc.renderLat) ? npc.renderLat : npc.lat;
         seen.add(npc.id);
         let marker = npcMarkers.get(npc.id);
+        const isGruntNpc = (npc.mode === 'grunt' || npc.type === 'grunt');
+        const isFollowerNpc = (npc.mode === 'follower' || npc.type === 'follower');
+        if (marker && (isGruntNpc || isFollowerNpc)) {
+          try { marker.setLngLat([lon, lat]); } catch {}
+          const root = marker.getElement();
+          const icon = root?.querySelector?.(isGruntNpc ? '.npc-marker.grunt' : '.npc-marker.follower') || root?.firstElementChild;
+          if (icon && isGruntNpc) {
+            icon.style.background = npc._chasing ? '#b83a2a' : '#7a2f1f';
+            icon.style.borderColor = npc.selected ? '#fff36a' : '#ffb0a0';
+            icon.style.boxShadow = npc.selected ? '0 0 0 3px rgba(255,243,106,.35)' : '0 0 0 2px rgba(255,120,90,.15)';
+            icon.title = `${npc.name || 'Grunt'}${(npc.ownerName || npc.ownerPlayerId) ? ` (owner: ${npc.ownerName || npc.ownerPlayerId})` : ''}`;
+          }
+          if (icon && isFollowerNpc) {
+            icon.style.background = npc._inRange ? '#3ecf72' : '#2f7a4a';
+            icon.style.borderColor = npc._inRange ? '#c9ffd8' : '#9ad8b1';
+            icon.style.boxShadow = npc._inRange ? '0 0 0 3px rgba(80,255,140,.25)' : '0 0 0 2px rgba(80,255,140,.10)';
+            icon.title = `${npc.name || 'Follower'}${(npc.ownerName || npc.ownerPlayerId) ? ` (owner: ${npc.ownerName || npc.ownerPlayerId})` : ''}`;
+          }
+          continue;
+        }
         const el = makeNpcMarkerEl(npc);
         // Hover label: name + owner (all spawned objects)
         el.style.position = 'relative';
@@ -3892,6 +4375,35 @@
         wrap.style.width = el.style.width || '24px';
         wrap.style.height = el.style.height || '24px';
         wrap.appendChild(el);
+        // Grunt click: select to view revealed map
+        if (isGruntNpc) {
+          el.style.cursor = 'pointer';
+          el.style.pointerEvents = 'auto';
+          el.addEventListener('click', (e) => {
+            e.preventDefault(); e.stopPropagation();
+            suppressNextMapClick = true;
+            const wasSelected = !!npc.selected;
+            for (const n of (npcs || [])) n.selected = false;
+            if (player) player.selected = false;
+            if (autonomousDrone) autonomousDrone.selected = false;
+            for (const d of (typeof utilityDrones !== 'undefined' ? utilityDrones : [])) d.selected = false;
+            droneConsoleSelected = false;
+            npc.selected = !wasSelected;
+            try { updatePlayerMarker?.(); } catch {}
+            try { renderAutonomousDrone?.(); } catch {}
+            try { renderUtilityDrones?.(); } catch {}
+            try { renderNpcs?.(); } catch {}
+            try { renderConsole?.(); } catch {}
+            if (npc.selected) {
+              void switchRevealedEntity(revealedEntityIdForOwner(npc.ownerPlayerId || 'NPC'));
+              addLog(`Selected ${npc.name || 'Grunt'} (viewing its revealed map).`, 'warn');
+              setHint(`${npc.name || 'Grunt'} selected. Showing its revealed map.`);
+            } else {
+              void switchRevealedEntity(currentRevealedEntityId());
+              setHint('Grunt deselected.');
+            }
+          });
+        }
         // Jammer/Snatcher click: load batteries mode OR pickup (select player then click object).
         if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
           el.style.cursor = 'pointer';
@@ -4134,7 +4646,7 @@
       setHint('Drone panic: 28 hostile drones are converging on you!');
     }
 
-    function triggerGameOver() {
+    function triggerGameOver(message = 'You got blown up by hostile drone.') {
       if (gameOver) return;
       gameOver = true;
       if (player && Number.isFinite(player.lat) && Number.isFinite(player.lon)) {
@@ -4156,7 +4668,7 @@
       stopDroneControlUi();
       const overlay = document.getElementById('gameOverOverlay');
       const msg = document.getElementById('gameOverMessage');
-      if (msg) msg.textContent = 'You got blown up by hostile drone.';
+      if (msg) msg.textContent = message;
       if (overlay) overlay.style.display = 'flex';
       setStatus('Game over');
       setHint('Game over. Press Restart to try again.');
@@ -4198,20 +4710,25 @@
       updateInventoryUi();
       resetMineZoneTracking();
 
-      // Clear all placed world objects (jammers/snatchers)
+      // Clear all placed world NPCs/objects
       try {
-        const ids = npcs.map(n => n.id).filter(Boolean);
-        for (const id of ids) {
-          try { await fetch(`/api/map-objects/npcs/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch {}
-        }
+        const npcIds = (npcs || []).map(n => n.id).filter(Boolean);
+        for (const id of npcIds) { try { await fetch(`/api/map-objects/npcs/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch {} }
+        const objIds = (mapObjects || []).map(n => n.id).filter(Boolean);
+        for (const id of objIds) { try { await fetch(`/api/map-objects/objects/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch {} }
       } catch {}
       for (const marker of npcMarkers.values()) { try { marker.remove(); } catch {} }
       npcMarkers.clear();
       npcs = [];
-      pendingNpcSpawnType = '';
+      mapObjects = [];
+      pendingSpawn = null;
       clearNpcSpawnPreview();
       const spawnNpcSelectEl = document.getElementById('spawnNpcSelect');
       if (spawnNpcSelectEl) spawnNpcSelectEl.value = '';
+      const npcSpawnerSelectEl = document.getElementById('npcSpawnerSelect');
+      if (npcSpawnerSelectEl) npcSpawnerSelectEl.value = '';
+      const droneSpawnerSelectEl = document.getElementById('droneSpawnerSelect');
+      if (droneSpawnerSelectEl) droneSpawnerSelectEl.value = '';
       try { updateCancelSpawnBtn(); } catch {}
 
       drawFog();
@@ -4362,6 +4879,67 @@
         let changed = false;
         const now = Date.now();
         for (const npc of npcs) {
+          if (npc.mode === 'grunt' || npc.type === 'grunt') {
+            if (!Number.isFinite(npc.renderLat)) npc.renderLat = npc.lat;
+            if (!Number.isFinite(npc.renderLon)) npc.renderLon = npc.lon;
+            if (!Number.isFinite(npc.lat)) npc.lat = npc.renderLat;
+            if (!Number.isFinite(npc.lon)) npc.lon = npc.renderLon;
+
+            // Grunt reveals map around itself (view range / revealed map like player/drone)
+            const gruntRevealId = revealedEntityIdForOwner(npc.ownerPlayerId || 'NPC');
+            try { maybeAddExploredPointForEntity(gruntRevealId, Number(npc.renderLat), Number(npc.renderLon)); } catch {}
+
+            const blindedUntil = Number(npc._blindedUntil) || 0;
+            if (blindedUntil > now) {
+              npc._chasing = false;
+              npc._lastMoveAt = now;
+              continue;
+            }
+
+            const hasPlayerPos = !!(player && Number.isFinite(player.lat) && Number.isFinite(player.lon));
+            const inRevealed = hasPlayerPos ? isPointInRevealedStore(gruntRevealId, player.lat, player.lon) : false;
+            const wasChasing = !!npc._chasing;
+            npc._chasing = !!inRevealed;
+
+            if (npc._chasing && hasPlayerPos) {
+              const last = Number(npc._lastMoveAt) || now;
+              const dt = Math.max(0.05, Math.min(0.5, (now - last) / 1000));
+              npc._lastMoveAt = now;
+              const speedMps = 40; // 2x player speed (player is 20 m/s)
+              const curLat = Number(npc.renderLat);
+              const curLon = Number(npc.renderLon);
+              const d = haversineMetersLocal(curLat, curLon, player.lat, player.lon);
+              if (d > 1) {
+                const step = Math.min(d, speedMps * dt);
+                const t = step / d;
+                npc.renderLat = curLat + (player.lat - curLat) * t;
+                npc.renderLon = curLon + (player.lon - curLon) * t;
+                npc.lat = npc.renderLat;
+                npc.lon = npc.renderLon;
+                changed = true;
+              }
+              const dAfter = haversineMetersLocal(npc.renderLat, npc.renderLon, player.lat, player.lon);
+              if (dAfter <= 8) {
+                addLog(`${npc.name || 'Grunt'} caught the player.`, 'warn');
+                triggerGameOver('You were beaten unconscious.');
+                return;
+              }
+              if (!wasChasing) {
+                addLog(`${npc.name || 'Grunt'} spotted the player and is chasing!`, 'warn');
+              }
+            } else {
+              npc._lastMoveAt = now;
+              if (wasChasing && !npc._chasing) {
+                addLog(`${npc.name || 'Grunt'} lost the player (left revealed map) and stopped chasing.`, 'warn');
+              }
+              // keep position stable
+              if (npc.renderLat !== npc.lat || npc.renderLon !== npc.lon) {
+                // preserve local-sim position
+              }
+            }
+            continue;
+          }
+
           if (npc.mode !== 'wander') {
             if (npc.renderLat !== undefined || npc.renderLon !== undefined) { npc.renderLat = npc.lat; npc.renderLon = npc.lon; changed = true; }
             continue;
@@ -4394,27 +4972,45 @@
     }
 
     async function loadNpcs() {
-      if (isEscortMode()) { npcs = []; try { renderNpcs(); } catch {} return; }
+      if (isEscortMode()) { npcs = []; mapObjects = []; try { renderNpcs(); } catch {} return; }
       try {
-        const res = await fetch('/api/map-objects/npcs');
-        const data = await res.json();
-        const prevById = new Map(npcs.map(n => [n.id, n]));
-        npcs = Array.isArray(data.npcs) ? data.npcs : [];
+        const [npcRes, objRes] = await Promise.all([
+          fetch('/api/map-objects/npcs'),
+          fetch('/api/map-objects/objects').catch(() => null)
+        ]);
+        const npcData = await npcRes.json().catch(() => ({}));
+        const objData = objRes ? await objRes.json().catch(() => ({})) : {};
+
+        const prevNpcById = new Map((npcs || []).map(n => [n.id, n]));
+        npcs = Array.isArray(npcData.npcs) ? npcData.npcs : [];
         for (const npc of npcs) {
-          const prev = prevById.get(npc.id);
+          const prev = prevNpcById.get(npc.id);
           npc.renderLat = Number.isFinite(prev?.renderLat) ? prev.renderLat : npc.lat;
           npc.renderLon = Number.isFinite(prev?.renderLon) ? prev.renderLon : npc.lon;
-          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
-          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
-          if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
-          if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
-            if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
-            if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+          if (prev && typeof prev.selected === 'boolean') npc.selected = prev.selected;
+          if (prev && typeof prev._chasing === 'boolean') npc._chasing = prev._chasing;
+          if (prev && Number.isFinite(prev._blindedUntil)) npc._blindedUntil = prev._blindedUntil;
+        }
+
+        const prevObjById = new Map((mapObjects || []).map(n => [n.id, n]));
+        mapObjects = Array.isArray(objData.objects) ? objData.objects : [];
+        for (const obj of mapObjects) {
+          const prev = prevObjById.get(obj.id);
+          obj.renderLat = Number.isFinite(prev?.renderLat) ? prev.renderLat : obj.lat;
+          obj.renderLon = Number.isFinite(prev?.renderLon) ? prev.renderLon : obj.lon;
+          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) obj.batteryRemainingSec = Number(prev.batteryRemainingSec);
+          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) obj.batteryMaxSec = Number(prev.batteryMaxSec);
+          if (prev && Number.isFinite(Number(prev.snatchedCount))) obj.snatchedCount = Number(prev.snatchedCount);
+          if (isJammerNpc(obj) || isSnatcherNpc(obj)) {
+            if (!Number.isFinite(Number(obj.batteryMaxSec))) obj.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
+            if (!Number.isFinite(Number(obj.batteryRemainingSec))) obj.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
           }
         }
+
         renderNpcs();
         startNpcWander();
-        if (npcs.length) addLog(`Loaded ${npcs.length} NPC(s) on the map.`);
+        const total = (npcs?.length || 0) + (mapObjects?.length || 0);
+        if (total) addLog(`Loaded ${npcs.length} NPC(s) and ${mapObjects.length} object(s) on the map.`);
       } catch (e) {
         console.warn('Failed to load NPCs', e);
       }
@@ -4605,6 +5201,183 @@
         if (await canPathfindTo(snapped.lat, snapped.lon)) return snapped;
       }
       return null;
+    }
+
+    function canRouteForPlacement(destLat, destLon) {
+      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) return false;
+      // Only do route-snap when local OSRM container/maps exist for the area (launch-time status check).
+      return osrmLocalState.running && localOsrmCoversCoords([{ lat: player.lat, lon: player.lon }, { lat: destLat, lon: destLon }]);
+    }
+
+    async function resolvePlacementPoint(destLat, destLon) {
+      if (!canRouteForPlacement(destLat, destLon)) return { lat: destLat, lon: destLon, snapped: false, routeChecked: false };
+      try {
+        const start = `${player.lon},${player.lat}`;
+        const end = `${destLon},${destLat}`;
+        const base = getOsrmUrlForCoords([{ lat: player.lat, lon: player.lon }, { lat: destLat, lon: destLon }]).replace(/\/$/, '');
+        const url = base.includes('/route/v1/')
+          ? `${base}/${start};${end}?overview=full&geometries=geojson`
+          : `${base}/route/v1/foot/${start};${end}?overview=full&geometries=geojson`;
+        const res = await fetchWithTimeout(url, {}, 8000);
+        if (!res.ok) throw new Error(`routing failed (${res.status})`);
+        const data = await res.json();
+        const coords = data?.routes?.[0]?.geometry?.coordinates;
+        if (Array.isArray(coords) && coords.length >= 2) {
+          const last = coords[coords.length - 1];
+          const snapped = { lat: Number(last[1]), lon: Number(last[0]) };
+          if (Number.isFinite(snapped.lat) && Number.isFinite(snapped.lon)) return { ...snapped, snapped: true, routeChecked: true };
+        }
+      } catch (e) {
+        console.warn('[spawn] route snap failed, placing at clicked point', e);
+      }
+      return { lat: destLat, lon: destLon, snapped: false, routeChecked: true };
+    }
+
+    async function placePendingSpawnAt(spawn, lat, lon, meta = {}) {
+      if (!spawn || !Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error('Invalid spawn location');
+      const type = String(spawn.type || '');
+      const kind = String(spawn.kind || '');
+      const snappedNote = meta.snapped ? ' (snapped to nearest routable point)' : ((meta.routeChecked === false) ? '' : '');
+      const owner = (typeof getSelectedSpawnOwner === 'function') ? getSelectedSpawnOwner() : null;
+      if (!owner) throw new Error('Select a spawn owner first');
+      const ownerPlayerId = owner.id;
+      const ownerName = owner.name;
+
+      if (kind === 'object') {
+        const typeNames = { jammer: 'Jammer', snatcher: 'Snatcher', radar: 'Radar', charging_station: 'Charging station', drainer: 'Drainer' };
+        const objPayload = { name: typeNames[type] || type, lat, lon, mode: type, ownerPlayerId, ownerName };
+        const res = await fetch('/api/map-objects/objects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(objPayload) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to spawn object');
+        const prevById = new Map((mapObjects || []).map(n => [n.id, n]));
+        mapObjects = Array.isArray(data.objects) ? data.objects : mapObjects;
+        for (const obj of mapObjects) {
+          const prev = prevById.get(obj.id);
+          if (Number.isFinite(prev?.renderLat)) obj.renderLat = prev.renderLat;
+          if (Number.isFinite(prev?.renderLon)) obj.renderLon = prev.renderLon;
+          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) obj.batteryRemainingSec = Number(prev.batteryRemainingSec);
+          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) obj.batteryMaxSec = Number(prev.batteryMaxSec);
+          if (prev && Number.isFinite(Number(prev.snatchedCount))) obj.snatchedCount = Number(prev.snatchedCount);
+          if (isJammerNpc(obj) || isSnatcherNpc(obj)) {
+            if (!Number.isFinite(Number(obj.batteryMaxSec))) obj.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
+            if (!Number.isFinite(Number(obj.batteryRemainingSec))) obj.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+          }
+        }
+        renderNpcs();
+        startNpcWander();
+        addLog(`${objPayload.name} placed at ${lat.toFixed(5)}, ${lon.toFixed(5)}${snappedNote}.`, 'good');
+        setHint(`${objPayload.name} placed${snappedNote}.`);
+        setStatus('Ready');
+        return;
+      }
+
+      if (kind === 'npc') {
+        if (type === 'npc_stand' || type === 'npc_wander' || type === 'grunt' || type === 'follower') {
+          const mode = type === 'npc_wander' ? 'wander' : (type === 'grunt' ? 'grunt' : (type === 'follower' ? 'follower' : 'stand'));
+          const name = type === 'grunt' ? 'Grunt' : (type === 'follower' ? 'Follower' : 'NPC');
+          const npcPayload = { name, lat, lon, mode, ownerPlayerId, ownerName };
+          const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
+          const prevById = new Map(npcs.map(n => [n.id, n]));
+          npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
+          for (const npc of npcs) {
+            const prev = prevById.get(npc.id);
+            if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
+            if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
+          }
+          renderNpcs(); startNpcWander();
+          if (type === 'grunt') {
+            // Seed revealed map so trigger/range logic has an initial area immediately.
+            const placedGrunt = (npcs || []).find(n => n && n.mode === 'grunt' && Math.abs(Number(n.lat)-lat) < 1e-7 && Math.abs(Number(n.lon)-lon) < 1e-7) || (npcs || []).slice().reverse().find(n => n && n.mode === 'grunt');
+            if (placedGrunt) { try { maybeAddExploredPointForEntity(revealedEntityIdForOwner(placedGrunt.ownerPlayerId || 'NPC'), lat, lon); } catch {} }
+            addLog(`Grunt placed at ${lat.toFixed(5)}, ${lon.toFixed(5)}${snappedNote}.`, 'warn');
+            setHint(`Grunt placed${snappedNote}. It will chase when the player enters its revealed map.`);
+          } else {
+            addLog(`Spawned ${mode} NPC at ${lat.toFixed(5)}, ${lon.toFixed(5)}${snappedNote}.`, 'good');
+            setHint(`Spawned ${mode} NPC${snappedNote}.`);
+          }
+          setStatus('Ready');
+          return;
+        }
+
+        const templates = {
+          starter: () => makeStoryNpc({
+            id: 'starter', name: 'Guide', lat, lon,
+            dialogLines: ['Hello, welcome to the world.','You can fly around in the yellow marked areas of the map.','Your Objective is to map out the entire world.','Just select your player, go to the yellow marked area and launch your drone.','Have fun!'],
+            quest: { id:'map_entire_world', title:'Map out the entire world', description:'Reveal the whole world by exploring. No black unexplored areas should remain.', type:'map_entire_world', promptYesNo:false, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['Amazing! You mapped out the entire world.','Every corner is revealed. Great work, explorer!'] }
+          }),
+          traveller: () => makeStoryNpc({
+            id: 'traveller', name: 'Traveller', lat, lon,
+            dialogLines: ['Hello buddy.','I need someone to deliver this package','Could you help me with my problem.','In exchange, i will give you a map of Oulu','What do you say?'],
+            quest: { id:'package_delivery', title:'Package delivery', description:"Deliver the traveller's package.", type:'package_delivery', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, declineDialogLines:['Too bad, see ya!'], acceptDialogLines:['Thanks','I mark his location on your map'], completionDialogLines:['Thanks for delivering the package.'] }
+          }),
+          yellow_guide: () => makeStoryNpc({
+            id: 'yellow_guide', name: 'Surveyor', lat, lon,
+            dialogLines: ['hello','These yellow map areas are simulation areas','You can walk inside the yellow area, and click the fly drone button','Could you explore then entire yellow area for me?','Do you accept this quest?'],
+            quest: { id:'explore_yellow_area', title:'Explore Oulu Market Square', description:'Explore the Oulu Market Square yellow map area until there are no black unexplored areas inside its boundary.', type:'explore_yellow_area', worldName:'Oulu_market_square', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['You explored the entire Oulu Market Square area!','Thank you for your help.'] }
+          }),
+          man_in_suit: () => makeStoryNpc({
+            id: 'man_in_suit', name: 'Man in a suit', lat, lon,
+            dialogLines: ['Hey. I got you this drone, take it, you will need it', 'This place is not safe.']
+          }),
+          guesser: () => {
+            const answer = nearestCityName(lat, lon);
+            const npc = makeStoryNpc({
+              id: 'guesser', name: 'Guesser', lat, lon,
+              dialogLines: ['Hello there!', 'My boss told me to map out the area.', 'Can you tell me what city this is?']
+            });
+            npc._guesser = { answer, awaitingAnswer: false, solved: false };
+            return npc;
+          },
+        };
+        const make = templates[type];
+        if (!make) throw new Error(`Unknown NPC type: ${type}`);
+        const existing = getStoryNpc(type);
+        if (existing) {
+          existing.lat = lat; existing.lon = lon; existing.spawned = true;
+          if (type === 'guesser') {
+            existing._guesser = { answer: nearestCityName(lat, lon), awaitingAnswer: false, solved: false };
+            existing._activeDialogLines = null;
+            existing._dialogCloseMode = null;
+            existing.dialogIndex = -1;
+            existing.dialogActive = false;
+            activeDialogNpcId = null;
+          }
+          renderStoryNpcs();
+          addLog(`${existing.name} placed at ${lat.toFixed(5)}, ${lon.toFixed(5)}${snappedNote}.`, 'good');
+          setHint(`${existing.name} placed${snappedNote}.`);
+        } else {
+          const npc = make();
+          npc.spawned = true;
+          storyNpcs.push(npc);
+          renderStoryNpcs();
+          renderQuestLog();
+          addLog(`${npc.name} placed at ${lat.toFixed(5)}, ${lon.toFixed(5)}${snappedNote}.`, 'good');
+          setHint(`${npc.name} placed${snappedNote}.`);
+        }
+        setStatus('Ready');
+        return;
+      }
+
+      if (kind === 'drone') {
+        if (type === 'tracker') {
+          spawnUtilityDrone('tracker', lat, lon);
+          if (meta.snapped) addLog(`Tracker drone placement snapped to nearest routable point.`, 'good');
+          setStatus('Ready');
+          return;
+        }
+        if (type === 'drone' || type === 'bomber' || type === 'flashbang') {
+          if (autonomousDrone) throw new Error('Drone already exists.');
+          spawnAutonomousDroneAt(lat, lon, { isBomber: type === 'bomber', isFlashbang: type === 'flashbang' });
+          if (meta.snapped) addDroneLog(autonomousDrone?.id || (type === 'bomber' ? 'bomber' : (type === 'flashbang' ? 'flashbang' : 'auto-drone')), 'Placement snapped to nearest routable point.', 'good');
+          setStatus('Ready');
+          return;
+        }
+        throw new Error(`Unknown drone type: ${type}`);
+      }
+
+      throw new Error(`Unknown spawn kind: ${kind}`);
     }
 
     async function routeToDestination(destLat, destLon) {
@@ -4871,7 +5644,7 @@
       map.on('resize', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('zoom', () => { drawFog(); updateNpcDialogBubble(); });
       map.on('mousemove', (e) => {
-        if (!pendingNpcSpawnType) return;
+        if (!pendingSpawn) return;
         updateNpcSpawnPreview(e.lngLat.lat, e.lngLat.lng);
       });
       map.on('click', async (e) => {
@@ -4879,6 +5652,28 @@
         if (selectMode) return;
         const destLat = e.lngLat.lat;
         const destLon = e.lngLat.lng;
+
+        if (pendingSpawn && !generateMapMode) {
+          const spawn = { ...pendingSpawn };
+          pendingSpawn = null;
+          clearNpcSpawnPreview();
+          updateCancelSpawnBtn();
+          // reset dropdowns
+          try { const el = document.getElementById('spawnNpcSelect'); if (el) el.value = ''; } catch {}
+          try { const el = document.getElementById('npcSpawnerSelect'); if (el) el.value = ''; } catch {}
+          try { const el = document.getElementById('droneSpawnerSelect'); if (el) el.value = ''; } catch {}
+          try {
+            setStatus('Placing…');
+            const placed = await resolvePlacementPoint(destLat, destLon);
+            await placePendingSpawnAt(spawn, placed.lat, placed.lon, { snapped: !!placed.snapped, routeChecked: !!placed.routeChecked, requestedLat: destLat, requestedLon: destLon });
+          } catch (err) {
+            console.error(err);
+            addLog(`Failed to place: ${err?.message || err}`, 'warn');
+            setHint(`Failed to place: ${err?.message || err}`);
+            setStatus('Place failed');
+          }
+          return;
+        }
 
         if (isEscortMode()) {
           if (escortMode === 'attacker') {
@@ -4955,6 +5750,7 @@
         pendingBatteryLoadDroneId = null;
         renderPlayer();
         renderConsole();
+        try { void switchRevealedEntity(currentRevealedEntityId()); } catch {}
         try {
           await routeToDestination(destLat, destLon);
         } catch (err) {
@@ -5678,14 +6474,14 @@
         drone.lon = start[0] + (end[0]-start[0])*t;
         drone.lat = start[1] + (end[1]-start[1])*t;
         renderUtilityDrones();
-        maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
+        maybeAddExploredPointForEntity(revealedEntityIdForDrone(drone), drone.lat, drone.lon);
         const remainingCoords = [[drone.lon, drone.lat], end];
         try { updateRouteLine(remainingCoords, ownerKey); } catch {}
         if (t>=1) {
           drone.lon=end[0]; drone.lat=end[1];
           drone.moving=false; drone._anim=null;
           renderUtilityDrones();
-          maybeAddExploredPointForEntity(`drone:${drone.id}`, drone.lat, drone.lon);
+          maybeAddExploredPointForEntity(revealedEntityIdForDrone(drone), drone.lat, drone.lon);
           try{clearRouteForOwnerKey(ownerKey);}catch{}
           addLog(`${drone.id} arrived.`);
           return;
@@ -5695,13 +6491,17 @@
       drone._anim = requestAnimationFrame(step);
       addLog(`${drone.id} flying to ${destLat.toFixed(5)}, ${destLon.toFixed(5)}.`, 'warn');
     }
-    function spawnUtilityDrone(type) {
+    function spawnUtilityDrone(type, spawnLat = null, spawnLon = null) {
       if (!player) { addLog('No player location.', 'warn'); return; }
-      const nfz = isPointInNoFlyZone(player.lat, player.lon);
+      const lat = Number.isFinite(Number(spawnLat)) ? Number(spawnLat) : player.lat;
+      const lon = Number.isFinite(Number(spawnLon)) ? Number(spawnLon) : player.lon;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) { addLog('No spawn location.', 'warn'); return; }
+      const nfz = isPointInNoFlyZone(lat, lon);
       if (nfz) { addLog(`Cannot spawn drone in no-fly zone${nfz.name ? ` (${nfz.name})` : ''}.`, 'warn'); return; }
+      const owner = ((typeof getSelectedSpawnOwner === 'function') ? getSelectedSpawnOwner() : null) || { id: playerSessionId || playerId, name: playerDisplayName, kind:'player' };
       const n = utilityDrones.filter(d => d.type === type).length + 1;
-      const id = `${type}-drone-${n}-${String(playerSessionId || playerId || 'p').slice(-6)}`;
-      const d = { id, type, lat: player.lat, lon: player.lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
+      const id = `${type}-drone-${n}-${String(owner.id || playerSessionId || playerId || 'p').slice(-6)}`;
+      const d = { id, type, lat, lon, moving:false, selected:true, marker:null, _anim:null, ownerPlayerId: String(owner.id || playerSessionId), ownerName: owner.name || playerDisplayName, ownerKind: owner.kind || 'player' };
       for (const o of utilityDrones) o.selected = false;
       if (autonomousDrone) { autonomousDrone.selected = false; try { renderAutonomousDrone(); } catch {} }
       if (player) {
@@ -5713,10 +6513,12 @@
       utilityDrones.push(d);
       renderUtilityDrones();
       showRouteForSelectedEntity();
-      // initialize revealed map store for this drone
-      getRevealedStore(`drone:${id}`);
-      void switchRevealedEntity(`drone:${id}`);
-      addLog(`${id} spawned at player location.`, 'good');
+      // initialize revealed map store for this drone (shared by owner)
+      const droneRevealId = revealedEntityIdForDrone(d);
+      getRevealedStore(droneRevealId);
+      void switchRevealedEntity(droneRevealId);
+      const atPlayer = Number.isFinite(player?.lat) && Math.abs(lat - player.lat) < 1e-7 && Math.abs(lon - player.lon) < 1e-7;
+      addLog(`${id} spawned${atPlayer ? ' at player location' : ` at ${lat.toFixed(5)}, ${lon.toFixed(5)}`}.`, 'good');
       wsSendMsg({ type:'drone.register', droneId: id, kind: type || 'utility', name: id, lat: d.lat, lon: d.lon });
       setHint('Tracker drone spawned. Select it and click map to move it. Its 500m circle reveals walked trail.');
     }
@@ -5937,15 +6739,19 @@
     const spawnNpcSelect = document.getElementById('spawnNpcSelect');
     const cancelSpawnBtn = document.getElementById('cancelSpawnBtn');
     function updateCancelSpawnBtn() {
-      if (cancelSpawnBtn) cancelSpawnBtn.style.display = pendingNpcSpawnType ? 'inline-block' : 'none';
+      if (cancelSpawnBtn) cancelSpawnBtn.style.display = pendingSpawn ? 'inline-block' : 'none';
     }
     if (cancelSpawnBtn) cancelSpawnBtn.addEventListener('click', () => {
-      pendingNpcSpawnType = '';
+      pendingSpawn = null;
       clearNpcSpawnPreview();
       if (spawnNpcSelect) spawnNpcSelect.value = '';
+      const npcSpawnerSelectEl = document.getElementById('npcSpawnerSelect');
+      if (npcSpawnerSelectEl) npcSpawnerSelectEl.value = '';
+      const droneSpawnerSelectEl = document.getElementById('droneSpawnerSelect');
+      if (droneSpawnerSelectEl) droneSpawnerSelectEl.value = '';
       updateCancelSpawnBtn();
-      setHint('Object placement cancelled.');
-      addLog('Object placement cancelled.');
+      setHint('Placement cancelled.');
+      addLog('Placement cancelled.');
     });
     const hostileDroneToggleBtn = document.getElementById('hostileDroneToggleBtn');
     if (hostileDroneToggleBtn) hostileDroneToggleBtn.addEventListener('click', () => {
@@ -6021,47 +6827,84 @@
     });
     updateHostileDroneToggleButton();
     applyHostileDroneSuppression();
+    const spawnOwnerSelect = document.getElementById('spawnOwnerSelect');
+    function getSelectedSpawnOwner() {
+      const v = String(spawnOwnerSelect?.value || '');
+      if (!v) return null;
+      if (v === 'NPC') return { kind: 'npc', id: 'NPC', name: 'NPC' };
+      if (v.startsWith('player:')) {
+        const id = v.slice('player:'.length);
+        const p = (Array.isArray(lastServerPlayers) ? lastServerPlayers : []).find(x => String(x?.id || '') === id)
+          || (String(playerSessionId) === id ? { id: playerSessionId, name: playerDisplayName } : null);
+        return { kind: 'player', id, name: (p?.name || (id === String(playerSessionId) ? playerDisplayName : 'Player')) };
+      }
+      return null;
+    }
+    function updateSpawnDropdownEnabledState() {
+      const owner = getSelectedSpawnOwner();
+      const enabled = !!owner;
+      if (spawnNpcSelect) spawnNpcSelect.disabled = !enabled;
+      const npcSel = document.getElementById('npcSpawnerSelect');
+      if (npcSel) npcSel.disabled = !enabled;
+      const droneSel = document.getElementById('droneSpawnerSelect');
+      if (droneSel) droneSel.disabled = !enabled;
+      if (!enabled) {
+        pendingSpawn = null;
+        clearNpcSpawnPreview();
+        try { updateCancelSpawnBtn(); } catch {}
+      }
+    }
+    function refreshSpawnOwnerDropdown() {
+      if (!spawnOwnerSelect) return;
+      const prev = String(spawnOwnerSelect.value || '');
+      const players = Array.isArray(lastServerPlayers) ? [...lastServerPlayers] : [];
+      if (playerSessionId && !String(playerSessionId).startsWith('pending_') && !players.some(p => String(p?.id) === String(playerSessionId))) {
+        players.push({ id: playerSessionId, name: playerDisplayName || 'Player', playerNum });
+      }
+      const seen = new Set();
+      const uniq = [];
+      for (const p of players) {
+        const id = String(p?.id || '');
+        if (!id || seen.has(id)) continue;
+        seen.add(id); uniq.push(p);
+      }
+      uniq.sort((a,b) => Number(a?.playerNum||9999) - Number(b?.playerNum||9999));
+      const opts = ['<option value="">Select owner…</option>', '<option value="NPC">NPC</option>'];
+      for (const p of uniq) {
+        const id = String(p.id);
+        const name = p.name || (id === String(playerSessionId) ? playerDisplayName : 'Player');
+        const you = (id === String(playerSessionId)) ? ' (you)' : '';
+        opts.push(`<option value="player:${escapeHtml(id)}">${escapeHtml(name)}${you}</option>`);
+      }
+      spawnOwnerSelect.innerHTML = opts.join('');
+      if (prev && [...spawnOwnerSelect.options].some(o => o.value === prev)) spawnOwnerSelect.value = prev;
+      else if (playerSessionId && !String(playerSessionId).startsWith('pending_')) spawnOwnerSelect.value = `player:${playerSessionId}`;
+      else spawnOwnerSelect.value = '';
+      updateSpawnDropdownEnabledState();
+    }
+    if (spawnOwnerSelect) spawnOwnerSelect.addEventListener('change', () => {
+      updateSpawnDropdownEnabledState();
+      const owner = getSelectedSpawnOwner();
+      if (owner) { addLog(`Spawn owner: ${owner.name}`, 'good'); setHint(`Spawn owner set to ${owner.name}. Select an item to place.`); }
+      else { setHint('Select a spawn owner first.'); }
+    });
+
     if (spawnNpcSelect) spawnNpcSelect.addEventListener('change', async () => {
       const type = String(spawnNpcSelect.value || '');
       spawnNpcSelect.value = '';
-      pendingNpcSpawnType = '';
+      if (!type) return;
+      if (selectMode) setSelectMode(false);
+      if (generateMapMode) setGenerateMapMode(false);
+      pendingSpawn = { kind: 'object', type };
       clearNpcSpawnPreview();
       updateCancelSpawnBtn();
-      if (!type) return;
-      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
-        setHint('Place/select player first to spawn an object.');
-        addLog('Cannot spawn object: no player location.', 'warn');
-        return;
-      }
-      try {
-        const typeNames = { jammer: 'Jammer', snatcher: 'Snatcher', radar: 'Radar', charging_station: 'Charging station', drainer: 'Drainer' };
-        const npcPayload = { name: typeNames[type] || type, lat: player.lat, lon: player.lon, mode: type, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
-        const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Failed to spawn object');
-        const prevById = new Map(npcs.map(n => [n.id, n]));
-        npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
-        for (const npc of npcs) {
-          const prev = prevById.get(npc.id);
-          if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
-          if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
-          if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) npc.batteryRemainingSec = Number(prev.batteryRemainingSec);
-          if (prev && Number.isFinite(Number(prev.batteryMaxSec))) npc.batteryMaxSec = Number(prev.batteryMaxSec);
-          if (prev && Number.isFinite(Number(prev.snatchedCount))) npc.snatchedCount = Number(prev.snatchedCount);
-          if (isJammerNpc(npc) || isSnatcherNpc(npc)) {
-            if (!Number.isFinite(Number(npc.batteryMaxSec))) npc.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
-            if (!Number.isFinite(Number(npc.batteryRemainingSec))) npc.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
-          }
-        }
-        renderNpcs();
-        startNpcWander();
-        addLog(`${npcPayload.name} spawned at player location.`, 'good');
-        setHint(`${npcPayload.name} spawned at player location.`);
-      } catch (err) {
-        console.error(err);
-        addLog(`Failed to spawn object: ${err.message}`, 'warn');
-        setHint(`Failed to spawn object: ${err.message}`);
-      }
+      const typeNames = { jammer: 'Jammer', snatcher: 'Snatcher', radar: 'Radar', charging_station: 'Charging station', drainer: 'Drainer' };
+      const label = typeNames[type] || type;
+      addLog(`${label} selected. Move mouse over map to preview, then click to place.`, 'good');
+      const routingNote = osrmLocalState.running
+        ? ' If local OSRM map data covers the area, placement snaps to the nearest routable point.'
+        : ' No local OSRM map data detected; item will be placed exactly where you click.';
+      setHint(`${label} placement mode: hover map for preview, click to place.${routingNote}`);
     });
 
     const KNOWN_CITIES = [
@@ -6108,92 +6951,18 @@
       const type = String(npcSpawnerSelect.value || '');
       npcSpawnerSelect.value = '';
       if (!type) return;
-      if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
-        setHint('Place/select player first to spawn an NPC.');
-        addLog('Cannot spawn NPC: no player location.', 'warn');
-        return;
-      }
-      const lat = player.lat, lon = player.lon;
-      try {
-        if (type === 'npc_stand' || type === 'npc_wander') {
-          const mode = type === 'npc_wander' ? 'wander' : 'stand';
-          const npcPayload = { name: 'NPC', lat, lon, mode, ownerPlayerId: playerSessionId, ownerName: playerDisplayName };
-          const res = await fetch('/api/map-objects/npcs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(npcPayload) });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || 'Failed to spawn NPC');
-          const prevById = new Map(npcs.map(n => [n.id, n]));
-          npcs = Array.isArray(data.npcs) ? data.npcs : npcs;
-          for (const npc of npcs) {
-            const prev = prevById.get(npc.id);
-            if (Number.isFinite(prev?.renderLat)) npc.renderLat = prev.renderLat;
-            if (Number.isFinite(prev?.renderLon)) npc.renderLon = prev.renderLon;
-          }
-          renderNpcs(); startNpcWander();
-          addLog(`Spawned ${mode} NPC at player location.`, 'good');
-          setHint(`Spawned ${mode} NPC at player location.`);
-          return;
-        }
-
-        const templates = {
-          starter: () => makeStoryNpc({
-            id: 'starter', name: 'Guide', lat, lon,
-            dialogLines: ['Hello, welcome to the world.','You can fly around in the yellow marked areas of the map.','Your Objective is to map out the entire world.','Just select your player, go to the yellow marked area and launch your drone.','Have fun!'],
-            quest: { id:'map_entire_world', title:'Map out the entire world', description:'Reveal the whole world by exploring. No black unexplored areas should remain.', type:'map_entire_world', promptYesNo:false, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['Amazing! You mapped out the entire world.','Every corner is revealed. Great work, explorer!'] }
-          }),
-          traveller: () => makeStoryNpc({
-            id: 'traveller', name: 'Traveller', lat, lon,
-            dialogLines: ['Hello buddy.','I need someone to deliver this package','Could you help me with my problem.','In exchange, i will give you a map of Oulu','What do you say?'],
-            quest: { id:'package_delivery', title:'Package delivery', description:"Deliver the traveller's package.", type:'package_delivery', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, declineDialogLines:['Too bad, see ya!'], acceptDialogLines:['Thanks','I mark his location on your map'], completionDialogLines:['Thanks for delivering the package.'] }
-          }),
-          yellow_guide: () => makeStoryNpc({
-            id: 'yellow_guide', name: 'Surveyor', lat, lon,
-            dialogLines: ['hello','These yellow map areas are simulation areas','You can walk inside the yellow area, and click the fly drone button','Could you explore then entire yellow area for me?','Do you accept this quest?'],
-            quest: { id:'explore_yellow_area', title:'Explore Oulu Market Square', description:'Explore the Oulu Market Square yellow map area until there are no black unexplored areas inside its boundary.', type:'explore_yellow_area', worldName:'Oulu_market_square', promptYesNo:true, accepted:false, completed:false, completionDialogSeen:false, completionDialogLines:['You explored the entire Oulu Market Square area!','Thank you for your help.'] }
-          }),
-          man_in_suit: () => makeStoryNpc({
-            id: 'man_in_suit', name: 'Man in a suit', lat, lon,
-            dialogLines: ['Hey. I got you this drone, take it, you will need it', 'This place is not safe.']
-          }),
-          guesser: () => {
-            const answer = nearestCityName(lat, lon);
-            const npc = makeStoryNpc({
-              id: 'guesser', name: 'Guesser', lat, lon,
-              dialogLines: ['Hello there!', 'My boss told me to map out the area.', 'Can you tell me what city this is?']
-            });
-            npc._guesser = { answer, awaitingAnswer: false, solved: false };
-            return npc;
-          },
-        };
-        const make = templates[type];
-        if (!make) { addLog(`Unknown NPC type: ${type}`, 'warn'); return; }
-        const existing = getStoryNpc(type);
-        if (existing) {
-          existing.lat = lat; existing.lon = lon; existing.spawned = true;
-          if (type === 'guesser') {
-            existing._guesser = { answer: nearestCityName(lat, lon), awaitingAnswer: false, solved: false };
-            existing._activeDialogLines = null;
-            existing._dialogCloseMode = null;
-            existing.dialogIndex = -1;
-            existing.dialogActive = false;
-            activeDialogNpcId = null;
-          }
-          renderStoryNpcs();
-          addLog(`${existing.name} moved to player location.`, 'good');
-          setHint(`${existing.name} moved to player location.`);
-        } else {
-          const npc = make();
-          npc.spawned = true;
-          storyNpcs.push(npc);
-          renderStoryNpcs();
-          renderQuestLog();
-          addLog(`${npc.name} spawned at player location.`, 'good');
-          setHint(`${npc.name} spawned at player location.`);
-        }
-      } catch (err) {
-        console.error(err);
-        addLog(`Failed to spawn NPC: ${err.message}`, 'warn');
-        setHint(`Failed to spawn NPC: ${err.message}`);
-      }
+      if (selectMode) setSelectMode(false);
+      if (generateMapMode) setGenerateMapMode(false);
+      pendingSpawn = { kind: 'npc', type };
+      clearNpcSpawnPreview();
+      updateCancelSpawnBtn();
+      const labels = { npc_stand: 'NPC (stand)', npc_wander: 'NPC (wander)', starter: 'Guide', traveller: 'Traveller', yellow_guide: 'Yellow guide', man_in_suit: 'Man in a suit', guesser: 'Guesser', grunt: 'Grunt', follower: 'Follower' };
+      const label = labels[type] || type;
+      addLog(`${label} selected. Move mouse over map to preview, then click to place.`, 'good');
+      const routingNote = osrmLocalState.running
+        ? ' If local OSRM map data covers the area, placement snaps to the nearest routable point.'
+        : ' No local OSRM map data detected; item will be placed exactly where you click.';
+      setHint(`${label} placement mode: hover map for preview, click to place.${routingNote}`);
     });
 
     // --- No-fly / mine zones ---
@@ -6481,20 +7250,22 @@
       const type = String(droneSpawnerSelect.value || '');
       droneSpawnerSelect.value = '';
       if (!type) return;
-      if (type === 'tracker') { spawnUtilityDrone('tracker'); return; }
-      if (type === 'drone') {
-        if (!player || !Number.isFinite(player.lat) || !Number.isFinite(player.lon)) {
-          addLog('Cannot launch drone: no player location.', 'warn');
-          return;
-        }
-        if (autonomousDrone) {
-          addLog('Drone already exists.', 'warn');
-          return;
-        }
-        spawnAutonomousDroneAt(player.lat, player.lon);
+      if ((type === 'drone' || type === 'bomber' || type === 'flashbang') && autonomousDrone) {
+        addLog('Drone already exists.', 'warn');
+        setHint('Drone already exists. Pick it up or use the existing drone.');
         return;
       }
-      addLog(`Unknown drone type: ${type}`, 'warn');
+      if (selectMode) setSelectMode(false);
+      if (generateMapMode) setGenerateMapMode(false);
+      pendingSpawn = { kind: 'drone', type };
+      clearNpcSpawnPreview();
+      updateCancelSpawnBtn();
+      const label = type === 'tracker' ? 'Tracker drone' : (type === 'drone' ? 'Drone' : (type === 'bomber' ? 'Bomber' : (type === 'flashbang' ? 'Flashbang drone' : type)));
+      addLog(`${label} selected. Move mouse over map to preview, then click to place.`, 'good');
+      const routingNote = osrmLocalState.running
+        ? ' If local OSRM map data covers the area, placement snaps to the nearest routable point.'
+        : ' No local OSRM map data detected; item will be placed exactly where you click.';
+      setHint(`${label} placement mode: hover map for preview, click to place.${routingNote}`);
     });
 
     document.getElementById('worldSelect').addEventListener('change', async (e) => {
@@ -6572,6 +7343,25 @@
         stopSimBtn.disabled = false;
         updateSimButtons();
       }
+    });
+
+    if (launchBomberBtn) launchBomberBtn.addEventListener('click', () => {
+      if (!player) { addLog('No player location.', 'warn'); return; }
+      if (!player.selected) { addLog('Select your player first, then click Launch Bomber.', 'warn'); return; }
+      if (autonomousDrone) { addLog('Drone already exists.', 'warn'); return; }
+      const world = (typeof getCurrentWorldForPlayer === 'function') ? getCurrentWorldForPlayer() : null;
+      if (world) { addLog('Bomber can be launched only outside simulation world zones (use map drone mode).', 'warn'); return; }
+      const owner = (typeof getSelectedSpawnOwner === 'function') ? getSelectedSpawnOwner() : null;
+      if (!owner) { addLog('Select a spawn owner first.', 'warn'); return; }
+      spawnAutonomousDroneAt(player.lat, player.lon, { isBomber: true, owner });
+    });
+
+    if (explodeBomberBtn) explodeBomberBtn.addEventListener('click', () => {
+      explodeBomberDrone();
+    });
+
+    if (flashbangBtn) flashbangBtn.addEventListener('click', () => {
+      flashbangDrone();
     });
 
     flyDroneBtn.addEventListener('click', async () => {
@@ -6755,6 +7545,35 @@
         addPlayerLog(`You: ${text}`);
         showPlayerBubble(text);
         if (input) input.value = '';
+
+        // Follower NPC commands
+        try {
+          const cmd = String(text || '').trim().toLowerCase();
+          const nearbyFollowers = (typeof getNearbyFollowers === 'function') ? getNearbyFollowers(25) : [];
+          const allFollowers = (getAllMapEntities() || []).filter(n => n && (n.mode === 'follower' || n.type === 'follower'));
+          if (cmd === 'hello') {
+            const f = nearbyFollowers[0];
+            if (f) {
+              showFollowerBubble(f, 'hello');
+              addLog(`${f.name || 'Follower'}: hello`, 'good');
+            }
+          } else if (cmd === 'follow me') {
+            const f = nearbyFollowers[0];
+            if (f) {
+              f._following = true;
+              showFollowerBubble(f, 'Ok, i follow');
+              addLog(`${f.name || 'Follower'}: Ok, i follow`, 'good');
+              try { updateFollowerInteractions(); } catch {}
+            }
+          } else if (cmd === 'wait') {
+            const following = allFollowers.filter(f => f && f._following);
+            for (const f of following) {
+              f._following = false;
+              showFollowerBubble(f, 'Ok, i wait');
+              addLog(`${f.name || 'Follower'}: Ok, i wait`, 'warn');
+            }
+          }
+        } catch (e) { console.warn('follower command failed', e); }
 
         // Guesser NPC answer handling
         const active = (typeof getActiveDialogNpc === 'function') ? getActiveDialogNpc() : null;
@@ -7139,16 +7958,19 @@
         const merged = { ...(prev || {}), ...(n || {}) };
         if (prev && Number.isFinite(prev.renderLat)) merged.renderLat = prev.renderLat;
         if (prev && Number.isFinite(prev.renderLon)) merged.renderLon = prev.renderLon;
-        if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) merged.batteryRemainingSec = prev.batteryRemainingSec;
-        if (prev && Number.isFinite(Number(prev.batteryMaxSec))) merged.batteryMaxSec = prev.batteryMaxSec;
-        if (prev && Number.isFinite(Number(prev.snatchedCount))) merged.snatchedCount = prev.snatchedCount;
-        if (isJammerNpc(merged) || isSnatcherNpc(merged)) {
-          if (!Number.isFinite(Number(merged.batteryMaxSec))) merged.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
-          if (!Number.isFinite(Number(merged.batteryRemainingSec))) merged.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+        // Grunt is client-simulated (movement/chase state); keep local state to avoid server overwrite snap-back.
+        if ((merged.mode === 'grunt' || merged.type === 'grunt') && prev) {
+          if (Number.isFinite(prev.lat)) merged.lat = prev.lat;
+          if (Number.isFinite(prev.lon)) merged.lon = prev.lon;
+          if (Number.isFinite(prev.renderLat)) merged.renderLat = prev.renderLat;
+          if (Number.isFinite(prev.renderLon)) merged.renderLon = prev.renderLon;
+          if (typeof prev.selected === 'boolean') merged.selected = prev.selected;
+          if (typeof prev._chasing === 'boolean') merged._chasing = prev._chasing;
+          if (Number.isFinite(prev._blindedUntil)) merged._blindedUntil = prev._blindedUntil;
+          if (Number.isFinite(prev._lastMoveAt)) merged._lastMoveAt = prev._lastMoveAt;
         }
         return merged;
       });
-      // only rerender if changed (simple length/id check)
       const oldIds = (npcs||[]).map(n=>n.id).join('|');
       const newIds = next.map(n=>n.id).join('|');
       const changed = oldIds !== newIds || (npcs||[]).length !== next.length ||
@@ -7160,6 +7982,34 @@
       if (changed) { try { renderNpcs(); startNpcWander?.(); } catch {} }
     }
 
+    function mergeObjectsFromServer(serverObjects) {
+      if (!Array.isArray(serverObjects)) return;
+      const prevById = new Map((mapObjects || []).map(n => [n.id, n]));
+      const next = serverObjects.map((n) => {
+        const prev = prevById.get(n.id);
+        const merged = { ...(prev || {}), ...(n || {}) };
+        if (prev && Number.isFinite(prev.renderLat)) merged.renderLat = prev.renderLat;
+        if (prev && Number.isFinite(prev.renderLon)) merged.renderLon = prev.renderLon;
+        if (prev && Number.isFinite(Number(prev.batteryRemainingSec))) merged.batteryRemainingSec = prev.batteryRemainingSec;
+        if (prev && Number.isFinite(Number(prev.batteryMaxSec))) merged.batteryMaxSec = Number(prev.batteryMaxSec);
+        if (prev && Number.isFinite(Number(prev.snatchedCount))) merged.snatchedCount = Number(prev.snatchedCount);
+        if (isJammerNpc(merged) || isSnatcherNpc(merged)) {
+          if (!Number.isFinite(Number(merged.batteryMaxSec))) merged.batteryMaxSec = JAMMER_BATTERY_MAX_SEC;
+          if (!Number.isFinite(Number(merged.batteryRemainingSec))) merged.batteryRemainingSec = JAMMER_BATTERY_MAX_SEC;
+        }
+        return merged;
+      });
+      const oldIds = (mapObjects||[]).map(n=>n.id).join('|');
+      const newIds = next.map(n=>n.id).join('|');
+      const changed = oldIds !== newIds || (mapObjects||[]).length !== next.length ||
+        next.some((n) => {
+          const p = prevById.get(n.id);
+          return !p || p.name !== n.name || p.lat !== n.lat || p.lon !== n.lon || p.mode !== n.mode || p.ownerName !== n.ownerName || p.ownerPlayerId !== n.ownerPlayerId;
+        });
+      mapObjects = next;
+      if (changed) { try { renderNpcs(); startNpcWander?.(); } catch {} }
+    }
+
     async function pollGameState() {
       try {
         const res = await fetch('/api/game-state', { cache: 'no-store' });
@@ -7168,6 +8018,7 @@
         renderOtherPlayers(data.players || []);
         renderRemoteDrones(data.drones || []);
         if (Array.isArray(data.npcs)) mergeNpcsFromServer(data.npcs);
+        if (Array.isArray(data.objects)) mergeObjectsFromServer(data.objects);
         if (Array.isArray(data.noFlyZones)) { noFlyZones = data.noFlyZones; renderNoFlyZones(); }
         if (Array.isArray(data.mineZones)) { mineZones = data.mineZones; renderMineZones(); }
         if (Array.isArray(data.objectiveZones)) { objectiveZones = data.objectiveZones; renderObjectiveZones(); }
@@ -7323,6 +8174,7 @@
           }
 
           addLog(`Connected as ${playerDisplayName} (${playerId}).`, 'good');
+          try { refreshSpawnOwnerDropdown(); } catch {}
           // refresh revealed map from server for this identity
           void loadRevealedMap(`player:${playerId}`);
         }
@@ -7332,12 +8184,14 @@
         const players = Array.isArray(msg.players) ? msg.players : [];
         const drones = Array.isArray(msg.drones) ? msg.drones : [];
         lastServerPlayers = players;
+        try { refreshSpawnOwnerDropdown(); } catch {}
         // own player
         const me = players.find(p => p && p.id === playerSessionId);
         if (me) applyServerPlayerRoute(me);
         renderOtherPlayers(players);
         applyServerDroneState(drones);
         if (Array.isArray(msg.npcs)) mergeNpcsFromServer(msg.npcs);
+        if (Array.isArray(msg.objects)) mergeObjectsFromServer(msg.objects);
         if (Array.isArray(msg.noFlyZones)) { noFlyZones = msg.noFlyZones; renderNoFlyZones(); }
         if (Array.isArray(msg.mineZones)) { mineZones = msg.mineZones; renderMineZones(); }
         if (Array.isArray(msg.objectiveZones)) { objectiveZones = msg.objectiveZones; renderObjectiveZones(); }

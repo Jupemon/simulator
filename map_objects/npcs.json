@@ -1,5 +1,26 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-30T11:39:02.385Z",
-  "npcs": []
+  "updatedAt": "2026-12-31T10:32:05.825Z",
+  "npcs": [
+    {
+      "id": "npc_mybdjg5t_n9obyn",
+      "name": "Grunt",
+      "lat": 65.014626,
+      "lon": 25.476302,
+      "mode": "stand",
+      "wanderRadiusM": 30,
+      "ownerPlayerId": "player-51",
+      "ownerName": "Player"
+    },
+    {
+      "id": "npc_mybfcqed_55ioiy",
+      "name": "Grunt",
+      "lat": 60.164851,
+      "lon": 24.928608,
+      "mode": "grunt",
+      "wanderRadiusM": 30,
+      "ownerPlayerId": "NPC",
+      "ownerName": "NPC"
+    }
+  ]
 }

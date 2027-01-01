@@ -556,14 +556,20 @@ function revealedMapFile(entityId = 'player') {
   return path.join(config.revealedMapDir, `revealed_map_${safeEntityId(entityId)}.json`);
 }
 
+function isObjectMode(mode) {
+  return mode === 'jammer' || mode === 'snatcher' || mode === 'radar' || mode === 'charging_station' || mode === 'drainer';
+}
+
 function normalizeNpc(input) {
   if (!input || typeof input !== 'object') return null;
   const lat = Number(input.lat);
   const lon = Number(input.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  const mode = (input.mode === 'wander' || input.mode === 'jammer' || input.mode === 'snatcher' || input.mode === 'radar' || input.mode === 'charging_station' || input.mode === 'drainer') ? input.mode : 'stand';
+  const rawMode = String(input.mode || '').trim();
+  if (isObjectMode(rawMode)) return null; // objects are stored separately
+  const mode = (rawMode === 'wander' || rawMode === 'grunt' || rawMode === 'follower' || rawMode === 'stand') ? rawMode : 'stand';
   const wanderRadiusM = Math.max(5, Math.min(500, Number(input.wanderRadiusM) || 30));
-  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : (mode === 'radar' ? 'Radar' : (mode === 'charging_station' ? 'Charging station' : (mode === 'drainer' ? 'Drainer' : 'NPC'))));
+  const nameDefault = mode === 'grunt' ? 'Grunt' : (mode === 'follower' ? 'Follower' : 'NPC');
   const ownerPlayerId = typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0, 80) : (input.ownerPlayerId == null ? null : String(input.ownerPlayerId).slice(0, 80));
   const ownerName = typeof input.ownerName === 'string' ? input.ownerName.slice(0, 60) : (input.ownerName == null ? null : String(input.ownerName).slice(0, 60));
   return {
@@ -577,12 +583,34 @@ function normalizeNpc(input) {
   };
 }
 
+function normalizeObject(input) {
+  if (!input || typeof input !== 'object') return null;
+  const lat = Number(input.lat);
+  const lon = Number(input.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  const mode = isObjectMode(String(input.mode || '').trim()) ? String(input.mode).trim() : null;
+  if (!mode) return null;
+  const nameDefault = mode === 'jammer' ? 'Jammer' : (mode === 'snatcher' ? 'Snatcher' : (mode === 'radar' ? 'Radar' : (mode === 'charging_station' ? 'Charging station' : 'Drainer')));
+  const ownerPlayerId = typeof input.ownerPlayerId === 'string' ? input.ownerPlayerId.slice(0, 80) : (input.ownerPlayerId == null ? null : String(input.ownerPlayerId).slice(0, 80));
+  const ownerName = typeof input.ownerName === 'string' ? input.ownerName.slice(0, 60) : (input.ownerName == null ? null : String(input.ownerName).slice(0, 60));
+  return {
+    id: typeof input.id === 'string' && input.id ? input.id : `obj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    name: String(input.name || nameDefault).slice(0, 60),
+    lat, lon,
+    mode,
+    ownerPlayerId: ownerPlayerId || null,
+    ownerName: ownerName || null,
+  };
+}
+
 function loadNpcs() {
   try {
     const file = path.join(config.mapObjectsDir, 'npcs.json');
     if (!existsSync(file)) return { version: 1, npcs: [] };
     const data = JSON.parse(readFileSync(file, 'utf8'));
-    const npcs = Array.isArray(data.npcs) ? data.npcs.map(normalizeNpc).filter(Boolean) : [];
+    const raw = Array.isArray(data.npcs) ? data.npcs : [];
+    // Migration safety: ignore object entries if they still exist in old npcs.json
+    const npcs = raw.filter((n) => !isObjectMode(String(n?.mode || '').trim())).map(normalizeNpc).filter(Boolean);
     return { version: 1, npcs };
   } catch {
     return { version: 1, npcs: [] };
@@ -594,6 +622,39 @@ function saveNpcs(data) {
   const file = path.join(config.mapObjectsDir, 'npcs.json');
   const tmp = file + '.tmp';
   writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), npcs: data.npcs }, null, 2));
+  renameSync(tmp, file);
+}
+
+function loadObjects() {
+  try {
+    const objectsFile = path.join(config.mapObjectsDir, 'objects.json');
+    let objects = [];
+    if (existsSync(objectsFile)) {
+      const data = JSON.parse(readFileSync(objectsFile, 'utf8'));
+      objects = Array.isArray(data.objects) ? data.objects.map(normalizeObject).filter(Boolean) : [];
+    }
+
+    // Migration: move object-mode entries from old npcs.json into objects store (in memory).
+    const npcsFile = path.join(config.mapObjectsDir, 'npcs.json');
+    if (existsSync(npcsFile)) {
+      const legacy = JSON.parse(readFileSync(npcsFile, 'utf8'));
+      const legacyObjects = Array.isArray(legacy.npcs) ? legacy.npcs.filter((n) => isObjectMode(String(n?.mode || '').trim())).map(normalizeObject).filter(Boolean) : [];
+      if (legacyObjects.length) {
+        const seen = new Set(objects.map(o => o.id));
+        for (const o of legacyObjects) { if (!seen.has(o.id)) { objects.push(o); seen.add(o.id); } }
+      }
+    }
+    return { version: 1, objects };
+  } catch {
+    return { version: 1, objects: [] };
+  }
+}
+
+function saveObjects(data) {
+  mkdirSync(config.mapObjectsDir, { recursive: true });
+  const file = path.join(config.mapObjectsDir, 'objects.json');
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), objects: data.objects }, null, 2));
   renameSync(tmp, file);
 }
 
@@ -641,9 +702,10 @@ function savePlayersState() {
 const _loadedPlayersState = loadPlayersState();
 let nextPlayerNum = Math.max(1, Number(_loadedPlayersState.nextPlayerNum) || 1);
 
-// In-memory game state (NPCs persisted to disk; players persisted to disk; drones runtime-only)
+// In-memory game state (NPCs/objects persisted to disk; players persisted to disk; drones runtime-only)
 const serverGameState = {
   npcs: loadNpcs().npcs || [],
+  objects: loadObjects().objects || [],
   drones: new Map(),  // id -> {id, kind, lat, lon, heading, ownerPlayerId, name, updatedAt}
   players: new Map(), // id -> {id, name, lat, lon, heading, updatedAt}
   noFlyZones: loadNoFlyZones(),
@@ -675,6 +737,29 @@ for (const p of (_loadedPlayersState.players || [])) {
 
 function persistNpcs() {
   saveNpcs({ npcs: serverGameState.npcs });
+}
+
+function persistObjects() {
+  saveObjects({ objects: serverGameState.objects || [] });
+}
+
+// One-time migration: if old npcs.json contained mixed objects, persist separated files.
+try {
+  const npcsFilePath = path.join(config.mapObjectsDir, 'npcs.json');
+  const objectsFilePath = path.join(config.mapObjectsDir, 'objects.json');
+  if (existsSync(npcsFilePath)) {
+    const legacy = JSON.parse(readFileSync(npcsFilePath, 'utf8'));
+    const legacyHadObjects = Array.isArray(legacy?.npcs) && legacy.npcs.some((n) => isObjectMode(String(n?.mode || '').trim()));
+    if (legacyHadObjects || !existsSync(objectsFilePath)) {
+      persistNpcs();
+      persistObjects();
+    }
+  } else {
+    persistNpcs();
+    persistObjects();
+  }
+} catch (e) {
+  console.warn('[smdr] npc/object migration persist failed:', e?.message || e);
 }
 
 function normalizeNoFlyZone(input) {
@@ -1023,6 +1108,7 @@ function gameStateSnapshot() {
   pruneGameState();
   return {
     npcs: serverGameState.npcs,
+    objects: Array.isArray(serverGameState.objects) ? serverGameState.objects : [],
     drones: Array.from(serverGameState.drones.values()),
     players: Array.from(serverGameState.players.values()).map((p) => {
       const hasPos = hasValidPlayerPosition(p);
@@ -2730,10 +2816,61 @@ const { server, protocol } = await createWebServer({
         const id = decodeURIComponent(url.pathname.split('/').pop() || '');
         const before = serverGameState.npcs.length;
         serverGameState.npcs = serverGameState.npcs.filter(n => n.id !== id);
-        if (serverGameState.npcs.length === before) return sendJson(res, 404, { error: 'NPC not found' });
+        if (serverGameState.npcs.length === before) {
+          // Backward compat: object IDs may still be deleted via old endpoint.
+          const beforeObj = (serverGameState.objects || []).length;
+          serverGameState.objects = (serverGameState.objects || []).filter(o => o.id !== id);
+          if (serverGameState.objects.length === beforeObj) return sendJson(res, 404, { error: 'NPC not found' });
+          persistObjects();
+          wsBroadcastState();
+          return sendJson(res, 200, { ok: true, objects: serverGameState.objects });
+        }
         persistNpcs();
         wsBroadcastState();
         return sendJson(res, 200, { ok: true, npcs: serverGameState.npcs });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/map-objects/objects') {
+      return sendJson(res, 200, { version: 1, objects: serverGameState.objects || [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map-objects/objects') {
+      try {
+        const payload = await readJsonBody(req);
+        const obj = normalizeObject(payload);
+        if (!obj) return sendJson(res, 400, { error: 'Invalid object (lat/lon/mode required)' });
+        serverGameState.objects = Array.isArray(serverGameState.objects) ? serverGameState.objects : [];
+        serverGameState.objects.push(obj);
+        persistObjects();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, object: obj, objects: serverGameState.objects });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'PUT' && url.pathname.startsWith('/api/map-objects/objects/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        const payload = await readJsonBody(req);
+        serverGameState.objects = Array.isArray(serverGameState.objects) ? serverGameState.objects : [];
+        const idx = serverGameState.objects.findIndex(o => o.id === id);
+        if (idx < 0) return sendJson(res, 404, { error: 'Object not found' });
+        const obj = normalizeObject({ ...serverGameState.objects[idx], ...payload, id });
+        if (!obj) return sendJson(res, 400, { error: 'Invalid object' });
+        serverGameState.objects[idx] = obj;
+        persistObjects();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, object: obj, objects: serverGameState.objects });
+      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/map-objects/objects/')) {
+      try {
+        const id = decodeURIComponent(url.pathname.split('/').pop() || '');
+        serverGameState.objects = Array.isArray(serverGameState.objects) ? serverGameState.objects : [];
+        const before = serverGameState.objects.length;
+        serverGameState.objects = serverGameState.objects.filter(o => o.id !== id);
+        if (serverGameState.objects.length === before) return sendJson(res, 404, { error: 'Object not found' });
+        persistObjects();
+        wsBroadcastState();
+        return sendJson(res, 200, { ok: true, objects: serverGameState.objects });
       } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }
     if (req.method === 'POST' && url.pathname === '/api/revealed-map') {
@@ -2865,6 +3002,7 @@ const { server, protocol } = await createWebServer({
           name,
           savedAt: new Date().toISOString(),
           npcs: Array.isArray(serverGameState.npcs) ? serverGameState.npcs : [],
+          objects: Array.isArray(serverGameState.objects) ? serverGameState.objects : [],
           noFlyZones: Array.isArray(serverGameState.noFlyZones) ? serverGameState.noFlyZones : [],
           mineZones: Array.isArray(serverGameState.mineZones) ? serverGameState.mineZones : [],
           objectiveZones: Array.isArray(serverGameState.objectiveZones) ? serverGameState.objectiveZones : [],
@@ -2892,9 +3030,12 @@ const { server, protocol } = await createWebServer({
           child.on('exit', (code) => code === 0 ? resolve({ stdout, stderr }) : reject(new Error(stderr || `reset-map exited with code ${code}`)));
         });
         serverGameState.npcs = [];
+        serverGameState.objects = [];
         serverGameState.noFlyZones = [];
         serverGameState.mineZones = [];
         serverGameState.objectiveZones = [];
+        persistNpcs();
+        persistObjects();
         wsBroadcast({ type: 'map_reset', ts: Date.now() });
         wsBroadcastState();
         let details = {};
